@@ -49,7 +49,7 @@ in
 pkgs.runCommand "cephadm-pytest-${ceph.version}" {
   nativeBuildInputs = [
     env
-    pkgs.systemd
+    pkgs.systemd # `check-host` looks for systemctl
     pkgs.lvm2 # `check-host` looks for lvcreate
   ];
 } ''
