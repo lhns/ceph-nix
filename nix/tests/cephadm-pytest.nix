@@ -36,7 +36,14 @@ let
     ]
   );
 in
-pkgs.runCommand "cephadm-pytest-${ceph.version}" { nativeBuildInputs = [ env ]; } ''
+pkgs.runCommand "cephadm-pytest-${ceph.version}" {
+  nativeBuildInputs = [
+    env
+    # cephadm's tests assume root (they chown fake files to uid 167 and keep using them) and a systemctl on PATH
+    pkgs.fakeroot
+    pkgs.systemd
+  ];
+} ''
   # a writable copy of the parts the tests import (the whole source tree is large)
   mkdir -p work/src
   cd work/src
@@ -51,18 +58,17 @@ pkgs.runCommand "cephadm-pytest-${ceph.version}" { nativeBuildInputs = [ env ]; 
   export HOME=$TMPDIR
   export PYTHONDONTWRITEBYTECODE=1
 
-  (
-    cd cephadm
-    export PYTHONPATH=$PWD/..:$PWD/../python-common
-    pytest -p no:cacheprovider -v $(deselect cephadm) tests
-  )
+  # run both suites, then fail if either did
+  failed=0
 
-  (
-    cd pybind/mgr
-    export UNITTEST=true
-    export PYTHONPATH=$PWD/..:$PWD/../../python-common
-    pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests
-  )
+  pushd cephadm
+  PYTHONPATH=$PWD/..:$PWD/../python-common     fakeroot pytest -p no:cacheprovider -v $(deselect cephadm) tests || failed=1
+  popd
 
+  pushd pybind/mgr
+  UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     fakeroot pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests || failed=1
+  popd
+
+  [ $failed = 0 ]
   touch $out
 ''
