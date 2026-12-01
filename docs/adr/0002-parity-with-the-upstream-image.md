@@ -99,7 +99,7 @@ The image now ships upstream's mechanism: `/usr/bin/sudo` as a real file with mo
 Consequences: the exposure equals upstream's image (user ceph may run those two commands as root; nothing else gains
 anything). The sudoers files are real files because sudo wants them root-owned, mode 0440. `tests/sudo-smart.sh` checks
 the mode and the grant, `tests/parity.sh` compares mode and rule with upstream's, and the VM test reads real SMART data
-of an emulated NVMe OSD through `ceph device get-health-metrics`. `su` stays allowlisted: nothing in Ceph runs it.
+of an emulated NVMe OSD through `ceph device get-health-metrics`. `su` stays allowlisted: nothing in Ceph runs it. `/etc/pam.d/sudo` is `pam_permit`, so only NOPASSWD rules may ever be added to sudoers: a rule without NOPASSWD would be passwordless.
 
 Upstream main (commit 8d1d06f3ae) moved the confinement into a helper, `/usr/libexec/ceph/block-device-health`, and its
 sudoers file grants only that helper (sudo-rs refuses argument wildcards). Neither v20.2.5 nor v21.2.0 has it: both ship

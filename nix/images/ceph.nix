@@ -178,6 +178,8 @@ let
       '')
       # sudo's PAM stack for the NOPASSWD rule of /etc/sudoers.d/ceph-smartctl: no authentication happens, but sudo
       # still opens a PAM session. The module is referenced by store path so that it comes with the closure.
+      # pam_permit also accepts auth: only NOPASSWD rules may ever be added to sudoers, a rule without NOPASSWD would be
+      # passwordless.
       (pkgs.writeTextDir "etc/pam.d/sudo" ''
         auth     sufficient ${pkgs.linux-pam}/lib/security/pam_permit.so
         account  sufficient ${pkgs.linux-pam}/lib/security/pam_permit.so
