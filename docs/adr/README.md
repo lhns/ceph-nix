@@ -13,3 +13,4 @@
 - [0011](0011-both-tracks-built-with-shared-overrides.md) Both Ceph tracks are our builds, with shared overrides
 - [0012](0012-opencas-only-for-tests.md) OpenCAS only as a test input
 - [0013](0013-release-identity-from-store-paths.md) Release identity from store paths, not layer bytes
+- [0015](0015-carry-upstream-backports-on-tentacle.md) Carry upstream fixes the Tentacle release lacks
