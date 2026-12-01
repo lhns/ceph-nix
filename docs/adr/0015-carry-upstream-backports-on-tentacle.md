@@ -19,6 +19,7 @@ of the image and of the host package (`nix/pkgs/cephadm.nix` is built from the s
 | `0001-osd-snapmapper-purged-snaps-scrub` | ceph/ceph#72544, Tentacle backport #74456 (open); trackers 81592, 81798 | the purged-snaps scrub is O(M*P) and pins a core for hours; also misses strays when pool ids differ in digit count |
 | `0002-cephadm-osd-redeploy-ok-to-stop` | ceph/ceph#71640, Tentacle backport #72033 (merged after 20.2.5); trackers 80399, 80804 | OSD redeploy/reconfig without `ok-to-stop`; needless bluestore-label keyring update |
 | `0003-cephadm-crash-dir-owner` | ceph/ceph#66559 (in 21.2.0, no Tentacle backport); tracker 69590 | other daemons leave the crash directory with the wrong owner |
+| `0004-cephadm-rotate-osd-mds-keys-only-if-insecure` | ceph/ceph#71810, Tentacle backport #72755 (merged after 20.2.5); trackers 81171, 81200 | an upgrade rotates every OSD/MDS key; now only daemons named in the `AUTH_INSECURE_SERVICE_KEY_TYPE` health detail. One guard of ours (`.get('checks', {})`), marked in the header |
 
 Rules:
 
@@ -26,9 +27,10 @@ Rules:
   names the PR, commits, trackers, why we carry it, conflicts and when to drop it. Prefer a merged Tentacle backport;
   an open one only for a fix that matters in production, noted in the header.
 - Each patch must apply to the exact tarball the track builds (`patch -p1`, no fuzz, no rejects).
-- Tests: the upstream unit tests are part of the patches, but the build has `WITH_TESTS=false` and CI runs no Ceph or
-  cephadm unit tests. What CI covers is the build and the functional tests (`tests/cephadm.sh`, VM tests), which deploy
-  with the patched cephadm and run OSDs with the patched code.
+- Tests: the upstream unit tests are part of the patches where upstream has them (0004 has none). CI builds with
+  `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run. The `cephadm-pytest` job (ceph-nix #42) runs the
+  cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003 and 0004. The functional tests
+  (`tests/cephadm.sh`, VM tests) deploy with the patched cephadm and run OSDs with the patched code.
 - Dropping: when a Ceph bump (`cephSource`) brings a 20.2.x release that contains a fix, remove its patch in the same
   change; a patch that no longer applies fails the build, which is the reminder.
 - Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` (ADR 0013).
@@ -36,7 +38,6 @@ Rules:
 
 ## Consequences
 
-- The Tentacle image differs from upstream's 20.2.5 in these three fixes only; ADR 0002 lists them as accepted deviations.
+- The Tentacle image differs from upstream's 20.2.5 in these fixes only; ADR 0002 lists them as accepted deviations.
 - A new patch is a Ceph rebuild (about 2 h per track on a cold cache), as any source change.
-- Running the upstream unit tests would need a `WITH_TESTS=true` build (a second Ceph build) or a cephadm pytest job
-  on the patched source; neither is done.
+- Running `unittest_scrubber_run` would need a `WITH_TESTS=true` build (a second Ceph build); not done.

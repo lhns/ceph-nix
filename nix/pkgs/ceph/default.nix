@@ -33,6 +33,7 @@ let
     ./patches/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/0002-cephadm-osd-redeploy-ok-to-stop.patch
     ./patches/0003-cephadm-crash-dir-owner.patch
+    ./patches/0004-cephadm-rotate-osd-mds-keys-only-if-insecure.patch
   ];
 
   umbrellaScope = final: prev: {
