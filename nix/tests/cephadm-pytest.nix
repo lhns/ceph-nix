@@ -8,11 +8,20 @@
 }:
 let
   python = ceph.pythonEnv.python;
+  # the version src/cephadm/tox.ini pins (nixpkgs has 6.x)
+  pyfakefs = python.pkgs.pyfakefs.overridePythonAttrs (old: rec {
+    version = "5.3.5";
+    src = python.pkgs.fetchPypi {
+      pname = "pyfakefs";
+      inherit version;
+      hash = "sha256-fNxQCzWiFMt6YU4ZQFQ6zGZQ5pqUrHbjDzPJNzvZz5A=";
+    };
+    doCheck = false;
+  });
   env = python.withPackages (
     ps: with ps; [
       # src/cephadm/tox.ini and zipapp-reqs.txt
       pytest
-      pyfakefs
       mock
       pyyaml
       jinja2
@@ -34,43 +43,43 @@ let
       urllib3
       werkzeug
     ]
+    ++ [ pyfakefs ]
   );
 in
-pkgs.runCommand "cephadm-pytest-${ceph.version}"
-  {
-    nativeBuildInputs = [
-      env
-      # cephadm's tests assume root (they chown fake files to uid 167 and keep using them) and a systemctl on PATH
-      pkgs.fakeroot
-      pkgs.systemd
-    ];
+pkgs.runCommand "cephadm-pytest-${ceph.version}" {
+  nativeBuildInputs = [
+    env
+    # cephadm's tests assume root (they chown fake files to uid 167 and keep using them) and a systemctl on PATH
+    pkgs.fakeroot
+    pkgs.systemd
+    pkgs.lvm2 # `check-host` looks for lvcreate
+  ];
+} ''
+  # a writable copy of the parts the tests import (the whole source tree is large)
+  mkdir -p work/src
+  cd work/src
+  cp -r --no-preserve=mode ${ceph.src}/src/{cephadm,python-common,pybind} .
+
+  # deselect.txt: "<suite> <test id> # reason", suite is cephadm or mgr
+  deselect() {
+    awk -v s="$1" '$1 == s { sub(/[ \t]*#.*/, ""); print $2 }' ${./cephadm-pytest-deselect.txt} \
+      | sed 's/^/--deselect=/'
   }
-  ''
-    # a writable copy of the parts the tests import (the whole source tree is large)
-    mkdir -p work/src
-    cd work/src
-    cp -r --no-preserve=mode ${ceph.src}/src/{cephadm,python-common,pybind} .
 
-    # deselect.txt: "<suite> <test id> # reason", suite is cephadm or mgr
-    deselect() {
-      awk -v s="$1" '$1 == s { sub(/[ \t]*#.*/, ""); print $2 }' ${./cephadm-pytest-deselect.txt} \
-        | sed 's/^/--deselect=/'
-    }
+  export HOME=$TMPDIR
+  export PYTHONDONTWRITEBYTECODE=1
 
-    export HOME=$TMPDIR
-    export PYTHONDONTWRITEBYTECODE=1
+  # run both suites, then fail if either did
+  failed=0
 
-    # run both suites, then fail if either did
-    failed=0
+  pushd cephadm
+  PYTHONPATH=$PWD/..:$PWD/../python-common     fakeroot pytest -p no:cacheprovider -v $(deselect cephadm) tests || failed=1
+  popd
 
-    pushd cephadm
-    PYTHONPATH=$PWD/..:$PWD/../python-common     fakeroot pytest -p no:cacheprovider -v $(deselect cephadm) tests || failed=1
-    popd
+  pushd pybind/mgr
+  UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     fakeroot pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests || failed=1
+  popd
 
-    pushd pybind/mgr
-    UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     fakeroot pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests || failed=1
-    popd
-
-    [ $failed = 0 ]
-    touch $out
-  ''
+  [ $failed = 0 ]
+  touch $out
+''
