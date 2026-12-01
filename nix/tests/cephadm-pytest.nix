@@ -5,6 +5,8 @@
   pkgs,
   # one track of nix/pkgs/ceph
   ceph,
+  # tentacle or umbrella: selects the deselect.txt lines
+  track,
 }:
 let
   python = ceph.pythonEnv.python;
@@ -62,9 +64,9 @@ pkgs.runCommand "cephadm-pytest-${ceph.version}"
     cd work/src
     cp -r --no-preserve=mode ${ceph.src}/src/{cephadm,python-common,pybind} .
 
-    # deselect.txt: "<suite> <test id> # reason", suite is cephadm or mgr
+    # deselect file: "<track|all> <suite> <test id> # reason", suite is cephadm or mgr
     deselect() {
-      awk -v s="$1" '$1 == s { sub(/[ \t]*#.*/, ""); print $2 }' ${./cephadm-pytest-deselect.txt} \
+      awk -v t=${track} -v s="$1" '($1 == t || $1 == "all") && $2 == s { sub(/[ \t]*#.*/, ""); print $3 }' ${./cephadm-pytest-deselect.txt} \
         | sed 's/^/--deselect=/'
     }
 
