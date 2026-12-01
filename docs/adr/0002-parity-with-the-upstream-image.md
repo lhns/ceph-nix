@@ -75,6 +75,9 @@ Audit of 2026-11: `ceph.spec.in` at each image's `CEPH_SHA1` (Tentacle v20.2.4 `
 - Not set by nixpkgs, with no effect on the compared file trees or linkage: `WITH_OCF` (Pacemaker resource agents),
   `WITH_SELINUX`, `WITH_SYSTEM_QATLIB/QATZIP`, `WITH_GRAFANA` (dashboards under `/etc/grafana`, not in the compared
   paths), `WITH_PYPKG` (el10 wheels), `WITH_FMT_HEADER_ONLY` (build-time). Not audited further.
+- Source patch: `get_raw_devices()` in `src/common/blkdev.cc` follows the slaves of any stacked device, not only
+  `dm-*`, so OSDs on Open-CAS, md or bcache get a device id and are scraped by devicehealth. Not in upstream's image
+  (ADR 0014); the ceph-host VM test checks it.
 - lttng, babeltrace, the RGW AMQP (rabbitmq-c) and Kafka (rdkafka) endpoints, numa and libradosstriper: no linkage gap.
   Ours additionally links liboath in librgw and radosgw (info only).
 

@@ -684,12 +684,37 @@ pkgs.testers.runNixOSTest {
           with subtest("OSD on an LV on an Open CAS device"):
               node2.succeed("casadm -L -o csv | grep -E '^core,1,.*Active'")
               node2.succeed("pvcreate /dev/cas1-1 && vgcreate vgcas /dev/cas1-1 && lvcreate -l 100%FREE -n osd vgcas")
+              osds_before = set(jsonq("ceph osd ls -f json"))
               try:
                   run(node1, "cephadm shell -- ceph orch daemon add osd node2:/dev/vgcas/osd", 900)
                   assert wait_healthy(6, timeout=420, fatal=False), "OSD on the cas-backed LV did not come up"
               except Exception:
                   run(node1, "cephadm shell -- ceph log last 50 cephadm")
                   raise
+              cas_osd = (set(jsonq("ceph osd ls -f json")) - osds_before).pop()
+
+          # ADR 0014: the OSD's device is the core disk under cas1-1, not cas1-1 (which has no device id), so
+          # devicehealth knows the disk. The virtio disk has no SMART data; the scrape only has to ask for it.
+          with subtest("device id of the OSD on the Open CAS device"):
+              raw = dev(node2, "CASCORE").rsplit("/", 1)[1]
+              md = jsonq(f"ceph osd metadata {cas_osd} -f json")
+              print(f"RESULT osd.{cas_osd} on {raw}: devices={md['devices']} device_ids={md['device_ids']}")
+              assert md["devices"] == raw, md["devices"]
+              assert md["bluestore_bdev_devices"] == raw, md["bluestore_bdev_devices"]
+              assert md["device_ids"].startswith(raw + "="), md["device_ids"]
+              devid = md["device_ids"].split(",")[0].split("=", 1)[1]
+              wait_until(
+                  "the core disk in ceph device ls",
+                  lambda: any(
+                      d["devid"] == devid and f"osd.{cas_osd}" in d.get("daemons", [])
+                      for d in jsonq("ceph device ls -f json")
+                  ),
+                  120,
+              )
+              smart = jsonq(f"ceph tell osd.{cas_osd} smart {devid}")
+              assert devid in smart, list(smart)
+              ceph(f"device scrape-health-metrics {devid}")
+              run(node1, f"cephadm shell -- ceph device get-health-metrics {devid}")
 
           with subtest("rgw: S3 put and get from the other node"):
               ceph("orch apply rgw test --placement='1 node2' --port=8080")
