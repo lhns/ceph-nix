@@ -36,39 +36,41 @@ let
     ]
   );
 in
-pkgs.runCommand "cephadm-pytest-${ceph.version}" {
-  nativeBuildInputs = [
-    env
-    # cephadm's tests assume root (they chown fake files to uid 167 and keep using them) and a systemctl on PATH
-    pkgs.fakeroot
-    pkgs.systemd
-  ];
-} ''
-  # a writable copy of the parts the tests import (the whole source tree is large)
-  mkdir -p work/src
-  cd work/src
-  cp -r --no-preserve=mode ${ceph.src}/src/{cephadm,python-common,pybind} .
-
-  # deselect.txt: "<suite> <test id> # reason", suite is cephadm or mgr
-  deselect() {
-    awk -v s="$1" '$1 == s { sub(/[ \t]*#.*/, ""); print $2 }' ${./cephadm-pytest-deselect.txt} \
-      | sed 's/^/--deselect=/'
+pkgs.runCommand "cephadm-pytest-${ceph.version}"
+  {
+    nativeBuildInputs = [
+      env
+      # cephadm's tests assume root (they chown fake files to uid 167 and keep using them) and a systemctl on PATH
+      pkgs.fakeroot
+      pkgs.systemd
+    ];
   }
+  ''
+    # a writable copy of the parts the tests import (the whole source tree is large)
+    mkdir -p work/src
+    cd work/src
+    cp -r --no-preserve=mode ${ceph.src}/src/{cephadm,python-common,pybind} .
 
-  export HOME=$TMPDIR
-  export PYTHONDONTWRITEBYTECODE=1
+    # deselect.txt: "<suite> <test id> # reason", suite is cephadm or mgr
+    deselect() {
+      awk -v s="$1" '$1 == s { sub(/[ \t]*#.*/, ""); print $2 }' ${./cephadm-pytest-deselect.txt} \
+        | sed 's/^/--deselect=/'
+    }
 
-  # run both suites, then fail if either did
-  failed=0
+    export HOME=$TMPDIR
+    export PYTHONDONTWRITEBYTECODE=1
 
-  pushd cephadm
-  PYTHONPATH=$PWD/..:$PWD/../python-common     fakeroot pytest -p no:cacheprovider -v $(deselect cephadm) tests || failed=1
-  popd
+    # run both suites, then fail if either did
+    failed=0
 
-  pushd pybind/mgr
-  UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     fakeroot pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests || failed=1
-  popd
+    pushd cephadm
+    PYTHONPATH=$PWD/..:$PWD/../python-common     fakeroot pytest -p no:cacheprovider -v $(deselect cephadm) tests || failed=1
+    popd
 
-  [ $failed = 0 ]
-  touch $out
-''
+    pushd pybind/mgr
+    UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     fakeroot pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests || failed=1
+    popd
+
+    [ $failed = 0 ]
+    touch $out
+  ''
