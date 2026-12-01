@@ -3,3 +3,8 @@
 # suite is `cephadm` (run in src/cephadm) or `mgr` (run in src/pybind/mgr). Never deselect a test a patch broke.
 cephadm tests/test_util_funcs.py::TestFindExecutable::test_no_path # looks for `true` in confstr's /bin:/usr/bin, empty in the Nix sandbox
 cephadm tests/test_util_funcs.py::TestFindExecutable::test_no_path_no_confstr # same
+cephadm tests/test_cephadm.py::TestRmClusterConfigCleanup::test_config_empty_directory # pyfakefs 5.3.5 (tox's pin) does not fake shutil.rmtree's fd-based path of Python 3.12 (Umbrella only)
+cephadm tests/test_cephadm.py::TestRmClusterConfigCleanup::test_config_file_matching_fsid # pyfakefs 5.3.5 (tox's pin) does not fake shutil.rmtree's fd-based path of Python 3.12 (Umbrella only)
+cephadm tests/test_cephadm.py::TestRmClusterConfigCleanup::test_config_file_wrong_fsid # pyfakefs 5.3.5 (tox's pin) does not fake shutil.rmtree's fd-based path of Python 3.12 (Umbrella only)
+cephadm tests/test_cephadm.py::TestRmClusterConfigCleanup::test_config_nonempty_directory # pyfakefs 5.3.5 (tox's pin) does not fake shutil.rmtree's fd-based path of Python 3.12 (Umbrella only)
+cephadm tests/test_cephadm.py::TestRmClusterConfigCleanup::test_config_not_exists # pyfakefs 5.3.5 (tox's pin) does not fake shutil.rmtree's fd-based path of Python 3.12 (Umbrella only)
