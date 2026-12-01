@@ -40,7 +40,7 @@ refused /usr/bin/bash -c id
 out=$(as_ceph sudo -n smartctl -x --json=o /dev/null); r=$?
 echo "\$ sudo smartctl -x --json=o /dev/null -> rc=$r: $out"
 grep -q '"smartctl"' <<<"$out" || fail "no smartctl JSON, sudo did not run it: $out"
-grep -qiE 'password is required|not allowed|may not run|setuid|unable to' <<<"$out" && fail "sudo refused: $out"
+grep -q '^sudo: ' <<<"$out" && fail "sudo complained: $out"
 
 echo "RESULT sudo-smart -> $([ $rc -eq 0 ] && echo OK || echo FAILED)"
 exit $rc

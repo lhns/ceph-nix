@@ -176,9 +176,9 @@ pkgs.testers.runNixOSTest {
         (disk "N1OSD2" 8192)
       ];
       # The third OSD of node1 is an emulated NVMe disk: it answers SMART, which ceph device health collects through
-      # `sudo smartctl` (virtio-blk has no SMART). The image is created when the VM starts, next to the empty disks.
+      # `sudo smartctl` (virtio-blk has no SMART). The image is created when the VM starts, next to the empty disks, and kept across the reboot.
       virtualisation.qemu.options = lib.mkAfter [
-        "-drive if=none,id=nvme0,format=raw,file=$(${pkgs.qemu_kvm}/bin/qemu-img create -f raw nvme0.img 8G >/dev/null && pwd)/nvme0.img"
+        "-drive if=none,id=nvme0,format=raw,file=$([ -e nvme0.img ] || ${pkgs.qemu_kvm}/bin/qemu-img create -f raw nvme0.img 8G >/dev/null; pwd)/nvme0.img"
         "-device nvme,serial=N1OSD3,drive=nvme0"
       ];
       services.dockerRegistry = {
