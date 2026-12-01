@@ -1,0 +1,3 @@
+# Tests of cephadm-pytest.nix that fail for environment reasons (no network, no root, Nix sandbox), one per line:
+#   <suite> <test id> # reason
+# suite is `cephadm` (run in src/cephadm) or `mgr` (run in src/pybind/mgr). Never deselect a test a patch broke.

@@ -85,6 +85,15 @@
           pkgs.writeText "ceph-host-eval" (
             builtins.unsafeDiscardStringContext sys.config.system.build.toplevel.drvPath
           );
+        # Python unit tests of cephadm and the mgr cephadm module on each track's patched source (no Ceph build).
+        cephadm-pytest-tentacle = import ./nix/tests/cephadm-pytest.nix {
+          inherit pkgs;
+          ceph = self.packages.${system}.ceph-tentacle;
+        };
+        cephadm-pytest-umbrella = import ./nix/tests/cephadm-pytest.nix {
+          inherit pkgs;
+          ceph = self.packages.${system}.ceph-umbrella;
+        };
         formatting =
           pkgs.runCommand "formatting"
             {
