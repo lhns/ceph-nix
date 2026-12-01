@@ -10,11 +10,11 @@ let
   python = ceph.pythonEnv.python;
   # the version src/cephadm/tox.ini pins (nixpkgs has 6.x)
   pyfakefs = python.pkgs.pyfakefs.overridePythonAttrs (old: rec {
-    version = "5.3.5";
+    version = "5.10.2";
     src = python.pkgs.fetchPypi {
       pname = "pyfakefs";
       inherit version;
-      hash = "sha256-fNxQCzWiFMt6YU4ZQFQ6zGZQ5pqUrHbjDzPJNzvZz5A=";
+      hash = "sha256-iuDlQh4I3k5DOFOkYJoGoYNfS8KjzhO1TzZxOol0dLo=";
     };
     doCheck = false;
   });
