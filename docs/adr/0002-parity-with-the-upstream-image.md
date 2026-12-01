@@ -100,3 +100,9 @@ Consequences: the exposure equals upstream's image (user ceph may run those two 
 anything). The sudoers files are real files because sudo wants them root-owned, mode 0440. `tests/sudo-smart.sh` checks
 the mode and the grant, `tests/parity.sh` compares mode and rule with upstream's, and the VM test reads real SMART data
 of an emulated NVMe OSD through `ceph device get-health-metrics`. `su` stays allowlisted: nothing in Ceph runs it.
+
+Upstream main (commit 8d1d06f3ae) moved the confinement into a helper, `/usr/libexec/ceph/block-device-health`, and its
+sudoers file grants only that helper (sudo-rs refuses argument wildcards). Neither v20.2.5 nor v21.2.0 has it: both ship
+the two-line rule above. The image ships nixpkgs' sudo (not sudo-rs), which accepts the wildcards. `tests/parity.sh`
+compares the rule with each track's upstream image, so a release that adopts the helper fails parity until the rule and
+the helper are shipped together.
