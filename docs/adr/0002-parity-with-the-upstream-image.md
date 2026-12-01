@@ -82,3 +82,21 @@ Audit of 2026-11: `ceph.spec.in` at each image's `CEPH_SHA1` (Tentacle v20.2.4 `
 
 - A new upstream release can fail parity and block publishing until the deviation is fixed or recorded here.
 - Deviations are explicit and reviewable instead of discovered in production.
+
+## Amendment (2026-12): sudo for device health
+
+Ceph collects SMART data by running `sudo smartctl -x --json=o /dev/<dev>` and `sudo nvme <vendor> smart-log-add --json
+/dev/<dev>` (`src/common/blkdev.cc`) from the OSD, which has dropped to user `ceph` (uid 167). Without sudo every scrape
+returns `{"error": "smartctl failed"}`. The first version of this image dropped sudo as "setuid root, which a store file
+can't be"; that was wrong for this one use.
+
+The image now ships upstream's mechanism: `/usr/bin/sudo` as a real file with mode 4111, root:root (upstream's
+`---s--x--x`), made in the customisation layer (`fakeRootCommands`, a tar layer, not the store), plus upstream's
+`/etc/sudoers.d/ceph-smartctl` verbatim (`ceph ALL=NOPASSWD:` for exactly those two command shapes). `/etc/sudoers` sets
+`secure_path` so that `smartctl` and `nvme` resolve to `/usr/sbin`, the paths the rule names, and includes
+`/etc/sudoers.d`; `/etc/pam.d/sudo` is `pam_permit` only. No file capabilities, no Ceph patch.
+
+Consequences: the exposure equals upstream's image (user ceph may run those two commands as root; nothing else gains
+anything). The sudoers files are real files because sudo wants them root-owned, mode 0440. `tests/sudo-smart.sh` checks
+the mode and the grant, `tests/parity.sh` compares mode and rule with upstream's, and the VM test reads real SMART data
+of an emulated NVMe OSD through `ceph device get-health-metrics`. `su` stays allowlisted: nothing in Ceph runs it.
