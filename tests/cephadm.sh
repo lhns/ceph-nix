@@ -21,7 +21,8 @@ trap 'rc=$?; [ $rc -eq 0 ] || collect; exit $rc' EXIT
 exporter_up() { local m; m=$(curl -sf http://127.0.0.1:9926/metrics) && grep -q '^ceph_' <<<"$m"; }
 # cephadm sets osd_memory_target for the host (section osd, mask host:<name>) from the host's memory
 osd_target() { tbx ceph config dump -f json | jq -r '[.[] | select(.name == "osd_memory_target" and (.mask | startswith("host:")))][0].value // empty'; }
-osd_target_set() { [ -n "$(osd_target)" ]; }
+osd_target_new() { local v; v=$(osd_target) && [ -n "$v" ] && [ "$v" != "$1" ]; } # osd_target_new OLD
+osds_in_cache() { [ "$(tbx ceph orch ps --daemon-type osd -f json | jq '[.[] | select(.status_desc == "running")] | length')" = 3 ]; }
 osd_target_live() { # the OSD runs with the value cephadm set
 	local live
 	live=$(tbx ceph tell osd.0 config get osd_memory_target -f json | jq -r .osd_memory_target)
@@ -75,7 +76,20 @@ echo "$heap"
 grep -q 'tcmalloc heap stats' <<<"$heap"
 grep -q 'MALLOC:' <<<"$heap"
 tbx ceph config set osd osd_memory_target_autotune true
-wait_for 600 "cephadm sets osd_memory_target for the host" osd_target_set || { tbx ceph config dump; exit 1; }
+# cephadm's autotune (mgr/cephadm/autotune.py) splits ratio x MemTotal, minus a floor per other daemon (4 GiB per mgr,
+# two with --single-host-defaults, 1 GiB mon, 128 MiB crash), evenly among the OSDs in its daemon cache. At the default
+# ratio 0.7 a 15 GiB runner leaves 549 MiB for each of three OSDs, below osd_memory_target's 896 MiB minimum: the mon
+# rejects it ("Unable to set osd_memory_target" in the cephadm log) and nothing is stored, unless an earlier pass that
+# saw one OSD left its value. 0.9 leaves about 1.5 GiB (0.77 is the floor there).
+grep MemTotal /proc/meminfo
+wait_for 300 "cephadm lists 3 running OSDs" osds_in_cache || { tbx ceph orch ps; exit 1; }
+before=$(osd_target)
+tbx ceph config set mgr mgr/cephadm/autotune_memory_target_ratio 0.9
+# autotune runs once per autotune_interval (10 min); 0 makes it due now. Each config set wakes the serve loop.
+tbx ceph config set mgr mgr/cephadm/autotune_interval 0
+wait_for 180 "cephadm sets a new osd_memory_target for the host" osd_target_new "$before" ||
+	{ tbx ceph config dump; tbx ceph log last 30 cephadm; exit 1; }
+tbx ceph config rm mgr mgr/cephadm/autotune_interval
 tbx ceph config dump | grep osd_memory_target
 wait_for 120 "osd.0 runs with that osd_memory_target" osd_target_live || { tbx ceph tell osd.0 config get osd_memory_target; exit 1; }
 tbx ceph orch ps --daemon-type osd -f json | jq -c '.[] | {daemon_name, memory_usage, memory_request}' || true

@@ -1,6 +1,6 @@
 # Upstream bug reports (drafts, not filed)
 
-Six problems found while testing this image. They are not packaging bugs: upstream's own images behave the same,
+Eight problems found while testing this image. They are not packaging bugs: upstream's own images behave the same,
 which the control legs in CI show. Each draft says what the repo's code, comments and tests establish; where that is
 thin, the draft says so instead of guessing. Check each against current upstream before filing.
 
@@ -99,3 +99,28 @@ thin, the draft says so instead of guessing. Check each against current upstream
   hazard.
 - Thin facts: why the upstream 20.2.3 to 20.2.4 control runs hung less often (0/4) than upstream to ours is a race of PG
   state, not established in detail. Upstream's image has the same mechanism.
+
+## 7. cephadm: memory autotune computes an `osd_memory_target` below the option's minimum and keeps a stale value
+
+- Component: mgr, cephadm, `autotune.py` (`MemoryAutotuner.tune`) and `serve.py` (`_autotune_host_memory`).
+  `autotune.py` is the same in 20.2.5, 21.2.0 and main.
+- Symptom: on a 15 GiB host with two mgrs, a mon, a crash daemon and three OSDs, autotune yields 549 MiB per OSD
+  (`autotune_memory_target_ratio` 0.7; 4 GiB reserved per mgr). The mon rejects it (`Value '575699080' is below
+  minimum 939524096`) and cephadm logs a warning on every pass. If an earlier pass, made while cephadm's daemon cache
+  held fewer OSDs, set a larger value, that value stays: the rejected `config set` leaves it, and `config rm` only
+  targets the `osd.N` entries. Which value a host ends up with depends on deploy timing.
+- Seen in our CI on runners with about 15 GiB (`tests/cephadm.sh`, before it raised the ratio).
+- Suggested fix: clamp to the option's minimum, or skip with a health warning and remove the host value, rather than
+  issue a `config set` the mon will refuse.
+- Thin facts: whether upstream intends the 4 GiB mgr reservation to apply to standby mgrs on a single host is not
+  established.
+
+## 8. ceph-csi: `find_extra_block_dev` picks a zram swap device, or a disk that backs the root
+
+- Component: ceph-csi, `scripts/github-action-helper.sh` (`find_extra_block_dev`, used by `prepare_disk`).
+- Symptom: it takes the first `disk` that is neither the boot nor the root partition's parent. On GitHub-hosted
+  `ubuntu-24.04` runners whose root is a device-mapper copy-on-write over two NVMe disks, with a 3 GiB zram swap, that
+  is `zram0`: Rook skips it (`Insufficient space (<5GB)`), the cluster gets no OSD and `deploy-rook` times out. Without
+  zram the next pick would be the second NVMe under the root, which `prepare_disk` wipes.
+- Suggested fix: exclude `zram*` and disks with holders (`/sys/block/<dev>/holders`), so those runners fall back to
+  the iSCSI disk. `tests/e2e.sh` creates that disk itself on every runner and passes it as `BLOCK`.
