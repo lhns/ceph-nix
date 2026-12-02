@@ -1,18 +1,41 @@
 #!/usr/bin/env bash
-# Blinks a drive's activity LED by reading it in bursts. For disks that cannot be identified through libstoragemgmt
-# (SATA behind a plain HBA, ...). Read-only, safe for data. Run by device-light in a detached container; stops on TERM.
+# Blinks a drive's activity LED by reading it in bursts, until a deadline. For disks that cannot be identified through
+# libstoragemgmt (SATA behind a plain HBA, ...). Read-only, safe for data. Run by device-light in a detached container.
 # Source: https://gist.githubusercontent.com/lhns/4e259b7eae6a0e6e5a6963579d05108a/raw/f5a7c7ed96c4b2d760370dc5f96247199dad8e47/blink-hdd.sh
-#   blink-disk DEVICE          (or BLINK_DEV=DEVICE)
-disk="${1:-${BLINK_DEV:-}}"
-[ -n "$disk" ] || { echo "usage: blink-disk DEVICE" >&2; exit 2; }
+#   BLINK_ID     name of the disk's link in /dev/disk/by-id; opened at every burst, so a disk that gets another kernel
+#                name is followed and one that vanished is noticed
+#   BLINK_UNTIL  epoch seconds: no reads after that
+#   BYID_DIR     /dev/disk/by-id (the tests set another)
+# Whatever happens, it ends up idle (sleeping until TERM) instead of exiting: an exit would make cephadm's unit restart
+# it five times and then fail the daemon. Exit 0 on TERM/INT only.
+set -u
+id=${BLINK_ID:-}
+until=${BLINK_UNTIL:-}
+dev=${BYID_DIR:-/dev/disk/by-id}/$id
+
+log() { echo "blink-disk: $*" >&2; }
+idle() {
+	# sleep as a background job so TERM is handled at once
+	while true; do sleep 3600 & wait $!; done
+}
 trap 'exit 0' TERM INT
-while true ; do
-    err="$(timeout 1s dd "if=$disk" of=/dev/null bs=512 count=409600 conv=noerror iflag=direct 2>&1)"
-    status=$?
-    if [ $status != 0 ] && [ $status != 124 ]; then
-      echo "dd error $status: $err" >&2
-      exit $status
-    fi
-    # sleep as a background job so TERM is handled at once
-    sleep 1 & wait $!
+
+if [ -z "$id" ] || [[ ! $until =~ ^[0-9]+$ ]]; then
+	log "BLINK_ID and BLINK_UNTIL (epoch seconds) must be set"
+	idle
+fi
+if [ ! -b "$dev" ]; then
+	log "disk $id is not present: not blinking"
+	idle
+fi
+while [ "$(date +%s)" -lt "$until" ]; do
+	err=$(timeout -k 5 1s dd "if=$dev" of=/dev/null bs=512 count=409600 conv=noerror iflag=direct 2>&1)
+	status=$?
+	if [ $status != 0 ] && [ $status != 124 ]; then
+		log "read error on $dev (dd exit $status): $err"
+		idle
+	fi
+	sleep 1 & wait $!
 done
+log "time limit reached: no longer blinking $id"
+idle

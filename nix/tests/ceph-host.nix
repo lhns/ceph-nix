@@ -886,6 +886,51 @@ pkgs.testers.runNixOSTest {
               wait_healthy(6)
               ceph("orch ps")
 
+          with subtest("disk locate LED: device light on an OSD disk ends in a blinker container"):
+              # What the dashboard's identify button and `ceph device light` do: the mgr runs device-light in a
+              # cephadm shell on the disk's host. A virtio disk cannot be controlled by lsmcli, so it falls back to the
+              # activity-LED blinker, a container service named by the disk's /dev/disk/by-id link.
+              disk1 = dev(node1, "N1OSD1").removeprefix("/dev/")
+              devid = next(
+                  d["devid"]
+                  for d in jsonq("ceph device ls -f json")
+                  for loc in d.get("location", [])
+                  if loc["host"] == "node1" and loc["dev"] == disk1
+              )
+              print(f"N1OSD1 is {disk1}, device id {devid}")
+              # does lsmcli land in "not supported" on virtio, and does node1's cephadm shell have a usable keyring?
+              run(node1, f"cephadm shell -- lsmcli local-disk-ident-led-on --path /dev/{disk1}")
+              ok(node1, "cephadm shell -- /usr/libexec/ceph-nix/device-light install")
+
+
+              def blinker_envs():
+                  specs = [json.loads(v) for v in jsonq("ceph config-key dump mgr/cephadm/spec.container.blink-").values()]
+                  return [e for s in specs if s.get("deleted") is None for e in s["spec"]["spec"]["envs"]]
+
+
+              def container_daemons():
+                  try:
+                      return json.loads(quiet("ceph orch ps --daemon-type container -f json"))
+                  except ValueError:  # "No daemons reported"
+                      return []
+
+
+              def health_has(check):
+                  return check in jsonq("ceph health detail -f json").get("checks", {})
+
+
+              out = ceph(f"device light on {devid}")
+              assert "Set ident light" in out, out
+              wait_until("blinker spec", lambda: "BLINK_ID=virtio-N1OSD1" in blinker_envs(), 120)
+              wait_until("DEVICE_IDENT_ON", lambda: health_has("DEVICE_IDENT_ON"), 60)
+              wait_until("blinker daemon running", lambda: [d["status_desc"] for d in container_daemons()] == ["running"], 300)
+              node1.succeed("podman ps --filter name=container-blink-virtio-n1osd1- --format '{{.Names}}' | grep .")
+              out = ceph(f"device light off {devid}")
+              assert "Set ident light" in out, out
+              wait_until("blinker daemon gone", lambda: not container_daemons() and not blinker_envs(), 300)
+              wait_until("DEVICE_IDENT_ON cleared", lambda: not health_has("DEVICE_IDENT_ON"), 60)
+              node1.fail("podman ps --filter name=container-blink- --format '{{.Names}}' | grep .")
+
           with subtest("switch-to-configuration restarts no daemon"):
               for m in [node2, node1]:
                   switch(m)

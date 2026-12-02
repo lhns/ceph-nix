@@ -84,8 +84,8 @@ AVX2, with `.#test-ceph-cpu` as negative control (upstream's image cannot start 
 is `lsmcli local-disk-ident-led-on`, which most SATA disks do not support. The image ships
 `/usr/libexec/ceph-nix/device-light`, which tries `lsmcli` first and, for `ident` on a disk that does not support it,
 blinks the drive's activity LED by reading it in bursts (`/usr/libexec/ceph-nix/blink-disk`; read-only). That loop has to
-outlive cephadm's container, so it runs as a cephadm-managed container service `container.blink-<dev>` on the host;
-`off` removes it. Starting it twice is one blinker. `fault` is native only.
+outlive cephadm's container, so it runs as a cephadm-managed container service `container.blink-<id>-<n>` on the host.
+`fault` is native only.
 
 Set the command template once per cluster (new or migrated; the key lives in the mon store, not in the image):
 
@@ -95,14 +95,36 @@ cephadm shell -- /usr/libexec/ceph-nix/device-light install
 #   "/usr/libexec/ceph-nix/device-light {{ 'on' if on else 'off' }} {{ ident_fault }} '{{ path or dev }}'"
 ```
 
-The fallback needs a working `ceph` CLI inside `cephadm shell` on that host, i.e. an admin keyring there (hosts with the
-`_admin` label have one).
+Run by hand, in `cephadm shell` on the disk's host:
 
-For a disk without a `/dev/disk/by-path` link cephadm passes the bare kernel name (`sda`); `device-light` takes either.
-The mgr runs its module commands one at a time, so the fallback's `ceph orch apply`/`rm` cannot complete while the
-`device light` command that runs it is still going: `device-light` sends them without waiting, and the blinker starts
-(or stops) a few seconds after `device light` returns (`ceph orch ls container`). `ceph device light on` prints the
-command's result, or `None` when it failed: the error is then in the mgr log (`ceph log last cephadm`).
+```sh
+device-light on|off ident|fault TARGET [--minutes N]
+device-light off --all [HOST]
+```
+
+- TARGET is a block device or a link to one (`/dev/disk/by-path/...`, `/dev/disk/by-id/...`, `/dev/mapper/x`,
+  `/dev/sdX`, `/dev/dm-N`) or a bare kernel name (`sda`; cephadm passes that when it knows no by-path link). A partition,
+  LV, Open CAS or md device is the one disk below it; a multipath disk is its map, and `lsmcli` gets the legs, one success
+  is enough. A device over several disks is refused.
+- The blinker names its disk by a `/dev/disk/by-id` link, never by a kernel name: it opens the link at every burst, so a
+  disk that gets another name is followed, and one that is gone is noticed (it stays idle, logging once). A disk without
+  such link, and NVMe (no activity LED), get no fallback.
+- It stops blinking after `--minutes N` (1 to 1440, default 30; the container stays up, idle, so cephadm sees no failed
+  daemon). `on` again replaces the blinker and restarts the window. The command template can carry the option
+  (`device-light install --minutes 60`) once every host runs this image; the dashboard's button passes none.
+  A native `lsmcli` LED has no timer: it stays on until `off`.
+- `off` removes the blinker of that disk (also when the disk is gone, then by the TARGET it was started with).
+  `off --all` removes every blinker on a host: the way out when the disk is gone or the CLI below does not work.
+
+The fallback needs a working `ceph` CLI inside `cephadm shell` on that host, i.e. an admin keyring there (hosts with the
+`_admin` label have one). Without it, `on` and `off` fail without changing anything (exit 1, naming `off --all`) rather
+than guess that no blinker exists. `device-light` reads cephadm's state from the mon store (a `config-key` dump), and
+sends `ceph orch apply` and `rm` without waiting: the mgr runs its module commands one at a time, so they cannot complete
+while the `device light` command that runs `device-light` is still going. The blinker starts (or stops) a few seconds
+after `device light` returns (`ceph orch ls container`).
+
+Before an image change (upgrade or rollback) no light may be on: `ceph device ls-lights` empty and
+`ceph orch ls container` without `container.blink-*` (`device-light off --all <host>` removes them).
 
 ## OpenCAS
 

@@ -45,7 +45,7 @@ chmod +x "$work/cephadm"
 sudo "$work/cephadm" version
 endstep
 
-step "device-light: decision logic with a fake lsmcli"
+step "device-light and blink-disk: logic with a fake lsmcli and ceph, on loop devices"
 ENGINE="sudo podman" "$here/device-light.sh" "$tool_image"
 endstep
 
@@ -355,7 +355,8 @@ endstep
 
 step "disk locate LED: lsmcli cannot do it, so cephadm's command ends in a blinker container"
 # What the mgr runs on the host is `cephadm shell --fsid FSID -- COMMAND` (blink_device_light); do the same with the
-# command its template renders. The loop device has no LED control, so lsmcli refuses and device-light falls back.
+# command its template renders. The loop devices have no LED control, so lsmcli refuses and device-light falls back.
+# The blinker names its disk by a /dev/disk/by-id link, which loop devices lack: make one (what virtio disks have).
 fsid=$(tbx ceph fsid)
 tbx /usr/libexec/ceph-nix/device-light install
 tpl=$(tbx ceph config-key get mgr/cephadm/blink_device_light_cmd)
@@ -365,46 +366,133 @@ rendered=$(tbx python3 -c 'import sys, jinja2; print(jinja2.Template(sys.argv[1]
 # a device without a by-path link (the mgr's DeviceLightLoc has path='') renders as the bare kernel name
 rendered=$(tbx python3 -c 'import sys, jinja2; print(jinja2.Template(sys.argv[1]).render(on=False, ident_fault="ident", dev="sdb", path=""))' "$tpl")
 [ "$rendered" = "/usr/libexec/ceph-nix/device-light off ident 'sdb'" ] || { echo "unexpected rendering: $rendered"; exit 1; }
-sudo truncate -s 256M /mnt/blink.img
-bdev=$(sudo losetup -f --show /mnt/blink.img)
+mkloop() { # mkloop NAME: a loop device on /mnt/NAME.img
+	sudo truncate -s 256M "/mnt/$1.img"
+	sudo losetup -f --show "/mnt/$1.img"
+}
+byid=/dev/disk/by-id
+sudo mkdir -p "$byid"
+bdev=$(mkloop blink)
 bname=${bdev#/dev/}
+bdev2=$(mkloop blink2)
+bname2=${bdev2#/dev/}
+idlink=$byid/virtio-BLINKTEST
+sudo ln -sfn "../../$bname" "$idlink"
+sudo ln -sfn "../../$bname2" "$byid/virtio-BLINKTEST2"
 light() { sudo "$work/cephadm" --image "$tool_image" shell --fsid "$fsid" -- /usr/libexec/ceph-nix/device-light "$@" </dev/null; }
-# running blinker containers for $bdev (cephadm names them ceph-FSID-container-blink-dev-NAME-HOST)
-blinkers() { sudo podman ps -q --filter "name=container-blink-dev-$bname-" | wc -l; }
-blinkers_are() { [ "$(blinkers)" = "$1" ]; }
-reads() { awk '{print $1}' "/sys/block/$bname/stat"; }
+# Does the cephadm shell container see the host's /dev/disk/by-id? (privileged, but cephadm mounts no /dev for a shell)
+sudo "$work/cephadm" --image "$tool_image" shell --fsid "$fsid" -- ls -l "$byid" </dev/null || true
+sudo "$work/cephadm" --image "$tool_image" shell --fsid "$fsid" -- test -e "$idlink" </dev/null || echo "::warning::cephadm shell does not see $idlink"
+# running blinker containers for a disk (cephadm names them ceph-FSID-container-blink-ID-UNIQUE-HOST); $1 is the
+# by-id name, lowercased, non-alphanumerics as - (device-light's service id)
+nblink() { sudo podman ps -q --filter "name=container-blink-$1-" | wc -l; }
+blinkers_are() { [ "$(nblink virtio-blinktest)" = "$1" ]; }
+all_blinkers() { sudo podman ps -q --filter name=container-blink- | wc -l; }
+some_blinker() { [ "$(all_blinkers)" -ge 1 ]; }
+no_blinker() { [ "$(all_blinkers)" = 0 ]; }
+reads() { awk '{print $1}' "/sys/block/$1/stat"; }
+# blinking reads ~15k/s; stray reads (udev, device scans) are a handful
+reads_rise() { # reads_rise DISK: bursts within 4 s
+	local a b
+	a=$(reads "$1")
+	sleep 4
+	b=$(reads "$1")
+	[ $((b - a)) -gt 1000 ]
+}
+reads_quiet() { # reads_quiet DISK: no bursts within 5 s
+	local a b
+	a=$(reads "$1")
+	sleep 5
+	b=$(reads "$1")
+	echo "reads of $1: $a -> $b"
+	[ $((b - a)) -lt 1000 ]
+}
 # with nothing to list, ceph prints "No services reported" / "No daemons reported" instead of JSON
 count_json() { jq length 2>/dev/null || echo 0; }
 services() { tbx ceph orch ls container -f json | count_json; }
+services_are() { [ "$(services)" = "$1" ]; }
+# the blinker specs in cephadm's store (not the ones marked deleted): service ids, or a variable of their environment
+live_sids() { tbx ceph config-key dump mgr/cephadm/spec.container.blink- | jq -r '.[] | fromjson | select(.deleted == null) | .spec.service_id'; }
+live_env() { tbx ceph config-key dump mgr/cephadm/spec.container.blink- | jq -r --arg n "$1" '.[] | fromjson | select(.deleted == null) | .spec.spec.envs[] | select(startswith($n + "="))' | cut -d= -f2-; }
+one_blinker_settled() { blinkers_are 1 && services_are 1 && [ "$(tbx ceph orch ps --daemon-type container -f json | count_json)" = 1 ]; }
+
+# E2: on, the disk's by-id name in the spec, replaced by a second on, off
 blinkers_are 0
 light on fault "$bdev" && { echo "fault light must not fall back"; exit 1; }
 [ "$(services)" = 0 ]
 light on ident "$bdev"
 wait_for 180 "blinker running" blinkers_are 1
-r1=$(reads); sleep 5; r2=$(reads)
-echo "reads of $bdev: $r1 -> $r2"
-[ "$r2" -gt "$r1" ]
+[ "$(live_env BLINK_ID)" = virtio-BLINKTEST ] || { echo "BLINK_ID: $(live_env BLINK_ID)"; exit 1; }
+reads_rise "$bname"
+first=$(live_sids)
 light on ident "$bdev"
-sleep 20
-blinkers_are 1
-[ "$(services)" = 1 ]
-[ "$(tbx ceph orch ps --daemon-type container -f json | count_json)" = 1 ]
+wait_for 180 "replaced by a new blinker" one_blinker_settled || { tbx ceph orch ls container; exit 1; }
+[ "$(live_sids)" != "$first" ] || { echo "the blinker was not replaced: $first"; exit 1; }
+reads_rise "$bname"
 light off ident "$bdev"
 wait_for 180 "blinker gone" blinkers_are 0
 # The listing lags the container: `orch rm` only marks the spec deleted; the serve loop removes the daemon, and purges
 # the spec in a later pass, once no daemon is left (serve.py _purge_deleted_services).
-services_are() { [ "$(services)" = "$1" ]; }
 wait_for 120 "no container service" services_are 0 || { tbx ceph orch ls container; exit 1; }
-r1=$(reads); sleep 5; r2=$(reads)
-echo "reads of $bdev: $r1 -> $r2"
-# blinking reads ~15k/s; stray reads (udev, device scans) are a handful
-[ $((r2 - r1)) -lt 1000 ]
+reads_quiet "$bname"
 light off ident "$bdev"
-# the mgr's own dispatch (ssh to the host, rendered template), when a device the mgr knows has a location
+
+# E3: the time bound: the reads stop at BLINK_UNTIL, the container keeps running (an exit would be restarted by
+# systemd and end as a failed daemon)
+light on ident "$bdev" --minutes 1
+wait_for 180 "blinker running" blinkers_are 1
+until_epoch=$(live_env BLINK_UNTIL)
+reads_rise "$bname"
+while [ "$(date +%s)" -lt $((until_epoch + 15)) ]; do sleep 5; done
+reads_quiet "$bname"
+sleep 20
+blinkers_are 1
+[ "$(tbx ceph orch ps --daemon-type container -f json | jq -r '.[0].status_desc')" = running ]
+if tbx ceph health detail -f json | jq -e '.checks.CEPHADM_FAILED_DAEMON' >/dev/null; then
+	echo "the blinker ended as a failed daemon"
+	exit 1
+fi
+light off ident "$bdev"
+wait_for 180 "blinker gone" blinkers_are 0
+wait_for 120 "no container service" services_are 0
+
+# E4: the disk gets another kernel name while blinking: the reads follow the by-id link; off still finds the blinker
+# with the argument it was started with
+light on ident "$bdev"
+wait_for 180 "blinker running" blinkers_are 1
+reads_rise "$bname"
+sudo ln -sfn "../../$bname2" "$idlink"
+wait_for 60 "reads follow the link to $bname2" reads_rise "$bname2"
+light off ident "$bdev"
+wait_for 180 "blinker gone" blinkers_are 0
+wait_for 120 "no container service" services_are 0
+sudo ln -sfn "../../$bname" "$idlink"
+
+# E5: off without a usable ceph CLI must fail loudly, name the way out, and leave the blinker alone
+light on ident "$bdev"
+wait_for 180 "blinker running" blinkers_are 1
+rc=0
+out=$(sudo "$work/cephadm" --image "$tool_image" shell --fsid "$fsid" -e CEPH_ARGS='--id nope' -- /usr/libexec/ceph-nix/device-light off ident "$bdev" </dev/null 2>&1) || rc=$?
+echo "$out"
+[ "$rc" != 0 ] || { echo "off without a ceph keyring succeeded"; exit 1; }
+grep -q 'off --all' <<<"$out"
+blinkers_are 1
+light off ident "$bdev"
+wait_for 180 "blinker gone" blinkers_are 0
+wait_for 120 "no container service" services_are 0
+
+# E6: off --all removes every blinker of the host in one call, and has nothing to do the second time
+light on ident "$bdev"
+light on ident "$bdev2"
+wait_for 180 "two blinkers running" bash -c "[ \"\$(sudo podman ps -q --filter name=container-blink- | wc -l)\" = 2 ]"
+light off --all
+wait_for 180 "all blinkers gone" no_blinker
+wait_for 120 "no container service" services_are 0 || { tbx ceph orch ls container; exit 1; }
+light off --all
+
+# the mgr's own dispatch (ssh to the host, rendered template), when a device the mgr knows has a location. Its disk is
+# one of the cluster's loop devices: give that one a by-id link too.
 devid=$(tbx ceph device ls -f json | jq -r '[.[] | select((.location | length) > 0)][0].devid // empty')
-all_blinkers() { sudo podman ps -q --filter name=container-blink-dev- | wc -l; }
-some_blinker() { [ "$(all_blinkers)" -ge 1 ]; }
-no_blinker() { [ "$(all_blinkers)" = 0 ]; }
 dispatch_failed() { # dispatch_failed on|off: the mgr's error, then the same command by hand for device-light's message
 	local loc
 	echo "::error::the mgr's dispatch of device light $1 failed"
@@ -415,6 +503,10 @@ dispatch_failed() { # dispatch_failed on|off: the mgr's error, then the same com
 	exit 1
 }
 if [ -n "$devid" ]; then
+	locdev=$(tbx ceph device ls -f json | jq -r --arg d "$devid" '.[] | select(.devid == $d) | .location[0].dev')
+	echo "device $devid is $locdev; by-id links of the runner:"
+	ls -l "$byid" || true
+	sudo ln -sfn "../../$locdev" "$byid/virtio-LOCDISK"
 	# the orchestrator prints the blink command's result, or None when it raised (the error is only in the mgr log)
 	echo "ceph device light on $devid"
 	out=$(tbx ceph device light on "$devid")
@@ -425,12 +517,14 @@ if [ -n "$devid" ]; then
 	echo "$out"
 	grep -q 'Set ident light' <<<"$out" || dispatch_failed off
 	wait_for 180 "mgr-dispatched blinker gone" no_blinker || dispatch_failed off
+	sudo rm -f "$byid/virtio-LOCDISK"
 else
 	tbx ceph device ls
 	echo "no device with a location: the mgr's dispatch cannot be tested"
 	exit 1
 fi
-sudo losetup -d "$bdev"
+sudo rm -f "$idlink" "$byid/virtio-BLINKTEST2"
+sudo losetup -d "$bdev" "$bdev2"
 endstep
 
 # Last: the RGW export is the least exercised NFS path, and a failure here must not hide the other checks.

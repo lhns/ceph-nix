@@ -1,4 +1,4 @@
-# Python unit tests of cephadm (src/cephadm/tests) and of the mgr cephadm module (src/pybind/mgr/cephadm/tests), run on
+# Python unit tests of cephadm (src/cephadm/tests) and of the mgr cephadm and orchestrator modules (src/pybind/mgr/{cephadm,orchestrator}/tests), run on
 # the patched Ceph source of a track (`ceph.src`, an applyPatches over the release tarball). Needs no compiled Ceph, so a
 # Python patch is tested in minutes, not after a 2 h build. Mirrors upstream's tox setup (src/cephadm/tox.ini, src/pybind/mgr/tox.ini).
 {
@@ -82,7 +82,7 @@ pkgs.runCommand "cephadm-pytest-${ceph.version}"
 
     # tests/test_crash.py comes with ceph-nix patch 0010
     pushd pybind/mgr
-    UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests $(ls tests/test_crash.py 2>/dev/null) || failed=1
+    UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests orchestrator/tests $(ls tests/test_crash.py 2>/dev/null) || failed=1
     popd
 
     [ $failed = 0 ]
