@@ -33,6 +33,7 @@ test of ours in each (run by `cephadm-pytest`; the header says how it fails with
 | `0009-cephadm-osd-key-rotation-stop-timeout` | none | the OSD is stopped with `-t 120` before its bluestore label is rewritten (default 10 s kills it) |
 | `0010-mgr-crash-post-nonempty-input` | none | `ceph crash post` without or with an empty `-i` file: `CLICheckNonemptyFileInput` like the other commands |
 | `0011-cephadm-nfs-fence-removes-rgw-key` | none | fencing an old NFS daemon left its `client.nfs.<id>-rgw` key behind |
+| `0012-exporter-skip-only-mgr-daemon-sockets` | none (not in official Ceph; same code in reef, squid, main); report drafted, not filed | ceph-exporter skips every admin socket whose name contains `mgr`, so on hosts named `ceph-mgr-01..03` it exports no mon/MDS/RGW counters; now only mgr daemons' sockets are skipped. C++ unit test (`Exporter.UpdateSocketsNameContainsMgr`), not built in CI (`WITH_TESTS=false`) |
 
 Umbrella (21.2.0), per patch:
 
@@ -47,6 +48,7 @@ Umbrella (21.2.0), per patch:
 | 0007 | no | 21.2.0's own tests assert that only the public port is opened (`tcp_ports == [port]`, `[443]`); the patch would change that behaviour, so 29443 stays closed on Umbrella unless upstream changes it |
 | 0009 | yes | applies (offset only); the 10 s stop is in 21.2.0 |
 | 0010 | yes | `do_post` has no input check in 21.2.0; the decorator hunk is a one-line replacement so it applies to both |
+| 0012 | yes | the `mgr` substring check is in 21.2.0's exporter; the include hunk is a one-line replacement so it applies to both |
 
 Rules:
 
