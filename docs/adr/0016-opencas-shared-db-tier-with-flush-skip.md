@@ -12,8 +12,8 @@ costs of plain Open-CAS remained:
 
 - Every flush also goes to the HDD, because the HDDs advertise a volatile write cache. That is half of
   `kv_commit_lat` on the cluster's nodes.
-- OCF allocates cache metadata for every line at cache start, so 4 KiB lines cost about 0.9 GiB of RAM per 100 GiB of
-  cache.
+- OCF allocates cache metadata for every line at cache start, so 4 KiB lines cost about 1 % of the cache size in RAM
+  (8.9 GiB for an 885 GiB cache).
 
 Buffered writeback also reaches OCF as one 4 KiB request per page, which costs line locks and metadata writes.
 
