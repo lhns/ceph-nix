@@ -34,6 +34,7 @@ let
     ./patches/0002-cephadm-osd-redeploy-ok-to-stop.patch
     ./patches/0003-cephadm-crash-dir-owner.patch
     ./patches/0004-cephadm-rotate-osd-mds-keys-only-if-insecure.patch
+    ./patches/0005-mds-rogue-reference-to-purging-inode.patch
   ];
 
   umbrellaScope = final: prev: {

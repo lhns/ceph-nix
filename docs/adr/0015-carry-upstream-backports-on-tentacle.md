@@ -20,6 +20,7 @@ of the image and of the host package (`nix/pkgs/cephadm.nix` is built from the s
 | `0002-cephadm-osd-redeploy-ok-to-stop` | ceph/ceph#71640, Tentacle backport #72033 (merged after 20.2.5); trackers 80399, 80804 | OSD redeploy/reconfig without `ok-to-stop`; needless bluestore-label keyring update |
 | `0003-cephadm-crash-dir-owner` | ceph/ceph#66559 (in 21.2.0, no Tentacle backport); tracker 69590 | other daemons leave the crash directory with the wrong owner |
 | `0004-cephadm-rotate-osd-mds-keys-only-if-insecure` | ceph/ceph#71810, Tentacle backport #72755 (merged after 20.2.5); trackers 81171, 81200 | an upgrade rotates every OSD/MDS key; now only daemons named in the `AUTH_INSECURE_SERVICE_KEY_TYPE` health detail. One guard of ours (`.get('checks', {})`), marked in the header |
+| `0005-mds-rogue-reference-to-purging-inode` | ceph/ceph#73152, Tentacle backport #73861 (merged after 20.2.5); trackers 80206, 82843 | MDS abort `rogue reference to purging inode`: a partial dirfrag fetch advanced `snap_purged_thru`, a later full fetch loaded a stale snap dentry of a purging inode (hit in production during the 20.2.5 upgrade) |
 
 Rules:
 
@@ -27,7 +28,7 @@ Rules:
   names the PR, commits, trackers, why we carry it, conflicts and when to drop it. Prefer a merged Tentacle backport;
   an open one only for a fix that matters in production, noted in the header.
 - Each patch must apply to the exact tarball the track builds (`patch -p1`, no fuzz, no rejects).
-- Tests: the upstream unit tests are part of the patches where upstream has them (0004 has none). CI builds with
+- Tests: the upstream unit tests are part of the patches where upstream has them (0004 has none; 0005's is a teuthology test, not run here). CI builds with
   `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run. The `cephadm-pytest` job (ceph-nix #42) runs the
   cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003 and 0004. The functional tests
   (`tests/cephadm.sh`, VM tests) deploy with the patched cephadm and run OSDs with the patched code.
