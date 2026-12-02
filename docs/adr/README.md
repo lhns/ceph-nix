@@ -15,6 +15,7 @@
 - [0013](0013-release-identity-from-store-paths.md) Release identity from store paths, not layer bytes
 - [0014](0014-carry-the-blkdev-stacked-devices-patch.md) Carry a patch for device ids of OSDs on stacked devices
 - [0015](0015-carry-upstream-backports-on-tentacle.md) Carry upstream fixes and own patches the Ceph releases lack
+- [0016](0016-opencas-shared-db-tier-with-flush-skip.md) Open-CAS as the shared DB tier, with flush-skip
 - [0017](0017-disk-locate-led.md) Disk locate LED: identity by by-id link, time-bound idle blinker, two mgr patches
 - [0018](0018-patch-tracking.md) Track the Ceph source patches: release body, consistency check, upstream re-check
 - [0019](0019-ceph-build-as-release-asset.md) The Ceph build as release assets (amends 0010 and 0011)
