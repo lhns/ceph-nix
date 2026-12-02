@@ -22,6 +22,18 @@ of the image and of the host package (`nix/pkgs/cephadm.nix` is built from the s
 | `0004-cephadm-rotate-osd-mds-keys-only-if-insecure` | ceph/ceph#71810, Tentacle backport #72755 (merged after 20.2.5); trackers 81171, 81200 | an upgrade rotates every OSD/MDS key; now only daemons named in the `AUTH_INSECURE_SERVICE_KEY_TYPE` health detail. One guard of ours (`.get('checks', {})`), marked in the header |
 | `0005-mds-rogue-reference-to-purging-inode` | ceph/ceph#73152, Tentacle backport #73861 (merged after 20.2.5); trackers 80206, 82843 | MDS abort `rogue reference to purging inode`: a partial dirfrag fetch advanced `snap_purged_thru`, a later full fetch loaded a stale snap dentry of a purging inode (hit in production during the 20.2.5 upgrade) |
 
+Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
+test of ours in each (run by `cephadm-pytest`; the header says how it fails without the patch):
+
+| Patch | Upstream | Why |
+| --- | --- | --- |
+| `0006-cephadm-mgmt-gateway-nginx-temp-paths` | none found | the nginx workers cannot write `/var/lib/nginx/tmp`, so every request body over 16 KB fails with 500; temp paths moved to `/tmp` |
+| `0007-cephadm-mgmt-gateway-open-internal-port` | none; the default 443/80 overlaps tracker 74015 / PR #66450 | the internal mTLS port 29443 and, without `port:`, 443/80 were not opened in the firewall |
+| `0008-cephadm-mgmt-gateway-dashboard-upstream-retry` | none; related tracker 81766 | `max_fails=0` on the dashboard upstreams, `non_idempotent` retries and `proxy_read_timeout 300s`: 502 after an mgr failover, slow dashboard calls cut at 60 s |
+| `0009-cephadm-osd-key-rotation-stop-timeout` | none | the OSD is stopped with `-t 120` before its bluestore label is rewritten (default 10 s kills it) |
+| `0010-mgr-crash-post-nonempty-input` | none | `ceph crash post` without or with an empty `-i` file: `CLICheckNonemptyFileInput` like the other commands |
+| `0011-cephadm-nfs-fence-removes-rgw-key` | none | fencing an old NFS daemon left its `client.nfs.<id>-rgw` key behind |
+
 Rules:
 
 - A patch is generated from the upstream commits (`git format-patch`, applied to a `v<version>` checkout), its header
@@ -30,7 +42,7 @@ Rules:
 - Each patch must apply to the exact tarball the track builds (`patch -p1`, no fuzz, no rejects).
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 has none; 0005's is a teuthology test, not run here). CI builds with
   `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run. The `cephadm-pytest` job (ceph-nix #42) runs the
-  cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003 and 0004. The functional tests
+  cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003, 0004 and 0006-0011 (the mgr suite also runs `tests/test_crash.py` for 0010). The functional tests
   (`tests/cephadm.sh`, VM tests) deploy with the patched cephadm and run OSDs with the patched code.
 - Dropping: when a Ceph bump (`cephSource`) brings a 20.2.x release that contains a fix, remove its patch in the same
   change; a patch that no longer applies fails the build, which is the reminder.

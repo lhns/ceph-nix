@@ -80,8 +80,9 @@ pkgs.runCommand "cephadm-pytest-${ceph.version}"
     PYTHONPATH=$PWD/..:$PWD/../python-common     pytest -p no:cacheprovider -v $(deselect cephadm) tests || failed=1
     popd
 
+    # tests/test_crash.py comes with ceph-nix patch 0010 (Tentacle only)
     pushd pybind/mgr
-    UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests || failed=1
+    UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests $(ls tests/test_crash.py 2>/dev/null) || failed=1
     popd
 
     [ $failed = 0 ]

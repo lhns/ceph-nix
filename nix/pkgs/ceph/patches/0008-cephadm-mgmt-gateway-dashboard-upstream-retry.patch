@@ -1,0 +1,145 @@
+# cephadm: mgmt-gateway keeps the dashboard upstreams in rotation, retries non-idempotent requests and allows slow ones.
+# Own patch, not in official Ceph; related tracker 81766 (502 after an mgr failover) has no fix. Same code on main.
+# Why: only the active mgr serves the dashboard. With the default max_fails=1/fail_timeout=10s nginx marks the standbys
+# (and, after a failover, the old active) failed and answers 502 for up to 10 s although an upstream is back. Requests
+# other than GET are not retried on the next upstream by default, and proxy_read_timeout 60s cuts slow dashboard calls.
+# Change: `max_fails=0` on the dashboard_servers upstream servers; `non_idempotent` added to proxy_next_upstream and
+# `proxy_read_timeout 300s` in the dashboard locations (`/` external, `/internal/dashboard`).
+# Test: the two mgmt-gateway render tests in src/pybind/mgr/cephadm/tests/test_services.py expect the directives and
+# fail without the patch (cephadm-pytest job, ADR 0015).
+# Drop when: a 20.2.x release has an equivalent fix (check the upstream block of nginx.conf.j2).
+
+From a5d3424305fad411f75be8dc5bd1ff6ebfc4105d Mon Sep 17 00:00:00 2001
+From: ceph-nix <ceph-nix@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 13:28:26 +0100
+Subject: [PATCH] mgr/cephadm: mgmt-gateway keeps dashboard upstreams in
+ rotation and waits for slow requests
+
+The dashboard runs only on the active mgr; standbys answer or refuse
+connections, so after a few errors nginx marks the upstream failed
+(max_fails=1, fail_timeout=10s) and, with every upstream failed, answers
+502 for up to 10 s even though the active mgr is back, which tracker 81766
+reports as a 502 after a failover.
+
+- max_fails=0 on the dashboard upstreams: never mark them failed, always try.
+- proxy_next_upstream ... non_idempotent: POST/PUT/PATCH are retried on the
+  next upstream too, otherwise a request that hits a standby fails.
+- proxy_read_timeout 300s for the dashboard locations: the 60 s default
+  cuts off slow dashboard calls with 504.
+---
+ .../mgmt-gateway/external_server.conf.j2      |  3 ++-
+ .../mgmt-gateway/internal_server.conf.j2      |  3 ++-
+ .../services/mgmt-gateway/nginx.conf.j2       |  2 +-
+ src/pybind/mgr/cephadm/tests/test_services.py | 20 +++++++++++--------
+ 4 files changed, 17 insertions(+), 11 deletions(-)
+
+diff --git a/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/external_server.conf.j2 b/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/external_server.conf.j2
+index 3db1a11..66e6f40 100644
+--- a/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/external_server.conf.j2
++++ b/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/external_server.conf.j2
+@@ -77,7 +77,8 @@ server {
+ {% if dashboard_endpoints %}
+     location / {
+         proxy_pass {{ dashboard_scheme }}://dashboard_servers;
+-        proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
++        proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++        proxy_read_timeout 300s;
+         {% if enable_oauth2_proxy %}
+         auth_request /oauth2/auth;
+         error_page 401 = /oauth2/sign_in;
+diff --git a/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/internal_server.conf.j2 b/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/internal_server.conf.j2
+index 2abb24b..6041a4e 100644
+--- a/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/internal_server.conf.j2
++++ b/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/internal_server.conf.j2
+@@ -30,7 +30,8 @@ server {
+     location /internal/dashboard {
+         rewrite ^/internal/dashboard/(.*) /$1 break;
+         proxy_pass {{ dashboard_scheme }}://dashboard_servers;
+-        proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
++        proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++        proxy_read_timeout 300s;
+     }
+ {% endif %}
+ 
+diff --git a/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/nginx.conf.j2 b/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/nginx.conf.j2
+index a4e0ace..2229075 100644
+--- a/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/nginx.conf.j2
++++ b/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/nginx.conf.j2
+@@ -40,7 +40,7 @@ http {
+ {% if dashboard_endpoints %}
+     upstream dashboard_servers {
+      {% for ep in dashboard_endpoints %}
+-     server {{ ep }};
++     server {{ ep }} max_fails=0;
+      {% endfor %}
+     }
+ {% endif %}
+diff --git a/src/pybind/mgr/cephadm/tests/test_services.py b/src/pybind/mgr/cephadm/tests/test_services.py
+index 51bba32..0a55129 100644
+--- a/src/pybind/mgr/cephadm/tests/test_services.py
++++ b/src/pybind/mgr/cephadm/tests/test_services.py
+@@ -4307,8 +4307,8 @@ class TestMgmtGateway:
+                                              }
+ 
+                                              upstream dashboard_servers {
+-                                              server ceph-node-2:8443;
+-                                              server ceph-node-2:8443;
++                                              server ceph-node-2:8443 max_fails=0;
++                                              server ceph-node-2:8443 max_fails=0;
+                                              }
+ 
+                                              upstream grafana_servers {
+@@ -4369,7 +4369,8 @@ class TestMgmtGateway:
+ 
+                                                  location / {
+                                                      proxy_pass https://dashboard_servers;
+-                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
++                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++                                                     proxy_read_timeout 300s;
+                                                  }
+ 
+                                                  location /grafana {
+@@ -4423,7 +4424,8 @@ class TestMgmtGateway:
+                                                  location /internal/dashboard {
+                                                      rewrite ^/internal/dashboard/(.*) /$1 break;
+                                                      proxy_pass https://dashboard_servers;
+-                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
++                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++                                                     proxy_read_timeout 300s;
+                                                  }
+ 
+                                                  location /internal/grafana {
+@@ -4563,8 +4565,8 @@ class TestMgmtGateway:
+                                              }
+ 
+                                              upstream dashboard_servers {
+-                                              server ceph-node-2:8443;
+-                                              server ceph-node-2:8443;
++                                              server ceph-node-2:8443 max_fails=0;
++                                              server ceph-node-2:8443 max_fails=0;
+                                              }
+ 
+                                              upstream grafana_servers {
+@@ -4644,7 +4646,8 @@ class TestMgmtGateway:
+ 
+                                                  location / {
+                                                      proxy_pass https://dashboard_servers;
+-                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
++                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++                                                     proxy_read_timeout 300s;
+                                                      auth_request /oauth2/auth;
+                                                      error_page 401 = /oauth2/sign_in;
+ 
+@@ -4770,7 +4773,8 @@ class TestMgmtGateway:
+                                                  location /internal/dashboard {
+                                                      rewrite ^/internal/dashboard/(.*) /$1 break;
+                                                      proxy_pass https://dashboard_servers;
+-                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
++                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++                                                     proxy_read_timeout 300s;
+                                                  }
+ 
+                                                  location /internal/grafana {
+-- 
+2.45.1.windows.1
+

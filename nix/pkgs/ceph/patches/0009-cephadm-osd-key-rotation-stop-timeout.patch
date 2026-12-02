@@ -1,0 +1,102 @@
+# cephadm: stop the OSD with a 120 s timeout before its key is rotated in the bluestore label.
+# Own patch, not in official Ceph; no upstream fix or PR found (2026-12). Applies after 0004 (same function).
+# Why: OSD.rotate_osd_lv_keyring() stops the container with the engine default (10 s), then rewrites the label of the device.
+# An OSD that needs longer to exit is SIGKILLed mid-flush and the label write races with it.
+# Change: `stop -t 120` via the constant OSD_STOP_TIMEOUT.
+# Test: tests/test_osd_key_rotation.py (new, src/cephadm) asserts the stop command; fails without the patch
+# (cephadm-pytest job, ADR 0015).
+# Drop when: a 20.2.x release has an equivalent fix (check rotate_osd_lv_keyring).
+
+From 8e088faf49895ab6bf0b5d3f513877bc7c3ae4dd Mon Sep 17 00:00:00 2001
+From: ceph-nix <ceph-nix@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 13:30:59 +0100
+Subject: [PATCH] cephadm: give the OSD time to stop before rotating its key in
+ the bluestore label
+
+rotate_osd_lv_keyring() stops the OSD with the engine's default timeout
+(10 s) and then writes the new key into the device label. An OSD that needs
+longer to exit cleanly is SIGKILLed mid-flush, and the label write races with
+it. Wait up to 120 s for the stop.
+---
+ src/cephadm/cephadmlib/daemons/ceph.py     | 13 +++++++-
+ src/cephadm/tests/test_osd_key_rotation.py | 37 ++++++++++++++++++++++
+ 2 files changed, 49 insertions(+), 1 deletion(-)
+ create mode 100644 src/cephadm/tests/test_osd_key_rotation.py
+
+diff --git a/src/cephadm/cephadmlib/daemons/ceph.py b/src/cephadm/cephadmlib/daemons/ceph.py
+index 351a640..ac25b59 100644
+--- a/src/cephadm/cephadmlib/daemons/ceph.py
++++ b/src/cephadm/cephadmlib/daemons/ceph.py
+@@ -39,6 +39,11 @@ from ..net_utils import get_hostname, get_ip_addresses
+ 
+ logger = logging.getLogger()
+ 
++# Seconds the engine waits for an OSD to exit on SIGTERM before it SIGKILLs it.
++# The default (10) can kill an OSD that is still flushing, and the bluestore
++# label must not be rewritten under a daemon that is still running.
++OSD_STOP_TIMEOUT = '120'
++
+ 
+ @register_daemon_form
+ class Ceph(ContainerDaemonForm):
+@@ -404,7 +409,13 @@ class OSD(Ceph):
+         )
+         call(
+             ctx,
+-            [ctx.container_engine.path, 'stop', self.identity.container_name],
++            [
++                ctx.container_engine.path,
++                'stop',
++                '-t',
++                OSD_STOP_TIMEOUT,
++                self.identity.container_name,
++            ],
+             verbosity=CallVerbosity.QUIET_UNLESS_ERROR,
+         )
+ 
+diff --git a/src/cephadm/tests/test_osd_key_rotation.py b/src/cephadm/tests/test_osd_key_rotation.py
+new file mode 100644
+index 0000000..657177f
+--- /dev/null
++++ b/src/cephadm/tests/test_osd_key_rotation.py
+@@ -0,0 +1,37 @@
++import json
++from unittest import mock
++
++from .fixtures import mock_podman, with_cephadm_ctx
++
++from cephadmlib.daemon_identity import DaemonIdentity
++from cephadmlib.daemons import ceph as ceph_mod
++from cephadmlib.daemons.ceph import OSD
++
++FSID = 'b01dbeef-701d-9abe-0000-e1e5a47004a7'
++KEYRING = '[osd.4]\n\tkey = AQAb9J9qhylHBBAAb6cTQ0KqWZMCI/6ray1Umg==\n'
++
++
++def test_rotate_osd_lv_keyring_stops_osd_with_long_timeout():
++    lvm_list = {'4': [{'type': 'block', 'lv_path': '/dev/vg/lv', 'tags': {}}]}
++    calls = []
++
++    def fake_call(ctx, cmd, **kwargs):
++        calls.append(cmd)
++        if 'ceph-volume' in cmd:
++            return json.dumps(lvm_list), '', 0
++        return '', '', 0
++
++    with with_cephadm_ctx([]) as ctx:
++        ctx.container_engine = mock_podman()
++        ctx.fsid = FSID
++        ctx.image = 'quay.io/ceph/ceph:latest'
++        osd = OSD(ctx, DaemonIdentity(FSID, 'osd', '4'), osd_fsid='x')
++        with mock.patch.object(ceph_mod, 'call', fake_call), \
++                mock.patch.object(ceph_mod, 'read_file', return_value=KEYRING), \
++                mock.patch.object(ceph_mod, 'get_ceph_mounts_for_type', return_value={}):
++            osd.rotate_osd_lv_keyring(ctx, '/var/lib/ceph/osd.4/keyring')
++
++    stops = [c for c in calls if c[:2] == ['/usr/bin/podman', 'stop']]
++    assert stops == [
++        ['/usr/bin/podman', 'stop', '-t', '120', osd.identity.container_name]
++    ]
+-- 
+2.45.1.windows.1
+

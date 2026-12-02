@@ -35,6 +35,12 @@ let
     ./patches/0003-cephadm-crash-dir-owner.patch
     ./patches/0004-cephadm-rotate-osd-mds-keys-only-if-insecure.patch
     ./patches/0005-mds-rogue-reference-to-purging-inode.patch
+    ./patches/0006-cephadm-mgmt-gateway-nginx-temp-paths.patch
+    ./patches/0007-cephadm-mgmt-gateway-open-internal-port.patch
+    ./patches/0008-cephadm-mgmt-gateway-dashboard-upstream-retry.patch
+    ./patches/0009-cephadm-osd-key-rotation-stop-timeout.patch
+    ./patches/0010-mgr-crash-post-nonempty-input.patch
+    ./patches/0011-cephadm-nfs-fence-removes-rgw-key.patch
   ];
 
   umbrellaScope = final: prev: {

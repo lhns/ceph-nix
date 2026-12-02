@@ -1,0 +1,77 @@
+# mgr/crash: `ceph crash post` rejects a missing or empty input file with the standard message.
+# Own patch, not in official Ceph; no upstream fix or PR found (2026-12). Same code on main.
+# Why: without -i the command raised a TypeError (missing inbuf), with an empty file it returned a JSON parse error.
+# Change: @CLICheckNonemptyFileInput(desc='crash metadata') on Module.do_post, as the other -i commands.
+# Test: src/pybind/mgr/tests/test_crash.py (new) fails without the patch. It is outside src/pybind/mgr/cephadm/tests, so
+# nix/tests/cephadm-pytest.nix runs it too (ADR 0015).
+# Drop when: a 20.2.x release has an equivalent fix (check do_post).
+
+From bbfd2549c3433d41059a6a0fcdc9ce91f571e91f Mon Sep 17 00:00:00 2001
+From: ceph-nix <ceph-nix@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 13:31:19 +0100
+Subject: [PATCH] mgr/crash: reject an empty or missing input file for 'crash
+ post'
+
+'ceph crash post' without -i raised a TypeError (missing inbuf) and with an
+empty file reported a JSON parse error. Use the standard
+CLICheckNonemptyFileInput check, as the other -i commands do.
+---
+ src/pybind/mgr/crash/module.py     |  3 ++-
+ src/pybind/mgr/tests/test_crash.py | 26 ++++++++++++++++++++++++++
+ 2 files changed, 28 insertions(+), 1 deletion(-)
+ create mode 100644 src/pybind/mgr/tests/test_crash.py
+
+diff --git a/src/pybind/mgr/crash/module.py b/src/pybind/mgr/crash/module.py
+index 519b2eb..d13447b 100644
+--- a/src/pybind/mgr/crash/module.py
++++ b/src/pybind/mgr/crash/module.py
+@@ -1,5 +1,5 @@
+ import hashlib
+-from mgr_module import MgrModule, Option
++from mgr_module import CLICheckNonemptyFileInput, MgrModule, Option
+ import datetime
+ import errno
+ import functools
+@@ -233,6 +233,7 @@ class Module(MgrModule):
+         return 0, val, ''
+ 
+     @CrashCLICommand('crash post')
++    @CLICheckNonemptyFileInput(desc='crash metadata')
+     @with_crashes
+     def do_post(self, inbuf: str) -> Tuple[int, str, str]:
+         """
+diff --git a/src/pybind/mgr/tests/test_crash.py b/src/pybind/mgr/tests/test_crash.py
+new file mode 100644
+index 0000000..4931269
+--- /dev/null
++++ b/src/pybind/mgr/tests/test_crash.py
+@@ -0,0 +1,26 @@
++import errno
++from unittest import mock
++
++import pytest
++
++from crash.module import Module
++from mgr_module import ERROR_MSG_EMPTY_INPUT_FILE, ERROR_MSG_NO_INPUT_FILE
++
++
++@pytest.mark.parametrize('inbuf', ['', '\n', '  \n'])
++def test_crash_post_rejects_empty_input(inbuf):
++    # an empty -i file gets the standard empty-input error, not a JSON parse
++    # error from the metadata validation
++    mgr = mock.MagicMock()
++    ret, out, err = Module.do_post(mgr, inbuf=inbuf)
++    assert ret == -errno.EINVAL
++    assert ERROR_MSG_EMPTY_INPUT_FILE in err
++    mgr.validate_crash_metadata.assert_not_called()
++
++
++def test_crash_post_without_input_file():
++    # without -i the command used to fail with a TypeError (missing inbuf)
++    mgr = mock.MagicMock()
++    ret, _, err = Module.do_post(mgr)
++    assert ret == -errno.EINVAL
++    assert ERROR_MSG_NO_INPUT_FILE in err
+-- 
+2.45.1.windows.1
+
