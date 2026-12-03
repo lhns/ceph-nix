@@ -492,7 +492,15 @@ light off --all
 
 # the mgr's own dispatch (ssh to the host, rendered template), when a device the mgr knows has a location. Its disk is
 # one of the cluster's loop devices: give that one a by-id link too.
-devid=$(tbx ceph device ls -f json | jq -r '[.[] | select((.location | length) > 0)][0].devid // empty')
+# not an NVMe disk: it has no activity LED, so device-light refuses it (checked below)
+devid=$(tbx ceph device ls -f json | jq -r '[.[] | select((.location | length) > 0 and (.location[0].dev | startswith("nvme") | not))][0].devid // empty')
+nvme=$(tbx ceph device ls -f json | jq -r '[.[].location[]? | select(.dev | startswith("nvme"))][0].dev // empty')
+if [ -n "$nvme" ]; then
+	rc=0
+	out=$(light on ident "/dev/$nvme" 2>&1) || rc=$?
+	echo "$out"
+	[ "$rc" != 0 ] && grep -q 'NVMe' <<<"$out" || { echo "NVMe disk $nvme: expected the refusal"; exit 1; }
+fi
 dispatch_failed() { # dispatch_failed on|off: the mgr's error, then the same command by hand for device-light's message
 	local loc
 	echo "::error::the mgr's dispatch of device light $1 failed"
