@@ -1,0 +1,185 @@
+# cephadm: create /var/lib/ceph/<fsid>/crash and crash/posted only when a crash daemon is deployed, owned by the
+# ceph uid/gid (new Crash daemon form); other daemons (grafana, ...) no longer leave the directory with another owner.
+# Upstream: ceph/ceph#66559 (main, merged 2026-05-11, in v21.2.0), two commits 41638303 and 007a4972; no Tentacle
+# backport. Tracker: https://tracker.ceph.com/issues/69590.
+# Adapted for v20.2.5: same content; the hunk adding class Crash did not apply (20.2.5's OSD class is longer, so its
+# context differs) and was placed before CephExporter by hand, and the line wrapping of the second commit was
+# applied to the first commit's code, because the two commits were folded in one pass. No behaviour change from upstream.
+# Includes the upstream test change (src/cephadm/tests/test_daemon_form.py), not run in CI (ADR 0015).
+# Drop when: a 20.2.x release contains it.
+
+From b724ba430beee2fd7120f76304caaf1493ff7cc4 Mon Sep 17 00:00:00 2001
+From: Timothy Q Nguyen <timqn22@gmail.com>
+Date: Fri, 5 Dec 2025 18:07:19 -0800
+Subject: [PATCH 1/2] src/cephadm: updated crash dir creation
+
+This change is meant to address the issue of daemons like
+grafana changing the uid and gid of the crash directory,
+/var/lib/ceph<fsid>/crash, the crash service only works if
+this directory has the standard ceph-user uid and gid. I've
+created a Crash class based on the Ceph class and overwrite
+the create function. Now, the directories will be made just
+before the Crash daemon is created. The directories have to
+be made before the Crash daemon for the service to check
+properly.
+
+Signed-off-by: Timothy Q Nguyen <timqn22@gmail.com>
+---
+ src/cephadm/cephadm.py                     |  3 ---
+ src/cephadm/cephadmlib/daemons/__init__.py |  3 ++-
+ src/cephadm/cephadmlib/daemons/ceph.py     | 30 ++++++++++++++++++++--
+ 3 files changed, 30 insertions(+), 6 deletions(-)
+
+diff --git a/src/cephadm/cephadm.py b/src/cephadm/cephadm.py
+index d4e029e..6191298 100755
+--- a/src/cephadm/cephadm.py
++++ b/src/cephadm/cephadm.py
+@@ -477,9 +477,6 @@ def make_data_dir_base(fsid, data_dir, uid, gid):
+     # type: (str, str, int, int) -> str
+     data_dir_base = os.path.join(data_dir, fsid)
+     makedirs(data_dir_base, uid, gid, DATA_DIR_MODE)
+-    makedirs(os.path.join(data_dir_base, 'crash'), uid, gid, DATA_DIR_MODE)
+-    makedirs(os.path.join(data_dir_base, 'crash', 'posted'), uid, gid,
+-             DATA_DIR_MODE)
+     return data_dir_base
+ 
+ 
+diff --git a/src/cephadm/cephadmlib/daemons/__init__.py b/src/cephadm/cephadmlib/daemons/__init__.py
+index bdf2c53..601992e 100644
+--- a/src/cephadm/cephadmlib/daemons/__init__.py
++++ b/src/cephadm/cephadmlib/daemons/__init__.py
+@@ -1,4 +1,4 @@
+-from .ceph import Ceph, OSD, CephExporter
++from .ceph import Ceph, OSD, CephExporter, Crash
+ from .custom import CustomContainer
+ from .ingress import HAproxy, Keepalived
+ from .iscsi import CephIscsi
+@@ -15,6 +15,7 @@ from .oauth2_proxy import OAuth2Proxy
+ __all__ = [
+     'Ceph',
+     'CephExporter',
++    'Crash',
+     'CephIscsi',
+     'CephNvmeof',
+     'CustomContainer',
+diff --git a/src/cephadm/cephadmlib/daemons/ceph.py b/src/cephadm/cephadmlib/daemons/ceph.py
+index a756d18..807948b 100644
+--- a/src/cephadm/cephadmlib/daemons/ceph.py
++++ b/src/cephadm/cephadmlib/daemons/ceph.py
+@@ -14,7 +14,10 @@ from ..context_getters import (
+ )
+ from ..daemon_form import register as register_daemon_form
+ from ..daemon_identity import DaemonIdentity
+-from ..constants import DEFAULT_IMAGE
++from ..constants import (
++    DEFAULT_IMAGE,
++    DATA_DIR_MODE,
++)
+ from ..context import CephadmContext
+ from ..deployment_utils import to_deployment_container
+ from ..exceptions import Error
+@@ -53,7 +56,7 @@ class Ceph(ContainerDaemonForm):
+     @classmethod
+     def for_daemon_type(cls, daemon_type: str) -> bool:
+         # TODO: figure out a way to un-special-case osd
+-        return daemon_type in cls._daemons and daemon_type != 'osd'
++        return daemon_type in cls._daemons and daemon_type not in ('osd', 'crash')
+ 
+     def __init__(self, ctx: CephadmContext, ident: DaemonIdentity) -> None:
+         self.ctx = ctx
+@@ -530,6 +533,29 @@ echo "$DM_CRYPT_KEY" | cryptsetup luksOpen $LV_PATH $DEV_NAME
+         )
+ 
+ 
++@register_daemon_form
++class Crash(Ceph):
++    @classmethod
++    def for_daemon_type(cls, daemon_type: str) -> bool:
++        return daemon_type == 'crash'
++
++    def __init__(
++        self,
++        ctx: CephadmContext,
++        ident: DaemonIdentity,
++    ) -> None:
++        super().__init__(ctx, ident)
++
++    @classmethod
++    def create(cls, ctx: CephadmContext, ident: DaemonIdentity) -> 'Ceph':
++        (uid, gid) = extract_uid_gid(ctx)
++        data_dir_base = f'{ctx.data_dir}/{ident.fsid}'
++        makedirs(os.path.join(data_dir_base, 'crash'), uid, gid, DATA_DIR_MODE)
++        makedirs(os.path.join(data_dir_base, 'crash', 'posted'), uid, gid,
++                 DATA_DIR_MODE)
++        return cls(ctx, ident)
++
++
+ @register_daemon_form
+ class CephExporter(ContainerDaemonForm):
+     """Defines a Ceph exporter container"""
+
+From 808cf465ca1fcd59d5514baf17966df17147129e Mon Sep 17 00:00:00 2001
+From: Timothy Q Nguyen <timqn22@gmail.com>
+Date: Tue, 30 Dec 2025 11:03:34 -0800
+Subject: [PATCH 2/2] cephadm/tests: updated test for crash daemon
+
+I added some monkeypatch attributes in order for the make check to
+succeed with the new crash daemon. This is necessary as the crash
+daemon will try to access uid and gid and create a directory, but in
+testing these don't exist and need to be substituted.
+
+Signed-off-by: Timothy Q Nguyen <timqn22@gmail.com>
+---
+ src/cephadm/cephadmlib/daemons/ceph.py | 17 +++++++++++++----
+ src/cephadm/tests/test_daemon_form.py  |  3 +++
+ 2 files changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/src/cephadm/cephadmlib/daemons/ceph.py b/src/cephadm/cephadmlib/daemons/ceph.py
+index 807948b..351a640 100644
+--- a/src/cephadm/cephadmlib/daemons/ceph.py
++++ b/src/cephadm/cephadmlib/daemons/ceph.py
+@@ -56,7 +56,10 @@ class Ceph(ContainerDaemonForm):
+     @classmethod
+     def for_daemon_type(cls, daemon_type: str) -> bool:
+         # TODO: figure out a way to un-special-case osd
+-        return daemon_type in cls._daemons and daemon_type not in ('osd', 'crash')
++        return daemon_type in cls._daemons and daemon_type not in (
++            'osd',
++            'crash',
++        )
+ 
+     def __init__(self, ctx: CephadmContext, ident: DaemonIdentity) -> None:
+         self.ctx = ctx
+@@ -550,9 +553,15 @@ class Crash(Ceph):
+     def create(cls, ctx: CephadmContext, ident: DaemonIdentity) -> 'Ceph':
+         (uid, gid) = extract_uid_gid(ctx)
+         data_dir_base = f'{ctx.data_dir}/{ident.fsid}'
+-        makedirs(os.path.join(data_dir_base, 'crash'), uid, gid, DATA_DIR_MODE)
+-        makedirs(os.path.join(data_dir_base, 'crash', 'posted'), uid, gid,
+-                 DATA_DIR_MODE)
++        makedirs(
++            os.path.join(data_dir_base, 'crash'), uid, gid, DATA_DIR_MODE
++        )
++        makedirs(
++            os.path.join(data_dir_base, 'crash', 'posted'),
++            uid,
++            gid,
++            DATA_DIR_MODE,
++        )
+         return cls(ctx, ident)
+ 
+ 
+diff --git a/src/cephadm/tests/test_daemon_form.py b/src/cephadm/tests/test_daemon_form.py
+index a2d1773..0a929e3 100644
+--- a/src/cephadm/tests/test_daemon_form.py
++++ b/src/cephadm/tests/test_daemon_form.py
+@@ -72,6 +72,9 @@ def test_can_create_all_daemon_forms(monkeypatch):
+     }
+     _os_path_isdir = mock.MagicMock(return_value=True)
+     monkeypatch.setattr('os.path.isdir', _os_path_isdir)
++    monkeypatch.setattr('cephadmlib.daemons.ceph.extract_uid_gid',
++                        lambda ctx: (167, 167))
++    monkeypatch.setattr('os.chown', lambda *args, **kwargs: None)
+     dtypes = _cephadm.get_supported_daemons()
+     for daemon_type in dtypes:
+         if daemon_type == 'agent':
