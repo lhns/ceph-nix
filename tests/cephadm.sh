@@ -526,6 +526,39 @@ if [ -n "$devid" ]; then
 	echo "$out"
 	grep -q 'Set ident light' <<<"$out" || dispatch_failed off
 	wait_for 180 "mgr-dispatched blinker gone" no_blinker || dispatch_failed off
+
+	# E1: a failing blink command must fail `device light` (upstream prints "None" and exits 0), with the command's
+	# stderr, and the set of lit devices must tell the truth
+	working=$(tbx ceph config-key get mgr/cephadm/blink_device_light_cmd)
+	lit() { tbx ceph device ls-lights -f json | jq -r '[.ident[]?, .fault[]?] | .[]' | grep -qxF "$devid"; }
+	ident_on_check() { tbx ceph health detail -f json | jq -e '.checks.DEVICE_IDENT_ON' >/dev/null; }
+	tbx ceph config-key set mgr/cephadm/blink_device_light_cmd "sh -c 'echo boom >&2; exit 3'"
+	rc=0
+	out=$(tbx ceph device light on "$devid" 2>&1) || rc=$?
+	echo "E1 light on with a failing command: exit $rc: $out"
+	[ "$rc" != 0 ] || { echo "E1: device light on succeeded though the blink command failed"; exit 1; }
+	grep -q boom <<<"$out" || { echo "E1: the command's stderr is not in the error"; exit 1; }
+	! lit || { echo "E1: a failed light on left the device in ls-lights"; exit 1; }
+	! ident_on_check || { echo "E1: a failed light on raised DEVICE_IDENT_ON"; exit 1; }
+	# on works, then a failing off keeps the device lit; --force clears it
+	tbx ceph config-key set mgr/cephadm/blink_device_light_cmd "$working"
+	out=$(tbx ceph device light on "$devid")
+	grep -q 'Set ident light' <<<"$out" || dispatch_failed on
+	lit
+	tbx ceph config-key set mgr/cephadm/blink_device_light_cmd "sh -c 'echo boom >&2; exit 3'"
+	rc=0
+	out=$(tbx ceph device light off "$devid" 2>&1) || rc=$?
+	echo "E1 light off with a failing command: exit $rc: $out"
+	[ "$rc" != 0 ] || { echo "E1: device light off succeeded though the blink command failed"; exit 1; }
+	lit || { echo "E1: a failed light off cleared the device"; exit 1; }
+	rc=0
+	out=$(tbx ceph device light off "$devid" --force 2>&1) || rc=$?
+	echo "E1 light off --force: exit $rc: $out"
+	! lit || { echo "E1: --force did not clear the device"; exit 1; }
+	# the blinker is still running: a real off removes it
+	tbx ceph config-key set mgr/cephadm/blink_device_light_cmd "$working"
+	tbx ceph device light off "$devid" >/dev/null
+	wait_for 180 "blinker gone after the real off" no_blinker || dispatch_failed off
 	tbx ceph config-key set mgr/cephadm/blink_device_light_cmd "$tpl"
 else
 	tbx ceph device ls

@@ -744,6 +744,26 @@ pkgs.testers.runNixOSTest {
                   diagnostics()
                   raise
 
+          with subtest("OSD metadata and the mgr's device list carry the by-path link of N1OSD1"):
+              # device_paths of the OSD metadata is keyed by devname (vdb=/dev/disk/by-path/...); the mgr looked it up
+              # by device id, so `ceph device ls` always had path "" and `{{ path or dev }}` fell back to the kernel name
+              disk1 = dev(node1, "N1OSD1").removeprefix("/dev/")
+              osd1 = next(
+                  m["id"]
+                  for m in jsonq("ceph osd metadata -f json")
+                  if m["hostname"] == "node1" and f"{disk1}=/dev/disk/by-path/" in m.get("device_paths", "")
+              )
+              by_path = dict(p.split("=", 1) for p in jsonq(f"ceph osd metadata {osd1} -f json")["device_paths"].split(","))[disk1]
+              print(f"osd.{osd1}: {disk1} -> {by_path}")
+              locs = [
+                  loc
+                  for d in jsonq("ceph device ls -f json")
+                  for loc in d.get("location", [])
+                  if loc["host"] == "node1" and loc["dev"] == disk1
+              ]
+              assert [loc["path"] for loc in locs] == [by_path], locs
+              assert node1.succeed(f"readlink -f {by_path}").strip() == f"/dev/{disk1}"
+
           with subtest("rbd I/O (userspace)"):
               ceph("osd pool create rbd 16")
               ok(node1, "cephadm shell -- rbd pool init rbd")
@@ -890,7 +910,6 @@ pkgs.testers.runNixOSTest {
               # What the dashboard's identify button and `ceph device light` do: the mgr runs device-light in a
               # cephadm shell on the disk's host. A virtio disk cannot be controlled by lsmcli, so it falls back to the
               # activity-LED blinker, a container service named by the disk's /dev/disk/by-id link.
-              disk1 = dev(node1, "N1OSD1").removeprefix("/dev/")
               devid = next(
                   d["devid"]
                   for d in jsonq("ceph device ls -f json")
@@ -922,6 +941,8 @@ pkgs.testers.runNixOSTest {
               out = ceph(f"device light on {devid}")
               assert "Set ident light" in out, out
               wait_until("blinker spec", lambda: "BLINK_ID=virtio-N1OSD1" in blinker_envs(), 120)
+              # the mgr passes the by-path link, which device-light resolves and records as given
+              assert f"BLINK_ARG={by_path}" in blinker_envs(), blinker_envs()
               wait_until("DEVICE_IDENT_ON", lambda: health_has("DEVICE_IDENT_ON"), 60)
               wait_until("blinker daemon running", lambda: [d["status_desc"] for d in container_daemons()] == ["running"], 300)
               node1.succeed("podman ps --filter name=container-blink-virtio-n1osd1- --format '{{.Names}}' | grep .")
