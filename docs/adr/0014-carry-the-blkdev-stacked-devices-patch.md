@@ -12,9 +12,15 @@ main; no upstream issue or PR exists. The owner decided not to file one, so ther
 ## Decision
 
 Both tracks apply `nix/pkgs/ceph/blkdev-stacked-devices.patch` to the source (`ceph-src`, `common.nix`): recurse through
-`slaves` for any device that has them, deduplicate, and keep partitions mapping to the whole disk. The patch applies
-unchanged to 20.2.5 and 21.2.0. The ceph-host VM test (OSD on an LV on an Open-CAS device) asserts the OSD's
-`devices`/`device_ids`, its entry in `ceph device ls`, and that `ceph tell osd.N smart` reports the backing disk.
+`slaves` for any device that has them, deduplicate, and map partitions to the whole disk (and continue from it, so
+`md0p1` or `cas1-1p1` reach the disks under the stacked device). A dm device without slaves still reports nothing, as
+before. The patch applies unchanged to 20.2.5 and 21.2.0, after the Tentacle backports of ADR 0015 (none touches
+`blkdev.cc`). It keeps a descriptive name, not a number, so it cannot collide with the numbered backports.
+
+Only Open-CAS is tested: the ceph-host VM test puts an OSD on `LV -> cas1-1 -> LV -> emulated NVMe disk` and asserts
+the OSD's `devices`/`device_ids`, its entry in `ceph device ls`, and real SMART data after
+`ceph device scrape-health-metrics`; a plain LVM OSD must report its disk as before. md and bcache follow from the
+same `slaves` logic but are untested.
 
 ## Consequences
 
@@ -22,4 +28,10 @@ unchanged to 20.2.5 and 21.2.0. The ceph-host VM test (OSD on an LV on an Open-C
   in build flags (ADR 0002). A release bump must still apply the patch; a failure is loud (the source derivation
   fails). Drop the patch if upstream fixes the function.
 - A cached Ceph build is invalidated once (about 2 h per track).
-- Only the backing (core) disk is associated with the OSD; Open-CAS and bcache cache devices are not slaves.
+- Open-CAS: only the backing (core) disk is associated with the OSD; the cache device is not a slave of `cas1-1`.
+  bcache links the cache device as a slave too, so an OSD on bcache would report the cache SSD as well as the backing
+  disk; md reports all its members. Neither is tested.
+- devicehealth: more disks are now known per OSD, so more are scraped. Production has
+  `device_failure_prediction_mode none`, so nothing is marked out from the metrics. If prediction is ever enabled
+  with `diskprediction_local`, set `mgr/devicehealth/self_heal false` first: otherwise a predicted failure of a
+  shared disk (an Open-CAS core, a cache SSD, an md member) can mark out every OSD on it.

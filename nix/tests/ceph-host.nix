@@ -204,8 +204,53 @@ pkgs.testers.runNixOSTest {
         (disk "N2OSD1" 8192)
         (disk "N2OSD2" 8192)
         (disk "CASCACHE" 2048)
-        (disk "CASCORE" 8192)
       ];
+      # The Open CAS core is an LV on an emulated NVMe disk, as in production (disk -> LV -> cas core -> LV -> OSD):
+      # the cas device then sits on a dm device, and the disk answers SMART (virtio-blk does not).
+      virtualisation.qemu.options = lib.mkAfter [
+        "-drive if=none,id=nvme1,format=raw,file=$([ -e nvme-node2.img ] || ${pkgs.qemu_kvm}/bin/qemu-img create -f raw nvme-node2.img 8G >/dev/null; pwd)/nvme-node2.img"
+        "-device nvme,serial=N2CASCORE,drive=nvme1"
+      ];
+      # Create the core LV before Open CAS attaches it (first boot), and activate it on later boots.
+      systemd.services.cas-core-lv = {
+        description = "LV for the Open CAS core";
+        unitConfig.DefaultDependencies = false;
+        after = [
+          "systemd-modules-load.service"
+          "systemd-udevd.service"
+        ];
+        before = [
+          "opencas-init.service"
+          "open-cas.service"
+        ];
+        wantedBy = [ "open-cas.service" ];
+        path = [
+          pkgs.lvm2
+          pkgs.util-linux
+          pkgs.coreutils
+          pkgs.systemd
+        ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          for i in $(seq 60); do
+            disk=$(ls /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_N2CASCORE* 2>/dev/null | grep -v -- '-part' | head -n1)
+            [ -n "$disk" ] && break
+            sleep 1
+          done
+          [ -n "$disk" ] || { echo "NVMe core disk not found" >&2; exit 1; }
+          if ! vgs vgcore >/dev/null 2>&1; then
+            pvcreate -ff -y "$disk"
+            vgcreate vgcore "$disk"
+          fi
+          lvs vgcore/core >/dev/null 2>&1 || lvcreate -y -l 100%FREE -n core vgcore
+          vgchange -ay vgcore
+          udevadm settle --timeout=30
+          [ -e /dev/disk/by-id/dm-name-vgcore-core ]
+        '';
+      };
       services.opencas = {
         enable = true;
         initializeBlankCaches = true;
@@ -213,7 +258,7 @@ pkgs.testers.runNixOSTest {
         caches."1" = {
           device = "/dev/disk/by-id/virtio-CASCACHE";
           mode = "wb";
-          cores = [ "/dev/disk/by-id/virtio-CASCORE" ];
+          cores = [ "/dev/disk/by-id/dm-name-vgcore-core" ];
         };
       };
       # NFS client (Ganesha runs on node1); the kernel modules and ports are for the iSCSI gateway and the rgw
@@ -221,6 +266,7 @@ pkgs.testers.runNixOSTest {
       boot.kernelModules = [
         "target_core_user"
         "iscsi_target_mod"
+        "nvme"
       ];
       networking.firewall.allowedTCPPorts = [
         3260 # iSCSI
@@ -367,6 +413,17 @@ pkgs.testers.runNixOSTest {
           if serial == NVME_SERIAL:
               return m.succeed("ls /dev/nvme?n1").strip()
           return m.succeed(f"readlink -f /dev/disk/by-id/virtio-{serial}").strip()
+
+
+      def smart_ok(devid):
+          # Scrape and check the latest stored metrics: real SMART data, not {"error": ...} (which is also a dict).
+          run(node1, f"cephadm shell -- ceph device scrape-health-metrics {devid}")
+          metrics = jsonq(f"ceph device get-health-metrics {devid}")
+          assert metrics, "no health metrics stored"
+          latest = metrics[max(metrics)]
+          print(f"RESULT SMART {devid}: latest metrics keys: {sorted(latest)[:12]}")
+          assert "error" not in latest, latest
+          return "nvme_smart_health_information_log" in latest or "smart_status" in latest
 
 
       def invocations(m):
@@ -673,17 +730,8 @@ pkgs.testers.runNixOSTest {
               devid = [d for d in jsonq("ceph device ls -f json") if NVME_SERIAL in d["devid"]][0]["devid"]
               print(f"RESULT device id: {devid}")
 
-              def smart_ok():
-                  rc, _ = run(node1, f"cephadm shell -- ceph device scrape-health-metrics {devid}")
-                  metrics = jsonq(f"ceph device get-health-metrics {devid}")
-                  assert metrics, "no health metrics stored"
-                  latest = metrics[max(metrics)]
-                  print(f"RESULT latest metrics keys: {sorted(latest)[:12]}")
-                  assert "error" not in latest, latest
-                  return "nvme_smart_health_information_log" in latest or "smart_status" in latest
-
               try:
-                  wait_until("SMART health metrics without error", smart_ok, 300, 20)
+                  wait_until("SMART health metrics without error", lambda: smart_ok(devid), 300, 20)
               except Exception:
                   run(node1, f"cephadm shell -- ceph device get-health-metrics {devid}")
                   diagnostics()
@@ -742,10 +790,11 @@ pkgs.testers.runNixOSTest {
                   raise
               cas_osd = (set(jsonq("ceph osd ls -f json")) - osds_before).pop()
 
-          # ADR 0014: the OSD's device is the core disk under cas1-1, not cas1-1 (which has no device id), so
-          # devicehealth knows the disk. The virtio disk has no SMART data; the scrape only has to ask for it.
+          # ADR 0014: the OSD's device is the disk under the core LV (OSD LV -> cas1-1 -> core LV -> NVMe disk), not
+          # cas1-1 (which has no device id), so devicehealth knows the disk and scrapes real SMART data from it.
           with subtest("device id of the OSD on the Open CAS device"):
-              raw = dev(node2, "CASCORE").rsplit("/", 1)[1]
+              raw = node2.succeed("ls /dev/nvme?n1").strip().rsplit("/", 1)[1]
+              assert node2.succeed("lsblk -nro NAME,TYPE /dev/disk/by-id/dm-name-vgcore-core").split()[1] == "lvm"
               md = jsonq(f"ceph osd metadata {cas_osd} -f json")
               print(f"RESULT osd.{cas_osd} on {raw}: devices={md['devices']} device_ids={md['device_ids']}")
               assert md["devices"] == raw, md["devices"]
@@ -762,8 +811,28 @@ pkgs.testers.runNixOSTest {
               )
               smart = jsonq(f"ceph tell osd.{cas_osd} smart {devid}")
               assert devid in smart, list(smart)
-              ceph(f"device scrape-health-metrics {devid}")
-              run(node1, f"cephadm shell -- ceph device get-health-metrics {devid}")
+              try:
+                  wait_until("SMART health metrics of the Open CAS OSD's disk without error",
+                             lambda: smart_ok(devid), 300, 20)
+              except Exception:
+                  run(node1, f"cephadm shell -- ceph device get-health-metrics {devid}")
+                  diagnostics()
+                  raise
+
+          # Guards the dm-only path of get_raw_devices(): the other OSDs are LVM OSDs on plain disks (ceph-volume
+          # puts them on LVs) and must still report that disk, as before the patch.
+          with subtest("plain LVM OSDs still report their disk"):
+              disks = {
+                  "node1": {dev(node1, s).rsplit("/", 1)[1] for s in ["N1OSD1", "N1OSD2", "N1OSD3"]},
+                  "node2": {dev(node2, s).rsplit("/", 1)[1] for s in ["N2OSD1", "N2OSD2"]},
+              }
+              for osd in jsonq("ceph osd ls -f json"):
+                  if osd == cas_osd:
+                      continue
+                  md = jsonq(f"ceph osd metadata {osd} -f json")
+                  print(f"RESULT osd.{osd} on {md['hostname']}: devices={md['devices']} device_ids={md['device_ids']}")
+                  assert md["devices"] in disks[md["hostname"]], (osd, md["devices"])
+                  assert md["device_ids"].startswith(md["devices"] + "="), (osd, md["device_ids"])
 
           with subtest("rgw: S3 put and get from the other node"):
               ceph("orch apply rgw test --placement='1 node2' --port=8080")
