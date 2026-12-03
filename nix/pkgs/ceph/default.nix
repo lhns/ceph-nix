@@ -57,7 +57,8 @@ let
   ];
 
   # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a
-  # failed blink. The same patch files apply to 20.2.5 and 21.2.0; the Python tests are part of them.
+  # failed blink. The same patch files apply to 20.2.5 and 21.2.0; the Python tests are part of them. (The patch that
+  # reports the physical disks under stacked devices lives in common.nix, ADR 0014.)
   deviceLightPatches = [
     ./patches/0013-mgr-device-path-by-devname.patch
     ./patches/0014-mgr-device-light-errors.patch

@@ -124,7 +124,14 @@ while the `device light` command that runs `device-light` is still going. The bl
 after `device light` returns (`ceph orch ls container`).
 
 Before an image change (upgrade or rollback) no light may be on: `ceph device ls-lights` empty and
-`ceph orch ls container` without `container.blink-*` (`device-light off --all <host>` removes them).
+`ceph orch ls container` without `container.blink-*`. The command template and the blinker specs point into this image,
+so the order matters. To go back to upstream's image: (1) `ceph device light off <devid>` for every lit device, then
+`device-light off --all <host>` for every host, while our image is still running (the blinker specs pin our image;
+upstream's would restart-loop on the missing `blink-disk` entrypoint), and wait until `ceph orch ls container` shows no
+`container.blink-*`; (2) `ceph config-key rm mgr/cephadm/blink_device_light_cmd` (and any
+`mgr/cephadm/<host>/blink_device_light_cmd`), because after the switch `/usr/libexec/ceph-nix/device-light` does not
+exist and every `ceph device light` would fail; (3) change the image. After moving to our image, run
+`device-light install` again.
 
 ## OpenCAS
 

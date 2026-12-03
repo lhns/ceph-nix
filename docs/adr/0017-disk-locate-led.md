@@ -49,6 +49,15 @@ main also showed:
   the activity-LED blinker; a native `lsmcli` LED stays on until `off`.
 - Upstream's `mgr/cephadm/<host>/blink_device_light_cmd` is shadowed by the global key (template.py reads the global key
   first); `device-light install` sets the global key.
-- Before an image change (upgrade or rollback) no light may be on; the README says how to check and clear.
+- Before an image change (upgrade or rollback) no light may be on, and for a rollback the order matters: `off --all` per
+  host while our image is present, then `ceph config-key rm mgr/cephadm/blink_device_light_cmd`, then the image change
+  (the key points into our image and the blinker specs pin it); `device-light install` after moving to ours. The README
+  has the steps.
+- Known limitation of patch 0014: when a light spans several locations (one device id on several hosts) and the blink
+  succeeds on one host and fails on another, `forall_hosts` raises the failure, and a failed `on` then drops the
+  device from the set although one light is on. `ceph device light off` removes all of them. Not handled, to keep the
+  patch small; a device has one location in practice.
+- A non-forced `off` for an unreachable host or a vanished disk now fails and keeps `DEVICE_IDENT_ON` until `--force`
+  (before, it cleared the set and printed `None`).
 - Two more patches to carry: a Ceph rebuild per track, and a new release identity (ADR 0013). Drop them when a release
   contains equivalent fixes.

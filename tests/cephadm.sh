@@ -416,6 +416,10 @@ live_sids() { tbx ceph config-key dump mgr/cephadm/spec.container.blink- | jq -r
 live_env() { tbx ceph config-key dump mgr/cephadm/spec.container.blink- | jq -r --arg n "$1" '.[] | fromjson | select(.deleted == null) | .spec.spec.envs[] | select(startswith($n + "="))' | cut -d= -f2-; }
 one_blinker_settled() { blinkers_are 1 && services_are 1 && [ "$(tbx ceph orch ps --daemon-type container -f json | count_json)" = 1 ]; }
 
+# device-light mounts the host's devtmpfs in a private mount namespace: the host must see no new devtmpfs mount
+devtmpfs_mounts() { grep -c devtmpfs /proc/self/mountinfo || true; }
+mounts_before=$(devtmpfs_mounts)
+
 # E2: on, the disk's by-id name in the spec, replaced by a second on, off
 blinkers_are 0
 light on fault "$bdev" && { echo "fault light must not fall back"; exit 1; }
@@ -565,6 +569,7 @@ else
 	echo "no device with a location: the mgr's dispatch cannot be tested"
 	exit 1
 fi
+[ "$(devtmpfs_mounts)" = "$mounts_before" ] || { echo "devtmpfs mounts of the host: $mounts_before before, $(devtmpfs_mounts) after"; grep devtmpfs /proc/self/mountinfo; exit 1; }
 sudo rm -f "$idlink" "$byid/virtio-BLINKTEST2"
 sudo losetup -d "$bdev" "$bdev2"
 endstep

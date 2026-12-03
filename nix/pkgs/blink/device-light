@@ -36,13 +36,22 @@ die() { log "$*"; exit "${2:-1}"; }
 # cephadm shell's /dev has the device nodes but not udev's links (/dev/disk/*, /dev/mapper/*, /dev/VG/LV): podman's
 # privileged /dev is synthetic. A second mount of the host's devtmpfs, which is one shared instance, has them all.
 # DEVDIR: where the links are looked up; BYID_DIR is the tests' stand-in for $DEVDIR/disk/by-id.
+# The mount is made in a private mount namespace (unshare re-runs this script), so it cannot propagate to the host
+# or to other containers and is gone when this process ends.
 DEVDIR=/dev
 if [ -z "${BYID_DIR:-}" ]; then
+	if [ -z "${DEVICE_LIGHT_NS:-}" ]; then
+		if unshare --mount --propagation private true 2>/dev/null; then
+			DEVICE_LIGHT_NS=1 exec unshare --mount --propagation private "$0" "$@"
+		fi
+		log "cannot unshare a mount namespace (no CAP_SYS_ADMIN?): mounting devtmpfs in this one"
+	fi
 	hostdev=$(mktemp -d)
-	if mount -t devtmpfs devtmpfs "$hostdev" 2>/dev/null; then
+	if mount -t devtmpfs devtmpfs "$hostdev"; then
 		DEVDIR=$hostdev
-		trap 'umount "$hostdev" 2>/dev/null; rmdir "$hostdev" 2>/dev/null' EXIT
+		trap 'umount "$hostdev" || log "cannot unmount $hostdev"; rmdir "$hostdev" 2>/dev/null' EXIT
 	else
+		log "cannot mount devtmpfs (no CAP_SYS_ADMIN?): by-id links may be missing"
 		rmdir "$hostdev"
 	fi
 	BYID_DIR=$DEVDIR/disk/by-id
