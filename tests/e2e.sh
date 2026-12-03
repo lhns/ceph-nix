@@ -101,6 +101,24 @@ kubectl -n rook-ceph get cephcluster -o wide
 # the cluster must really run our image
 kubectl -n rook-ceph get pods -l app=rook-ceph-mon -o jsonpath='{.items[*].spec.containers[*].image}' | grep -q ceph-nix
 
+# The first spec runs `ceph fsid` in the toolbox (ceph-csi's getClusterID) and gives up after ~12 s. deploy-rook
+# neither waits for the toolbox nor can its readiness say anything: the container reports Ready before it has
+# written /etc/ceph/ceph.conf, and until then exec fails ("container not found", then "unable to get monitor info").
+# Wait for the exact command to work.
+toolbox_ready=0
+for _ in $(seq 60); do
+	if kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph --connect-timeout 5 fsid; then toolbox_ready=1; break; fi
+	sleep 5
+done
+if [ "$toolbox_ready" != 1 ]; then
+	echo "the rook-ceph-tools toolbox can't run 'ceph fsid' after 300 s"
+	kubectl -n rook-ceph get pods -o wide || true
+	kubectl -n rook-ceph describe deploy/rook-ceph-tools || true
+	kubectl -n rook-ceph logs deploy/rook-ceph-tools --all-containers --tail=100 || true
+	kubectl -n rook-ceph exec deploy/rook-ceph-tools -- sh -c 'ls -l /etc/ceph; cat /etc/ceph/ceph.conf' || true
+	exit 1
+fi
+
 cd e2e
 log=$work/e2e-output.log
 ../e2e.test -test.v -ginkgo.v --ginkgo.label-filter=acceptance --ginkgo.timeout=40m --deploy-timeout=10 \
