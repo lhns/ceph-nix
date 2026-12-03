@@ -15,3 +15,4 @@
 - [0013](0013-release-identity-from-store-paths.md) Release identity from store paths, not layer bytes
 - [0014](0014-carry-the-blkdev-stacked-devices-patch.md) Carry a patch for device ids of OSDs on stacked devices
 - [0015](0015-carry-upstream-backports-on-tentacle.md) Carry upstream fixes the Tentacle release lacks
+- [0017](0017-disk-locate-led.md) Disk locate LED: identity by by-id link, time-bound idle blinker, two mgr patches

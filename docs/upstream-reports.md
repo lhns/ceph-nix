@@ -1,6 +1,6 @@
 # Upstream bug reports (drafts, not filed)
 
-Eight problems found while testing this image. They are not packaging bugs: upstream's own images behave the same,
+Nine problems found while testing this image. They are not packaging bugs: upstream's own images behave the same,
 which the control legs in CI show. Each draft says what the repo's code, comments and tests establish; where that is
 thin, the draft says so instead of guessing. Check each against current upstream before filing.
 
@@ -21,23 +21,25 @@ thin, the draft says so instead of guessing. Check each against current upstream
   driver's undo path may be worth a look; if it is a driver bug, the e2e wait only hides it). We only know the
   omap-count failure disappears with the wait.
 
-## 2. Ceph mgr: `ceph orch device light on|off` prints `None` when the blink command fails
+## 2. Ceph mgr: `ceph orch device light on|off` ignores a failed blink
 
-- Component: mgr, cephadm orchestrator module (`blink_device_light`, `mgr/cephadm/blink_device_light_cmd`) and the
-  `ceph orch device light` / `ceph device light` command.
-- Symptom: the command prints the blink command's output on success (`Set ident light ...`). When the command exits
-  non-zero or raises, it prints `None`; the reason is only in the mgr log (`ceph log last cephadm`). The dashboard's
-  identify button is affected the same way.
-- Reproduction (from `tests/cephadm.sh`, `nix/pkgs/blink/device-light`): set `blink_device_light_cmd` to a command that
-  fails for the device, e.g. our wrapper given a bare kernel name `sda` (cephadm renders that for a disk without a
-  `/dev/disk/by-path` link) before it accepted those names, or `lsmcli local-disk-ident-led-on` on a SATA disk
-  without LED support; run `ceph device light on <devid>`. The same `None` appeared when the command itself ran
-  `ceph orch ...`: the mgr runs module commands one at a time, so the nested command waited for cephadm's 895 s
-  timeout and the outer one then printed `None`.
-- Suggested fix: return the command's error (exit status and stderr) to the CLI instead of `None`; document or avoid
-  nested orchestrator calls from `blink_device_light_cmd`.
-- Thin facts: the symptom is from running the command; we have not read the mgr code for the exact return path
-  (`light_on` or its callers). Confirm where the exception is swallowed before filing.
+- Component: mgr, `orchestrator` module (`OrchestratorCli.light_on`, `light_off`, `_refresh_health`) and cephadm's
+  `blink_device_light`. Read in v20.2.5, v21.2.0 and main (identical code).
+- Symptom: `light_on` adds the device to the set, then returns `str(completion.result)` without `raise_if_exception`:
+  when the blink command fails it prints `None`, exits 0, and the device stays in `ceph device ls-lights` and in
+  `DEVICE_IDENT_ON`. In `light_off` the try/except around the blink can never fire, so a failed `off` clears the set
+  while the light keeps running, and `--force` (whose comment describes the intended behaviour) does nothing special.
+  `_refresh_health` lists `self.ident` under `DEVICE_FAULT_ON`. cephadm's `blink_device_light` runs the command with
+  `error_ok=True` and raises `OrchestratorError` without the command's stderr. The `is None` check on the locations
+  in `light_on` is dead (`_get_device_locations` returns a list).
+- Reproduction (`tests/cephadm.sh`, E1): set `mgr/cephadm/blink_device_light_cmd` to `sh -c 'echo boom >&2; exit 3'`
+  and run `ceph device light on <devid>`: `None`, exit 0, device in `ls-lights`. The dashboard's identify button
+  (`controllers/host.py`, on, sleep, off in one task) is affected the same way.
+- Suggested fix: ceph-nix patch 0014: `raise_if_exception` on the blink in both commands, undo the set on a failed
+  `on`, keep it on a failed `off` unless `--force`, the stderr in the error, `self.fault` in the health detail.
+- Note found on the way: `TemplateMgr.render` reads the global `mgr/cephadm/blink_device_light_cmd` first and the
+  per-host key only when the global one is unset, which the `blink_device_light` docstring does not say.
+- Thin facts: found by reading the code and by the E1 test; nothing is filed.
 
 ## 3. nfs-ganesha / cephadm: grace-table node name changes with the Ganesha version, so an upgrade leaves exports in grace
 
@@ -124,3 +126,16 @@ thin, the draft says so instead of guessing. Check each against current upstream
   zram the next pick would be the second NVMe under the root, which `prepare_disk` wipes.
 - Suggested fix: exclude `zram*` and disks with holders (`/sys/block/<dev>/holders`), so those runners fall back to
   the iSCSI disk. `tests/e2e.sh` creates that disk itself on every runner and passes it as `BLOCK`.
+
+## 9. Ceph mgr: the by-path link of a device is looked up by device id, in a map keyed by devname
+
+- Component: mgr, `DaemonState::set_metadata` (`src/mgr/DaemonState.cc`). Same text in v20.2.5, v21.2.0 and main.
+- Symptom: the OSD metadata `device_paths` (`sda=/dev/disk/by-path/...,sdb=...`, `get_device_metadata()` in
+  `src/common/blkdev.cc`) is keyed by devname, like `device_ids`, but the mgr does `paths.find(std::string(id))`. It
+  never matches, so `ceph device ls` always has path "" and cephadm's `{{ path or dev }}` (device light) always renders the
+  kernel name from the OSD's last start. Of a multipath disk (two devnames, one id) only the first reaches the
+  mgr, since `devices` and `devices_bypath` are maps keyed by id.
+- Reproduction: `ceph osd metadata <id>` shows `device_paths` with a by-path link; `ceph device ls -f json` shows the
+  location's `path` as "" (the V1 check of `nix/tests/ceph-host.nix`).
+- Suggested fix: ceph-nix patch 0013: look the path up by devname, and keep the first devname of an id with its own path.
+- Thin facts: found by reading the code; the effect is seen in the VM test. Nothing is filed.

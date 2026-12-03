@@ -56,6 +56,13 @@ let
     ./patches/0012-exporter-skip-only-mgr-daemon-sockets.patch
   ];
 
+  # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a
+  # failed blink. The same patch files apply to 20.2.5 and 21.2.0; the Python tests are part of them.
+  deviceLightPatches = [
+    ./patches/0013-mgr-device-path-by-devname.patch
+    ./patches/0014-mgr-device-light-errors.patch
+  ];
+
   umbrellaScope = final: prev: {
     # 21.x installs the Cython bindings with `python -m pip install --no-build-isolation --no-deps`
     # (offline); 20.x used setup.py. The env is a callPackage of python-env.nix, so extend its withPackages.
@@ -83,7 +90,7 @@ in
         (cephSource "20.2.5" "sha256-kWFh03HS9BpWfqeMAnnvJRUCF3mgbqIjwZAKABBS94M=") # nixpkgs is at 20.2.4
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
-            patches = old.patches ++ tentacleBackports;
+            patches = old.patches ++ tentacleBackports ++ deviceLightPatches;
           });
         })
       ]
@@ -96,7 +103,7 @@ in
         (cephSource "21.2.0" "sha256-gtPAJgkWG94TDHxBwzxfiztZGFzep355KbveLLxm44U=")
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
-            patches = old.patches ++ umbrellaBackports;
+            patches = old.patches ++ umbrellaBackports ++ deviceLightPatches;
           });
         })
         umbrellaScope
