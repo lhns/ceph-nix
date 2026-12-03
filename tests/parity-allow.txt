@@ -125,9 +125,6 @@
 /usr/*/runlevel  # init system, ADR 0002
 /usr/*/rsyslogd  # no syslog daemon in a container, ADR 0002
 /usr/*/dbus-broker*  # Rocky runs dbus-broker; dbus-daemon, which cephadm's NFS uses, is there, ADR 0002
-/usr/*/sudo*  # setuid root, which a store file can't be; containers run as root, ADR 0002
-/usr/*/visudo  # sudo, ADR 0002
-/usr/*/cvtsudoers  # sudo, ADR 0002
 /usr/*/gssproxy  # Kerberos proxy daemon of EL, ADR 0002
 
 # PAM, cracklib, SASL, gnupg: no login stack in a container; gnupg is an RPM/dnf dependency.
