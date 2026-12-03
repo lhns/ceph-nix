@@ -256,7 +256,7 @@ pkgs.testers.runNixOSTest {
             $casadm --remove-detached --device /dev/disk/by-id/dm-name-vgcore-core || true
             $casadm -L || true
           fi
-        
+        '';
       };
       services.opencas = {
         enable = true;
