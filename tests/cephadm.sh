@@ -493,7 +493,10 @@ light off --all
 # the mgr's own dispatch (ssh to the host, rendered template), when a device the mgr knows has a location. Its disk is
 # one of the cluster's loop devices: give that one a by-id link too.
 # not an NVMe disk: it has no activity LED, so device-light refuses it (checked below)
-devid=$(tbx ceph device ls -f json | jq -r '[.[] | select((.location | length) > 0 and (.location[0].dev | startswith("nvme") | not))][0].devid // empty')
+# The mgr only knows disks with a device id: here the runner's NVMe disk, which has no activity LED, so device-light
+# refuses it (checked first). The dispatch itself (mgr -> ssh -> cephadm shell -> rendered template -> blinker) is
+# tested with that devid and a per-host command that names the loop device's by-id link instead of the NVMe disk.
+devid=$(tbx ceph device ls -f json | jq -r '[.[] | select((.location | length) > 0)][0].devid // empty')
 nvme=$(tbx ceph device ls -f json | jq -r '[.[].location[]? | select(.dev | startswith("nvme"))][0].dev // empty')
 if [ -n "$nvme" ]; then
 	rc=0
@@ -511,10 +514,8 @@ dispatch_failed() { # dispatch_failed on|off: the mgr's error, then the same com
 	exit 1
 }
 if [ -n "$devid" ]; then
-	locdev=$(tbx ceph device ls -f json | jq -r --arg d "$devid" '.[] | select(.devid == $d) | .location[0].dev')
-	echo "device $devid is $locdev; by-id links of the runner:"
-	ls -l "$byid" || true
-	sudo ln -sfn "../../$locdev" "$byid/virtio-LOCDISK"
+	hostkey="mgr/cephadm/$(hostname)/blink_device_light_cmd"
+	tbx ceph config-key set "$hostkey" "/usr/libexec/ceph-nix/device-light {{ 'on' if on else 'off' }} {{ ident_fault }} '$idlink'"
 	# the orchestrator prints the blink command's result, or None when it raised (the error is only in the mgr log)
 	echo "ceph device light on $devid"
 	out=$(tbx ceph device light on "$devid")
@@ -525,7 +526,7 @@ if [ -n "$devid" ]; then
 	echo "$out"
 	grep -q 'Set ident light' <<<"$out" || dispatch_failed off
 	wait_for 180 "mgr-dispatched blinker gone" no_blinker || dispatch_failed off
-	sudo rm -f "$byid/virtio-LOCDISK"
+	tbx ceph config-key rm "$hostkey"
 else
 	tbx ceph device ls
 	echo "no device with a location: the mgr's dispatch cannot be tested"
