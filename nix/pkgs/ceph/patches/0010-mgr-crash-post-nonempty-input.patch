@@ -32,14 +32,10 @@ index 519b2eb..d13447b 100644
  import datetime
  import errno
  import functools
-@@ -233,6 +233,7 @@ class Module(MgrModule):
-         return 0, val, ''
- 
-     @CrashCLICommand('crash post')
+@@ -235 +235,2 @@ class Module(MgrModule):
+-    @CrashCLICommand('crash post')
++    @CrashCLICommand('crash post')
 +    @CLICheckNonemptyFileInput(desc='crash metadata')
-     @with_crashes
-     def do_post(self, inbuf: str) -> Tuple[int, str, str]:
-         """
 diff --git a/src/pybind/mgr/tests/test_crash.py b/src/pybind/mgr/tests/test_crash.py
 new file mode 100644
 index 0000000..4931269

@@ -64,7 +64,7 @@ Audit of 2026-11: `ceph.spec.in` at each image's `CEPH_SHA1` (Tentacle v20.2.4 `
   Umbrella is built with `fuse = fuse3`.
   Tentacle 20.2.5's spec moved to fuse3 too (`rpm -q`, `ldd` in upstream's image), so both tracks use it. That is the
   only build change in `ceph.spec.in` from 20.2.4 to 20.2.5, besides the new `rgw-policy-test` tool.
-- Source patches (Tentacle only, ADR 0015): the purged-snaps scrub rewrite (ceph/ceph#72544), the cephadm OSD
+- Source patches (ADR 0015; Umbrella carries 0005-0011 as marked there): the purged-snaps scrub rewrite (ceph/ceph#72544), the cephadm OSD
   redeploy/reconfig `ok-to-stop` check (#71640), the cephadm crash directory owner (#66559) and the OSD/MDS key rotation only for insecure keys (#71810) and the MDS abort on a stale snap dentry of a purging inode (#73152), and six patches of our own (0006-0011: mgmt-gateway nginx temp
   paths, ports and dashboard upstreams, the OSD stop timeout during key rotation, `crash post` input check, the NFS RGW key
   at fence). Behaviour that upstream's

@@ -5,6 +5,10 @@
 # other than GET are not retried on the next upstream by default, and proxy_read_timeout 60s cuts slow dashboard calls.
 # Change: `max_fails=0` on the dashboard_servers upstream servers; `non_idempotent` added to proxy_next_upstream and
 # `proxy_read_timeout 300s` in the dashboard locations (`/` external, `/internal/dashboard`).
+# Retrying POST/PUT/PATCH is safe here: mgmt-gateway sets the dashboard to standby_behaviour=error with status 503
+# (MgmtGatewayService.config_dashboard), so a standby answers 503 at once instead of redirecting or proxying and never
+# runs the request; only the active mgr can have started it. After a retry the client may see a standby's 503 instead
+# of the active's error.
 # Test: the two mgmt-gateway render tests in src/pybind/mgr/cephadm/tests/test_services.py expect the directives and
 # fail without the patch (cephadm-pytest job, ADR 0015).
 # Drop when: a 20.2.x release has an equivalent fix (check the upstream block of nginx.conf.j2).

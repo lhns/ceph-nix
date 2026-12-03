@@ -34,6 +34,19 @@ test of ours in each (run by `cephadm-pytest`; the header says how it fails with
 | `0010-mgr-crash-post-nonempty-input` | none | `ceph crash post` without or with an empty `-i` file: `CLICheckNonemptyFileInput` like the other commands |
 | `0011-cephadm-nfs-fence-removes-rgw-key` | none | fencing an old NFS daemon left its `client.nfs.<id>-rgw` key behind |
 
+Umbrella (21.2.0), per patch:
+
+| Patch | Umbrella | Why |
+|---|---|---|
+| 0001 | no | #72544 is not in 21.2.0, but `Scrubber::run()` there is the `omap_iterate` form; the patch does not apply. A port is open work |
+| 0002 | no | in 21.2.0 (the `ok-to-stop` check in `serve.py`, the label keyring change in `cephadm`) |
+| 0003 | no | in 21.2.0 (#66559) |
+| 0004 | no | in 21.2.0 (#71810); only our `.get('checks', {})` guard is missing, not carried |
+| 0005 | yes | applies, not in 21.2.0 |
+| 0006-0008, 0011 | yes, variants | the bugs are in 21.2.0's templates and `fence()`; the tests live in `tests/services/test_mgmt_gateway.py` and `test_nfs.py`. In 0007, 21.2.0 opens 443 when `port` is unset but never 80 or 29443 |
+| 0009 | yes | applies (offset only); the 10 s stop is in 21.2.0 |
+| 0010 | yes | `do_post` has no input check in 21.2.0; the decorator hunk is a one-line replacement so it applies to both |
+
 Rules:
 
 - A patch is generated from the upstream commits (`git format-patch`, applied to a `v<version>` checkout), its header
@@ -46,11 +59,11 @@ Rules:
   (`tests/cephadm.sh`, VM tests) deploy with the patched cephadm and run OSDs with the patched code.
 - Dropping: when a Ceph bump (`cephSource`) brings a 20.2.x release that contains a fix, remove its patch in the same
   change; a patch that no longer applies fails the build, which is the reminder.
-- Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` (ADR 0013).
-- Umbrella: 21.2.0 has #66559, not #72544 or #71640. The Tentacle patches do not apply to it, and it carries none of these (the blkdev patch of ADR 0014 is the one patch both tracks carry).
+- Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` and Umbrella's a new `v21.2.0-<n>` (ADR 0013).
+- Umbrella carries the patches marked below (`umbrellaBackports` in `default.nix`, each track's list explicit). Where 21.2.0 moved the tests, the patch has a variant in `patches/umbrella/`, applied instead of the Tentacle file; the fix is the same. Checked against the 21.2.0 sources: each patch applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is the one patch both tracks carry, and is not in this list.
 
 ## Consequences
 
-- The Tentacle image differs from upstream's 20.2.5 in these fixes only; ADR 0002 lists them as accepted deviations.
+- The Tentacle image differs from upstream's 20.2.5 in these fixes only; Umbrella differs from 21.2.0 in the marked ones. ADR 0002 lists them as accepted deviations.
 - A new patch is a Ceph rebuild (about 2 h per track on a cold cache), as any source change.
 - Running `unittest_scrubber_run` would need a `WITH_TESTS=true` build (a second Ceph build); not done.
