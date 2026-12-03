@@ -249,7 +249,14 @@ pkgs.testers.runNixOSTest {
           vgchange -ay vgcore
           udevadm settle --timeout=30
           [ -e /dev/disk/by-id/dm-name-vgcore-core ]
-        '';
+          # Udev's open-cas-loader saw the new LV before the cache exists and parked it in the core pool, which holds
+          # it open; opencas-init (first boot only) would then fail to add it. Later boots re-attach from the pool.
+          if [ ! -e /var/lib/opencas/initialized/1 ]; then
+            casadm=/run/current-system/sw/bin/casadm
+            $casadm --remove-detached --device /dev/disk/by-id/dm-name-vgcore-core || true
+            $casadm -L || true
+          fi
+        
       };
       services.opencas = {
         enable = true;
