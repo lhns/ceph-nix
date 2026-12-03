@@ -335,6 +335,20 @@ pkgs.testers.runNixOSTest {
           return False
 
 
+      # Up, in and active+clean, without the health checks: a heartbeat flap after a runner stall can leave a failure
+      # report on the mon (SLOW_OPS) for osd_heartbeat_grace + osd_heartbeat_stale (620 s), longer than a subtest's
+      # wait. Full health is left to wait_healthy later.
+      def osds_up_clean(osds):
+          s = ceph_status()
+          if not s:
+              return False
+          om, pgs = s["osdmap"], s["pgmap"]
+          states = {p["state_name"]: p["count"] for p in pgs.get("pgs_by_state", [])}
+          print(f"osdmap {om['num_up_osds']}/{om['num_in_osds']}/{om['num_osds']}, pgs {states}")
+          return (om["num_up_osds"] == osds and om["num_in_osds"] == osds and pgs.get("num_pgs", 0) > 0
+                  and states == {"active+clean": pgs["num_pgs"]})
+
+
       def osds_per_host():
           tree = json.loads(quiet("ceph osd tree -f json").splitlines()[-1])
           return {n["name"]: len(n.get("children", [])) for n in tree["nodes"] if n["type"] == "host"}
@@ -686,7 +700,8 @@ pkgs.testers.runNixOSTest {
               node2.succeed("pvcreate /dev/cas1-1 && vgcreate vgcas /dev/cas1-1 && lvcreate -l 100%FREE -n osd vgcas")
               try:
                   run(node1, "cephadm shell -- ceph orch daemon add osd node2:/dev/vgcas/osd", 900)
-                  assert wait_healthy(6, timeout=420, fatal=False), "OSD on the cas-backed LV did not come up"
+                  wait_until("6 OSDs up and in with all PGs active+clean (the 6th on the cas-backed LV)",
+                             lambda: osds_up_clean(6), 420, 20)
               except Exception:
                   run(node1, "cephadm shell -- ceph log last 50 cephadm")
                   raise
