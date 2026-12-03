@@ -27,12 +27,26 @@ set -uo pipefail
 shopt -s nullglob
 export LC_ALL=C
 
-BYID_DIR=${BYID_DIR:-/dev/disk/by-id}
 SYS_BLOCK=${SYS_BLOCK:-/sys/class/block}
 usage="usage: device-light on|off ident|fault TARGET [--minutes N] | off --all [HOST] | install [--minutes N]"
 
 log() { echo "device-light: $*" >&2; }
 die() { log "$*"; exit "${2:-1}"; }
+
+# cephadm shell's /dev has the device nodes but not udev's links (/dev/disk/*, /dev/mapper/*, /dev/VG/LV): podman's
+# privileged /dev is synthetic. A second mount of the host's devtmpfs, which is one shared instance, has them all.
+# DEVDIR: where the links are looked up; BYID_DIR is the tests' stand-in for $DEVDIR/disk/by-id.
+DEVDIR=/dev
+if [ -z "${BYID_DIR:-}" ]; then
+	hostdev=$(mktemp -d)
+	if mount -t devtmpfs devtmpfs "$hostdev" 2>/dev/null; then
+		DEVDIR=$hostdev
+		trap 'umount "$hostdev" 2>/dev/null; rmdir "$hostdev" 2>/dev/null' EXIT
+	else
+		rmdir "$hostdev"
+	fi
+	BYID_DIR=$DEVDIR/disk/by-id
+fi
 
 # lsmcli's "no LED control here": its LsmError text names the error (NO_SUPPORT, PLUGIN_NOT_EXIST, ...), exit code 4;
 # 127 = no lsmcli. Anything else (permission denied, bad path, ...) is a real error.
@@ -97,7 +111,12 @@ resolve() { # resolve TARGET
 	target=$1
 	case $target in /*) ;; *) target=/dev/$target ;; esac
 	real=$(readlink -f -- "$target" 2>/dev/null) || real=
-	if [ -z "$real" ] || [ ! -b "$real" ]; then
+	# a link under /dev that this container does not see: look it up in the host's devtmpfs
+	if { [ -z "$real" ] || [ ! -b "$real" ]; } && [ "$DEVDIR" != /dev ] && [[ $target == /dev/* ]]; then
+		real=$(readlink -f -- "$DEVDIR/${target#/dev/}" 2>/dev/null) || real=
+	fi
+	# by kernel name from here on: a link resolved in $DEVDIR ends at $DEVDIR/NAME
+	if [ -z "$real" ] || { [ ! -b "/dev/${real##*/}" ] && [ ! -b "$DEVDIR/${real##*/}" ]; }; then
 		resolve_err="$target not found (not a block device)"
 		return 1
 	fi
@@ -119,18 +138,18 @@ resolve() { # resolve TARGET
 
 # The disk's identity: one link name in BYID_DIR that resolves to it, by preference; sets identity (empty: none).
 identity_of() { # identity_of DISK
-	local l n p names=()
+	local l n p names=() pat
 	for l in "$BYID_DIR"/*; do
 		n=${l##*/}
 		case $n in *-part* | dm-name-* | dm-uuid-LVM-* | lvm-pv-uuid-* | md-* | nvme-*) continue ;; esac
-		[ "$(readlink -f -- "$l" 2>/dev/null)" = "$1" ] && names+=("$n")
+		p=$(readlink -f -- "$l" 2>/dev/null) && [ "${p##*/}" = "${1##*/}" ] && names+=("$n")
 	done
 	identity=
 	[ ${#names[@]} -gt 0 ] || return 0
-	for p in 'ata-*' 'scsi-S*' 'virtio-*' 'usb-*' 'wwn-*' 'scsi-*' 'dm-uuid-mpath-*'; do
+	for pat in 'ata-*' 'scsi-S*' 'virtio-*' 'usb-*' 'wwn-*' 'scsi-*' 'dm-uuid-mpath-*'; do
 		for n in "${names[@]}"; do
 			# shellcheck disable=SC2254
-			case $n in $p) identity=$n; return 0 ;; esac
+			case $n in $pat) identity=$n; return 0 ;; esac
 		done
 	done
 	identity=${names[0]}

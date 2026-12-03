@@ -380,9 +380,9 @@ idlink=$byid/virtio-BLINKTEST
 sudo ln -sfn "../../$bname" "$idlink"
 sudo ln -sfn "../../$bname2" "$byid/virtio-BLINKTEST2"
 light() { sudo "$work/cephadm" --image "$tool_image" shell --fsid "$fsid" -- /usr/libexec/ceph-nix/device-light "$@" </dev/null; }
-# Does the cephadm shell container see the host's /dev/disk/by-id? (privileged, but cephadm mounts no /dev for a shell)
-sudo "$work/cephadm" --image "$tool_image" shell --fsid "$fsid" -- ls -l "$byid" </dev/null || true
-sudo "$work/cephadm" --image "$tool_image" shell --fsid "$fsid" -- test -e "$idlink" </dev/null || echo "::warning::cephadm shell does not see $idlink"
+# cephadm shell's own /dev has the device nodes but no udev links (podman's privileged /dev is synthetic): device-light
+# mounts the host's devtmpfs for those. Show what the shell sees, for the log.
+sudo "$work/cephadm" --image "$tool_image" shell --fsid "$fsid" -- bash -c "ls -d /dev/disk /sys/class/block/$bname; ls -l $idlink" </dev/null || true
 # running blinker containers for a disk (cephadm names them ceph-FSID-container-blink-ID-UNIQUE-HOST); $1 is the
 # by-id name, lowercased, non-alphanumerics as - (device-light's service id)
 nblink() { sudo podman ps -q --filter "name=container-blink-$1-" | wc -l; }
@@ -425,7 +425,7 @@ wait_for 180 "blinker running" blinkers_are 1
 [ "$(live_env BLINK_ID)" = virtio-BLINKTEST ] || { echo "BLINK_ID: $(live_env BLINK_ID)"; exit 1; }
 reads_rise "$bname"
 first=$(live_sids)
-light on ident "$bdev"
+light on ident "$idlink" # the by-id link itself as TARGET
 wait_for 180 "replaced by a new blinker" one_blinker_settled || { tbx ceph orch ls container; exit 1; }
 [ "$(live_sids)" != "$first" ] || { echo "the blinker was not replaced: $first"; exit 1; }
 reads_rise "$bname"
