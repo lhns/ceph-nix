@@ -22,7 +22,10 @@
     }:
     let
       system = "x86_64-linux";
-      pkgs = nixpkgs.legacyPackages.${system};
+      pkgs = import nixpkgs {
+        inherit system;
+        overlays = [ (import ./nix/overlays/python-certifi.nix) ];
+      };
     in
     {
       formatter.${system} = pkgs.nixfmt;
