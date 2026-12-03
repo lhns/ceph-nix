@@ -140,6 +140,19 @@ jobs:
           PARITY_USERLAND: ${{ inputs.parity_userland }}
         run: tests/parity.sh "$UPSTREAM_IMAGE" "${{ needs.build.outputs.tag }}" "${{ inputs.expected_version }}"
 
+  # Device health (ADR 0002): the OSD runs `sudo smartctl` as uid 167; sudo must be setuid and grant exactly that.
+  sudo:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ inputs.track }}
+      - run: zstd -dc image.tar.zst | docker load
+      - name: sudo grants smartctl and nvme to uid 167
+        run: tests/sudo-smart.sh "${{ needs.build.outputs.tag }}"
+
   cephadm:
     needs: build
     runs-on: ubuntu-24.04

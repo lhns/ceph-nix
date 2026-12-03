@@ -64,6 +64,8 @@ let
       kmod
       systemdMinimal # udevadm
       shadow
+      # the image's sudo is a copy with the setuid bit (fakeRootCommands); this keeps its closure and visudo, cvtsudoers
+      sudo
       logrotate
       quota
       thin-provisioning-tools
@@ -174,6 +176,16 @@ let
         dbus:x:81:
         nobody:x:65534:
       '')
+      # sudo's PAM stack for the NOPASSWD rule of /etc/sudoers.d/ceph-smartctl: no authentication happens, but sudo
+      # still opens a PAM session. The module is referenced by store path so that it comes with the closure.
+      # pam_permit also accepts auth: only NOPASSWD rules may ever be added to sudoers, a rule without NOPASSWD would be
+      # passwordless.
+      (pkgs.writeTextDir "etc/pam.d/sudo" ''
+        auth     sufficient ${pkgs.linux-pam}/lib/security/pam_permit.so
+        account  sufficient ${pkgs.linux-pam}/lib/security/pam_permit.so
+        session  sufficient ${pkgs.linux-pam}/lib/security/pam_permit.so
+        password sufficient ${pkgs.linux-pam}/lib/security/pam_permit.so
+      '')
       (pkgs.writeTextDir "etc/rpc" ''
         portmapper 100000 portmap sunrpc
         rstatd 100001 rstat rup perfmeter
@@ -270,6 +282,32 @@ pkgs.dockerTools.streamLayeredImage {
     chown 167:167 var/lib/ceph var/log/ceph run/ceph
     chmod 750 var/lib/ceph
     chmod 770 var/log/ceph run/ceph
+
+    # sudo for Ceph's device health (ADR 0002): the OSD runs as uid 167 and calls `sudo smartctl` and `sudo nvme`. A
+    # store file cannot be setuid, so sudo is a real file here, in the customisation layer, mode 4111 as upstream's.
+    # sudoedit is a link to it. The sudoers files are real files too: sudo wants them root-owned and mode 0440.
+    rm -f usr/bin/sudo usr/bin/sudoedit
+    cp ${pkgs.sudo}/bin/sudo usr/bin/sudo
+    ln -s sudo usr/bin/sudoedit
+    chown 0:0 usr/bin/sudo
+    chmod 4111 usr/bin/sudo
+    [ "$(stat -c '%a %u' usr/bin/sudo)" = "4111 0" ]
+    mkdir -p etc/sudoers.d
+    chmod 750 etc/sudoers.d
+    cat > etc/sudoers <<'EOF'
+    Defaults secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+    root ALL=(ALL:ALL) ALL
+    @includedir /etc/sudoers.d
+    EOF
+    # upstream's file (ceph.spec.in), verbatim
+    cat > etc/sudoers.d/ceph-smartctl <<'EOF'
+    ## allow ceph daemons (which run as user ceph) to collect device health metrics
+
+    ceph ALL=NOPASSWD: /usr/sbin/smartctl -x --json=o /dev/*
+    ceph ALL=NOPASSWD: /usr/sbin/nvme * smart-log-add --json /dev/*
+    EOF
+    chown 0:0 etc/sudoers etc/sudoers.d etc/sudoers.d/ceph-smartctl
+    chmod 440 etc/sudoers etc/sudoers.d/ceph-smartctl
   '';
 
   config = {

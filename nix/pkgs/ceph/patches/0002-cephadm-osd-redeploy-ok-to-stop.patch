@@ -1,0 +1,423 @@
+# cephadm: check `osd ok-to-stop` before an OSD redeploy/reconfig, and skip the bluestore-label keyring update when
+# only the caps differ.
+# Upstream: ceph/ceph#71640 (main, merged), Tentacle backport ceph/ceph#72033 (merged into `tentacle` on 2026-11-25,
+# after v20.2.5), three commits 04628650, 8b94c096, ed768b73. Trackers: https://tracker.ceph.com/issues/80399 and
+# /80804.
+# Why: a keyring or caps change redeployed or reconfigured every OSD without asking whether it may stop, and
+# rewrote the bluestore label keyring although only caps differed.
+# Touches src/cephadm (the cephadm of the image and of the host package, both built from this source) and the mgr's
+# cephadm module (src/pybind/mgr/cephadm/serve.py). Applies to v20.2.5 unchanged; includes the upstream tests
+# (src/cephadm/tests/test_deploy.py, src/pybind/mgr/cephadm/tests/test_cephadm.py), not run in CI (ADR 0015).
+# Drop when: a 20.2.x release contains it (it is in `tentacle` after 20.2.5, so 20.2.6 should).
+
+From 9b31402d8db1080943fad3bbc00e2039ab4f4d5e Mon Sep 17 00:00:00 2001
+From: Shweta Bhosale <Shweta.Bhosale1@ibm.com>
+Date: Tue, 8 Sep 2026 19:44:49 +0530
+Subject: [PATCH 1/3] cephadm: skip bluestore-label keyring update when only
+ caps differ
+
+When cephadm redeploys or reconfigures an OSD and the incoming keyring
+differs from the one on disk only in capability lines (e.g. the existing
+keyring was written without caps but the new one includes them), the code
+was unconditionally triggering a bluestore-label keyring update via
+rotate_osd_lv_keyring.
+Extract the bare key value from both the on-disk and incoming keyrings
+and only set update_bluestore_label_osd_keyring=True when the key bytes
+themselves differ.  Keyrings that differ only in section headers or
+capability lines are treated as equal for this purpose.
+
+Fixes: https://tracker.ceph.com/issues/80399
+
+Signed-off-by: Shweta Bhosale <Shweta.Bhosale1@ibm.com>
+(cherry picked from commit 25de0e2ff056d6bd7a588b03293b5010fb36680d)
+
+ Conflicts:
+	src/cephadm/tests/test_deploy.py - due to extra test case exists in main
+---
+ src/cephadm/cephadm.py               | 18 +++++-
+ src/cephadm/cephadmlib/data_utils.py | 26 +++++++++
+ src/cephadm/tests/test_deploy.py     | 86 ++++++++++++++++++++++++++++
+ 3 files changed, 128 insertions(+), 2 deletions(-)
+
+diff --git a/src/cephadm/cephadm.py b/src/cephadm/cephadm.py
+index 15a1054..d4e029e 100755
+--- a/src/cephadm/cephadm.py
++++ b/src/cephadm/cephadm.py
+@@ -95,6 +95,7 @@ from cephadmlib.container_engines import (
+ )
+ from cephadmlib.data_utils import (
+     dict_get_join,
++    parse_ini_section,
+     get_legacy_daemon_fsid,
+     is_fsid,
+     normalize_image_digest,
+@@ -636,8 +637,21 @@ def create_daemon_dirs(
+             and key_path_exists
+             and key_path_content != keyring
+         ):
+-            # need to update keyring with ceph-bluestore-tool
+-            update_bluestore_label_osd_keyring = True
++            # The raw keyring strings differ, but the difference may only be
++            # caps (e.g. existing keyring has no caps while the new one does).
++            # Extract just the bare key value from both sides and only trigger
++            # the bluestore-label update when the key itself has changed.
++            existing_key = parse_ini_section(key_path_content, ident.daemon_name, 'key')
++            new_key = parse_ini_section(keyring, ident.daemon_name, 'key')
++            if existing_key and new_key and existing_key != new_key:
++                # need to update keyring with ceph-bluestore-tool
++                update_bluestore_label_osd_keyring = True
++            else:
++                logger.debug(
++                    'OSD keyring key value unchanged (only caps differ); '
++                    'skipping bluestore-label keyring update for %s',
++                    ident.daemon_id,
++                )
+         with write_new(keyring_path, owner=(uid, gid)) as f:
+             f.write(keyring)
+         if update_bluestore_label_osd_keyring:
+diff --git a/src/cephadm/cephadmlib/data_utils.py b/src/cephadm/cephadmlib/data_utils.py
+index 9920c39..8f8345f 100644
+--- a/src/cephadm/cephadmlib/data_utils.py
++++ b/src/cephadm/cephadmlib/data_utils.py
+@@ -109,6 +109,32 @@ def read_config(fn):
+     return cp
+ 
+ 
++def parse_ini_section(
++    text: str, entity: str, option: Optional[str] = None
++) -> Optional[Any]:
++    """Parse text as INI and return data from entity.
++
++    If option is given, return the value of that option (str or
++    None when not found).  If option is omitted, return a plain
++    dict of all options in the section (empty dict when the section
++    exists but has no options), or None when the section is absent
++    or the text cannot be parsed.
++    """
++    parser = ConfigParser(interpolation=None)
++    try:
++        parser.read_string(text)
++    except Exception:
++        return None
++
++    if not parser.has_section(entity):
++        return None
++
++    if option is not None:
++        return parser.get(entity, option, fallback=None)
++
++    return dict(parser.items(entity))
++
++
+ def try_convert_datetime(s):
+     # type: (str) -> Optional[str]
+     # This is super irritating because
+diff --git a/src/cephadm/tests/test_deploy.py b/src/cephadm/tests/test_deploy.py
+index 1736639..8e584d0 100644
+--- a/src/cephadm/tests/test_deploy.py
++++ b/src/cephadm/tests/test_deploy.py
+@@ -446,6 +446,92 @@ def test_deploy_ceph_osd_container(cephadm_fs, funkypatch):
+     assert _make_run_dir.call_args[0][2] == 8765
+ 
+ 
++def test_deploy_ceph_osd_keyring_caps_only_diff_no_bluestore_update(cephadm_fs, funkypatch):
++    """When the existing OSD keyring and the incoming keyring have the same key
++    value but differ only in capability lines, the bluestore-label keyring
++    update must NOT be triggered."""
++    from cephadmlib.daemons.ceph import OSD
++
++    mocks = _common_patches(funkypatch)
++    fsid = 'b01dbeef-701d-9abe-0000-e1e5a47004a7'
++
++    KEYRING_WITHOUT_CAPS = '[osd.4]\nkey = AQAb9J9qhylHBBAAb6cTQ0KqWZMCI/6ray1Umg==\n'
++    KEYRING_WITH_CAPS = (
++        '[osd.4]\n'
++        '\tkey = AQAb9J9qhylHBBAAb6cTQ0KqWZMCI/6ray1Umg==\n'
++        '\tcaps mgr = "allow profile osd"\n'
++        '\tcaps mon = "allow profile osd"\n'
++        '\tcaps osd = "allow *"\n'
++    )
++
++    # Pre-populate the keyring on disk (without caps)
++    basedir = pathlib.Path(f'/var/lib/ceph/{fsid}/osd.4')
++    basedir.mkdir(parents=True, exist_ok=True)
++    (basedir / 'keyring').write_text(KEYRING_WITHOUT_CAPS)
++
++    with mock.patch.object(OSD, 'rotate_osd_lv_keyring') as _rotate:
++        with with_cephadm_ctx([]) as ctx:
++            ctx.container_engine = mock_podman()
++            ctx.fsid = fsid
++            ctx.name = 'osd.4'
++            ctx.image = 'quay.io/ceph/ceph:latest'
++            ctx.reconfig = False
++            ctx.allow_ptrace = False
++            ctx.osd_fsid = '00000000-0000-0000-0000-000000000000'
++            ctx.config_blobs = {
++                'config': 'XXXXXXX',
++                # incoming keyring has the same key but now includes caps
++                'keyring': KEYRING_WITH_CAPS,
++            }
++            ctx.limit_core_infinity = False
++            _cephadm._common_deploy(ctx)
++
++    # The new keyring (with caps) must be written to disk
++    with open(basedir / 'keyring') as f:
++        assert f.read() == KEYRING_WITH_CAPS
++    # rotate_osd_lv_keyring must NOT have been called because only caps changed
++    _rotate.assert_not_called()
++
++
++def test_deploy_ceph_osd_keyring_key_changed_triggers_bluestore_update(cephadm_fs, funkypatch):
++    """When the existing OSD keyring has a different key value than the incoming
++    keyring, the bluestore-label keyring update MUST be triggered."""
++    from cephadmlib.daemons.ceph import OSD
++
++    mocks = _common_patches(funkypatch)
++    fsid = 'b01dbeef-701d-9abe-0000-e1e5a47004a7'
++
++    OLD_KEYRING = '[osd.4]\nkey = AQAb9J9qhylHBBAAb6cTQ0KqWZMCI/6ray1Umg==\n'
++    NEW_KEYRING = '[osd.4]\nkey = AQAf9J9q/JuvFhAAts2n0E559zSx9hu2K8v9Fg==\n'
++
++    # Pre-populate the keyring on disk (old key)
++    basedir = pathlib.Path(f'/var/lib/ceph/{fsid}/osd.4')
++    basedir.mkdir(parents=True, exist_ok=True)
++    (basedir / 'keyring').write_text(OLD_KEYRING)
++
++    with mock.patch.object(OSD, 'rotate_osd_lv_keyring') as _rotate:
++        with with_cephadm_ctx([]) as ctx:
++            ctx.container_engine = mock_podman()
++            ctx.fsid = fsid
++            ctx.name = 'osd.4'
++            ctx.image = 'quay.io/ceph/ceph:latest'
++            ctx.reconfig = False
++            ctx.allow_ptrace = False
++            ctx.osd_fsid = '00000000-0000-0000-0000-000000000000'
++            ctx.config_blobs = {
++                'config': 'XXXXXXX',
++                'keyring': NEW_KEYRING,
++            }
++            ctx.limit_core_infinity = False
++            _cephadm._common_deploy(ctx)
++
++    # The new keyring must be written to disk
++    with open(basedir / 'keyring') as f:
++        assert f.read() == NEW_KEYRING
++    # rotate_osd_lv_keyring MUST have been called because the key itself changed
++    _rotate.assert_called_once()
++
++
+ def test_deploy_ceph_exporter_container(cephadm_fs, funkypatch):
+     mocks = _common_patches(funkypatch)
+     _firewalld = mocks['Firewalld']
+
+From c26285e40eb1b43e42b5cbbfb6b1cc70d4dcf68b Mon Sep 17 00:00:00 2001
+From: Shweta Bhosale <Shweta.Bhosale1@ibm.com>
+Date: Tue, 8 Sep 2026 20:30:15 +0530
+Subject: [PATCH 2/3] mgr/cephadm: check ok-to-stop before OSD
+ redeploy/reconfig
+
+When _check_daemons decides an OSD needs a reconfig or
+redeploy (e.g. extra ceph config changed, deps changed, or monmap
+updated), then before executing an redeploy or reconfig
+on an OSD, consult `osd ok-to-stop` first.  If the cluster says the OSD
+is not safe to stop, skip the action and log a message at INFO level;
+the serve loop will retry on the next iteration, naturally backing off
+until the cluster is healthy enough to proceed.
+
+Fixes: https://tracker.ceph.com/issues/80399
+
+Signed-off-by: Shweta Bhosale <Shweta.Bhosale1@ibm.com>
+(cherry picked from commit 18bb15c2f702a863561dcd1e2d894d9e99fed5b2)
+---
+ src/pybind/mgr/cephadm/serve.py              |  19 ++++
+ src/pybind/mgr/cephadm/tests/test_cephadm.py | 101 +++++++++++++++++++
+ 2 files changed, 120 insertions(+)
+
+diff --git a/src/pybind/mgr/cephadm/serve.py b/src/pybind/mgr/cephadm/serve.py
+index 87c7d2f..2976969 100644
+--- a/src/pybind/mgr/cephadm/serve.py
++++ b/src/pybind/mgr/cephadm/serve.py
+@@ -1178,6 +1178,25 @@ class CephadmServe:
+                 if self.mgr.cache.get_scheduled_daemon_action(dd.hostname, dd.name()) == 'redeploy' \
+                         and action == 'reconfig':
+                     action = 'redeploy'
++                # For OSD redeploy/reconfig that was NOT explicitly scheduled by
++                # the user (i.e. scheduled_action was None), check ok-to-stop
++                # before proceeding.  A redeploy/reconfig stops the OSD; running
++                # it when the cluster cannot afford to lose that OSD risks data
++                # unavailability.  If the OSD is not safe to stop right now,
++                # defer the action to the next serve-loop iteration.
++                if (
++                    dd.daemon_type == 'osd'
++                    and action in ('redeploy', 'reconfig')
++                    and not scheduled_action
++                ):
++                    r = svc_obj.ok_to_stop([dd.daemon_id])
++                    if r.retval:
++                        self.log.info(
++                            'Skipping %s of %s (not ok-to-stop: %s); '
++                            'will retry next serve loop',
++                            action, dd.name(), r.stderr,
++                        )
++                        continue
+                 try:
+                     daemon_spec = CephadmDaemonDeploySpec.from_daemon_description(dd)
+                     self.mgr._daemon_action(daemon_spec, action=action)
+diff --git a/src/pybind/mgr/cephadm/tests/test_cephadm.py b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+index 9eb4ed5..07bb1bc 100644
+--- a/src/pybind/mgr/cephadm/tests/test_cephadm.py
++++ b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+@@ -547,6 +547,107 @@ class TestCephadm(object):
+                 _save_host.assert_called_with('test')
+                 assert cephadm_module.cache.get_scheduled_daemon_action('test', daemon_name) is None
+ 
++    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
++    def test_osd_check_daemons_skip_when_not_ok_to_stop(
++        self, _run_cephadm, cephadm_module: CephadmOrchestrator
++    ):
++        """_check_daemons must NOT act on an OSD that needs an autonomous
++        reconfig/redeploy when the cluster reports it is not ok-to-stop.
++        The action must be deferred to the next serve-loop iteration."""
++        from mgr_module import HandleCommandResult
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++
++        with with_host(cephadm_module, 'test'):
++            with with_osd_daemon(cephadm_module, _run_cephadm, 'test', 1) as dd:
++                # No scheduled action — the action will be derived autonomously
++                # (extra ceph config changed → reconfig).
++                assert cephadm_module.cache.get_scheduled_daemon_action(
++                    'test', dd.name()) is None
++
++                cephadm_module._set_extra_ceph_conf('[osd]\ndebug_osd=5')
++
++                # Simulate ok-to-stop returning failure.
++                with mock.patch.object(
++                    cephadm_module.osd_service,
++                    'ok_to_stop',
++                    return_value=HandleCommandResult(
++                        retval=-1, stdout='', stderr='not safe to stop osd.1'
++                    ),
++                ) as mock_ok_to_stop:
++                    with mock.patch.object(
++                        cephadm_module, '_daemon_action'
++                    ) as mock_daemon_action:
++                        CephadmServe(cephadm_module)._check_daemons()
++
++                # ok-to-stop must have been checked
++                mock_ok_to_stop.assert_called_once_with(['1'])
++                # the daemon action must NOT have been called
++                mock_daemon_action.assert_not_called()
++
++    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
++    def test_osd_check_daemons_proceeds_when_ok_to_stop(
++        self, _run_cephadm, cephadm_module: CephadmOrchestrator
++    ):
++        """_check_daemons MUST act on an OSD that needs an autonomous
++        reconfig/redeploy when the cluster confirms it is ok-to-stop."""
++        from mgr_module import HandleCommandResult
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++
++        with with_host(cephadm_module, 'test'):
++            with with_osd_daemon(cephadm_module, _run_cephadm, 'test', 1) as dd:
++                assert cephadm_module.cache.get_scheduled_daemon_action(
++                    'test', dd.name()) is None
++
++                cephadm_module._set_extra_ceph_conf('[osd]\ndebug_osd=5')
++
++                # Simulate ok-to-stop returning success.
++                with mock.patch.object(
++                    cephadm_module.osd_service,
++                    'ok_to_stop',
++                    return_value=HandleCommandResult(
++                        retval=0, stdout='osd.1 is safe to restart', stderr=''
++                    ),
++                ) as mock_ok_to_stop:
++                    with mock.patch.object(
++                        cephadm_module, '_daemon_action'
++                    ) as mock_daemon_action:
++                        CephadmServe(cephadm_module)._check_daemons()
++
++                # ok-to-stop must have been checked
++                mock_ok_to_stop.assert_called_once_with(['1'])
++                # the daemon action MUST have been called
++                mock_daemon_action.assert_called_once()
++
++    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
++    def test_osd_check_daemons_scheduled_action_skips_ok_to_stop(
++        self, _run_cephadm, cephadm_module: CephadmOrchestrator
++    ):
++        """When a user explicitly schedules a redeploy/reconfig for an OSD via
++        'ceph orch daemon redeploy osd.X', the ok-to-stop guard must NOT block
++        it — the user made an explicit decision."""
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++
++        with with_host(cephadm_module, 'test'):
++            with with_osd_daemon(cephadm_module, _run_cephadm, 'test', 1) as dd:
++                # Explicitly schedule a redeploy (user-initiated).
++                cephadm_module._schedule_daemon_action(dd.name(), 'redeploy')
++                assert cephadm_module.cache.get_scheduled_daemon_action(
++                    'test', dd.name()) == 'redeploy'
++
++                with mock.patch.object(
++                    cephadm_module.osd_service,
++                    'ok_to_stop',
++                ) as mock_ok_to_stop:
++                    with mock.patch.object(
++                        cephadm_module, '_daemon_action'
++                    ) as mock_daemon_action:
++                        CephadmServe(cephadm_module)._check_daemons()
++
++                # ok-to-stop must NOT have been consulted for a user-scheduled action
++                mock_ok_to_stop.assert_not_called()
++                # the daemon action must still have run
++                mock_daemon_action.assert_called_once()
++
+     @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
+     def test_daemon_check_extra_config(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+         _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+From 7f1d27ab9987681b75be1b219321614ad90d8826 Mon Sep 17 00:00:00 2001
+From: Dan van der Ster <dan.vanderster@clyso.com>
+Date: Tue, 13 Oct 2026 11:34:31 -0700
+Subject: [PATCH 3/3] tentacle: mgr/cephadm: define scheduled_action and
+ svc_obj for ok-to-stop
+
+The ok-to-stop check backported from main refers to scheduled_action and
+svc_obj, but tentacle's CephadmServe._check_daemons() defines neither: on
+main they come from changes that were not backported. The first OSD that
+the serve loop decides to reconfig or redeploy on its own raises
+NameError, and so do the three new tests in test_cephadm.py.
+
+Record the scheduled action where it is read, and look the service up
+the way tentacle's serve.py does elsewhere.
+
+Fixes: https://tracker.ceph.com/issues/80804
+Assisted-by: Claude-Code-v2.1.296:claude-opus-5-5
+Signed-off-by: Dan van der Ster <dan.vanderster@clyso.com>
+---
+ src/pybind/mgr/cephadm/serve.py | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/pybind/mgr/cephadm/serve.py b/src/pybind/mgr/cephadm/serve.py
+index 2976969..f56b7b4 100644
+--- a/src/pybind/mgr/cephadm/serve.py
++++ b/src/pybind/mgr/cephadm/serve.py
+@@ -1127,7 +1127,8 @@ class CephadmServe:
+                 dd.hostname, dd.name())
+             if last_deps is None:
+                 last_deps = []
+-            action = self.mgr.cache.get_scheduled_daemon_action(dd.hostname, dd.name())
++            action = scheduled_action = self.mgr.cache.get_scheduled_daemon_action(
++                dd.hostname, dd.name())
+             if not last_config:
+                 self.log.info('Reconfiguring %s (unknown last config time)...' % (
+                     dd.name()))
+@@ -1189,6 +1190,8 @@ class CephadmServe:
+                     and action in ('redeploy', 'reconfig')
+                     and not scheduled_action
+                 ):
++                    svc_obj = service_registry.get_service(
++                        daemon_type_to_service(dd.daemon_type))
+                     r = svc_obj.ok_to_stop([dd.daemon_id])
+                     if r.retval:
+                         self.log.info(

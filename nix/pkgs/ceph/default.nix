@@ -26,6 +26,17 @@ let
     };
   };
 
+  # Upstream fixes after v20.2.5 that Tentacle carries until a 20.2.x release has them (ADR 0015). Added to
+  # nixpkgs' ceph-src patches, so they reach the whole build: the OSD, the mgr's cephadm module and the cephadm of
+  # image and host (nix/pkgs/cephadm.nix reads it from the ceph output).
+  tentacleBackports = [
+    ./patches/0001-osd-snapmapper-purged-snaps-scrub.patch
+    ./patches/0002-cephadm-osd-redeploy-ok-to-stop.patch
+    ./patches/0003-cephadm-crash-dir-owner.patch
+    ./patches/0004-cephadm-rotate-osd-mds-keys-only-if-insecure.patch
+    ./patches/0005-mds-rogue-reference-to-purging-inode.patch
+  ];
+
   umbrellaScope = final: prev: {
     # 21.x installs the Cython bindings with `python -m pip install --no-build-isolation --no-deps`
     # (offline); 20.x used setup.py. The env is a callPackage of python-env.nix, so extend its withPackages.
@@ -44,11 +55,19 @@ in
 {
   tentacle =
     (ceph.overrideScope (
-      lib.composeExtensions (common {
-        withFuse3 = true;
-        withRbdRwl = true;
-        forceCstdint = true;
-      }) (cephSource "20.2.5" "sha256-kWFh03HS9BpWfqeMAnnvJRUCF3mgbqIjwZAKABBS94M=") # nixpkgs is at 20.2.4
+      lib.composeManyExtensions [
+        (common {
+          withFuse3 = true;
+          withRbdRwl = true;
+          forceCstdint = true;
+        })
+        (cephSource "20.2.5" "sha256-kWFh03HS9BpWfqeMAnnvJRUCF3mgbqIjwZAKABBS94M=") # nixpkgs is at 20.2.4
+        (_final: prev: {
+          ceph-src = prev.ceph-src.overrideAttrs (old: {
+            patches = old.patches ++ tentacleBackports;
+          });
+        })
+      ]
     )).ceph;
 
   umbrella =

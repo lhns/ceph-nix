@@ -67,6 +67,29 @@ for i in 1 2 3; do
 done
 sudo sysctl fs.protected_regular=0
 MEMORY=6144 scripts/minikube.sh up
+# The OSD's disk. Upstream's find_extra_block_dev takes the first disk that is neither boot nor root, and creates a
+# 20 GiB iSCSI disk only when there is none. Some runners (hostnames ip-10-*) have a 3 GiB zram swap and a second NVMe
+# that backs the copy-on-write root: it takes zram0, which Rook skips as under 5 GB, the cluster gets no OSD and
+# deploy-rook times out. Its next pick would be the root's disk. So every runner gets the iSCSI disk, as upstream
+# builds it, named by its by-path link (prepare_disk takes BLOCK).
+iscsi_disk() { # sets BLOCK
+	local tgt=iqn.2026-07.target.local:disk1 ini=iqn.2026-07.initiator.local
+	sudo apt-get install -y -q targetcli-fb open-iscsi
+	truncate -s 20G "$work/iscsi-disk.img"
+	sudo targetcli /backstores/fileio create disk1 "$work/iscsi-disk.img" 20G
+	sudo targetcli /iscsi create "$tgt"
+	sudo targetcli "/iscsi/$tgt/tpg1/luns" create /backstores/fileio/disk1
+	echo "InitiatorName=$ini" | sudo tee /etc/iscsi/initiatorname.iscsi >/dev/null
+	sudo targetcli "/iscsi/$tgt/tpg1/acls" create "$ini"
+	sudo iscsiadm -m discovery -t sendtargets -p 127.0.0.1
+	sudo iscsiadm -m node --login
+	local link=/dev/disk/by-path/ip-127.0.0.1:3260-iscsi-$tgt-lun-0
+	for _ in $(seq 30); do [ -b "$link" ] && break; sleep 1; done
+	BLOCK=$(basename "$(readlink -f "$link")")
+	[ -b "/dev/$BLOCK" ]
+}
+iscsi_disk
+export BLOCK
 scripts/github-action-helper.sh prepare_disk
 scripts/minikube.sh cephcsi
 scripts/minikube.sh k8s-sidecar
@@ -77,6 +100,24 @@ ROOK_DEPLOY_TIMEOUT=600 KUBECTL_RETRY_DELAY=5 scripts/minikube.sh deploy-rook
 kubectl -n rook-ceph get cephcluster -o wide
 # the cluster must really run our image
 kubectl -n rook-ceph get pods -l app=rook-ceph-mon -o jsonpath='{.items[*].spec.containers[*].image}' | grep -q ceph-nix
+
+# The first spec runs `ceph fsid` in the toolbox (ceph-csi's getClusterID) and gives up after ~12 s. deploy-rook
+# neither waits for the toolbox nor can its readiness say anything: the container reports Ready before it has
+# written /etc/ceph/ceph.conf, and until then exec fails ("container not found", then "unable to get monitor info").
+# Wait for the exact command to work.
+toolbox_ready=0
+for _ in $(seq 60); do
+	if kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph --connect-timeout 5 fsid; then toolbox_ready=1; break; fi
+	sleep 5
+done
+if [ "$toolbox_ready" != 1 ]; then
+	echo "the rook-ceph-tools toolbox can't run 'ceph fsid' after 300 s"
+	kubectl -n rook-ceph get pods -o wide || true
+	kubectl -n rook-ceph describe deploy/rook-ceph-tools || true
+	kubectl -n rook-ceph logs deploy/rook-ceph-tools --all-containers --tail=100 || true
+	kubectl -n rook-ceph exec deploy/rook-ceph-tools -- sh -c 'ls -l /etc/ceph; cat /etc/ceph/ceph.conf' || true
+	exit 1
+fi
 
 cd e2e
 log=$work/e2e-output.log

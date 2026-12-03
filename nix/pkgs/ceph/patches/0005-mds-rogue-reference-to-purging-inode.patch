@@ -1,0 +1,219 @@
+# mds: fix the abort "rogue reference to purging inode" in StrayManager::_purge_stray_purged().
+# Upstream: ceph/ceph#73152 (main), Tentacle backport ceph/ceph#73861 (merged 2026-11-25, after v20.2.5), three commits
+# 4e07a17a, 2e3cf6d1, 7846dea3. Trackers: https://tracker.ceph.com/issues/80206, backport /82843.
+# Why: a partial dirfrag fetch (e.g. scrub's header-only fetch) advanced the snap-cleanup marker (snap_purged_thru)
+# without reading snap entries; a later full fetch then loaded a stale remote snap dentry that points at an inode being
+# purged, and the MDS aborted. Seen in production during the MDS stage of the 20.2.4 -> 20.2.5 upgrade (2026-11-19).
+# Applies to v20.2.5 unchanged (src/mds/CDir.cc, src/mds/StrayManager.cc). The third commit adds a teuthology test
+# (qa/tasks/cephfs/test_strays.py), which no CI here runs (ADR 0015).
+# Drop when: a 20.2.x release contains it.
+
+From 4e07a17a170895340485e481719d888f861d011a Mon Sep 17 00:00:00 2001
+From: Venky Shankar <vshankar@redhat.com>
+Date: Fri, 23 Oct 2026 13:19:00 +0530
+Subject: [PATCH 1/3] mds: do not advance snap_purged_thru on a partial dirfrag
+ fetch
+
+CDir::_omap_fetched() advances fnode.snap_purged_thru to the realm's
+last_destroyed when no snap dentries are cached, on the basis that the
+fetch will see (and mark stale) every snap dentry on disk. That only
+holds for a complete fetch. Partial (keyed) fetched (e.g., scrub's
+header-only fetch, etc..), reads the header and at most some head
+keys, but still advanced the marker.
+
+A later complete fetch then sees snap_purged_thru == last_destroyed,
+skips the stale check in _load_dentry() and loads stale remote snap
+dentries which were left behind by unlinking multiversion inodes
+(directories, hard links) covered by removed snapshots -- linking them
+to strays that may already be purging.
+
+Fixes: https://tracker.ceph.com/issues/80206
+Signed-off-by: Venky Shankar <vshankar@redhat.com>
+(cherry picked from commit 8caf82d524f17f8ba6a65782ee0d9363e464d8da)
+---
+ src/mds/CDir.cc | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/mds/CDir.cc b/src/mds/CDir.cc
+index ce9d05b07636..0fe7efb3440d 100644
+--- a/src/mds/CDir.cc
++++ b/src/mds/CDir.cc
+@@ -2073,7 +2073,9 @@ void CDir::_omap_fetched(bufferlist& hdrbl, map<string, bufferlist>& omap,
+     dout(10) << " snap_purged_thru " << fnode->snap_purged_thru
+ 	     << " < " << realm->get_last_destroyed()
+ 	     << ", snap purge based on " << *snaps << dendl;
+-    if (get_num_snap_items() == 0) {
++    // a partial fetch should not advance the marker otherwise a later
++    // fetch will skip the stale check for snap dentries it never saw.
++    if (complete && get_num_snap_items() == 0) {
+       const_cast<snapid_t&>(fnode->snap_purged_thru) = realm->get_last_destroyed();
+       force_dirty = true;
+     }
+
+From 2e3cf6d12376d7c2837308d8d6d4a1786fbd9fbf Mon Sep 17 00:00:00 2001
+From: Venky Shankar <vshankar@redhat.com>
+Date: Fri, 23 Oct 2026 13:19:00 +0530
+Subject: [PATCH 2/3] mds: do not link a remote dentry to a purging inode on
+ dirfrag fetch
+
+Dirfrags whose snap_purged_thru was already advanced (and persisted)
+by a partial fetch keep stale remote snap dentries on disk until the
+next snapshot removal in the realm bumps last_destroyed. Until then a
+complete fetch may still load them, so do not link a loaded remote
+dentry to an inode that is being purged -- leave it unlinked as if the
+inode were not in cache.
+
+Also include a minor change to dump the inode in the rogue reference
+message so the offending pin is visible.
+
+Fixes: https://tracker.ceph.com/issues/80206
+Signed-off-by: Venky Shankar <vshankar@redhat.com>
+(cherry picked from commit cf0972d7f0efb74fb777c14ea2c4d6f058ecea24)
+---
+ src/mds/CDir.cc         | 7 ++++++-
+ src/mds/StrayManager.cc | 2 +-
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/mds/CDir.cc b/src/mds/CDir.cc
+index 0fe7efb3440d..6abc7f52bc0f 100644
+--- a/src/mds/CDir.cc
++++ b/src/mds/CDir.cc
+@@ -1877,7 +1877,12 @@ CDentry *CDir::_load_dentry(
+ 
+       // link to inode?
+       CInode *in = mdcache->get_inode(ino);   // we may or may not have it.
+-      if (in) {
++      if (in && in->state_test(CInode::STATE_PURGING)) {
++        // Nothing may take a new reference on a purging inode. Leave the
++        // dentry unlinked, as if we did not have the inode in cache.
++        dout(10) << "_fetched  got remote link " << ino << " to purging " << *in
++                 << ", not linking" << dendl;
++      } else if (in) {
+         dn->link_remote(dn->get_linkage(), in);
+         dout(12) << "_fetched  got remote link " << ino << " which we have " << *in << dendl;
+       } else {
+diff --git a/src/mds/StrayManager.cc b/src/mds/StrayManager.cc
+index 48d4b1e50923..2a17b842812c 100644
+--- a/src/mds/StrayManager.cc
++++ b/src/mds/StrayManager.cc
+@@ -222,7 +222,7 @@ void StrayManager::_purge_stray_purged(
+       // Nobody should be taking new references to an inode when it
+       // is being purged (aside from it were 
+ 
+-      derr << "Rogue reference after purge to " << *dn << dendl;
++      derr << "Rogue reference after purge to " << *dn << " " << *in << dendl;
+       ceph_abort_msg("rogue reference to purging inode");
+     }
+ 
+
+From 7846dea344932878cd349ad05b08230abf3ebfae Mon Sep 17 00:00:00 2001
+From: Venky Shankar <vshankar@redhat.com>
+Date: Fri, 23 Oct 2026 13:19:00 +0530
+Subject: [PATCH 3/3] qa/cephfs: test stale remote snap dentry vs. purging
+ stray
+
+Remove a directory covered by a snapshot (leaving a remote snap
+dentry in its parent dirfrag), remove the snapshot and hold the stray
+in its purge window (mds_log_pause) while a keyed fetch of the parent
+dirfrag is followed by a complete one (scrub). The complete fetch must
+not load the stale remote snap dentry and link it to the purging
+stray, and the stale dentry must be removed from the dirfrag object.
+
+Fixes: https://tracker.ceph.com/issues/80206
+Signed-off-by: Venky Shankar <vshankar@redhat.com>
+(cherry picked from commit 9d4de0e80ce96d419e01a4c68894abfb5f58a408)
+---
+ qa/tasks/cephfs/test_strays.py | 80 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 80 insertions(+)
+
+diff --git a/qa/tasks/cephfs/test_strays.py b/qa/tasks/cephfs/test_strays.py
+index b6ab8119e82c..bfa718ae7ae9 100644
+--- a/qa/tasks/cephfs/test_strays.py
++++ b/qa/tasks/cephfs/test_strays.py
+@@ -892,6 +892,86 @@ def test_snapshot_remove(self):
+ 
+         self.await_data_pool_empty()
+ 
++    def test_stale_snap_remote_dentry_purging_stray(self):
++        """
++        That a stale remote snap dentry is not loaded and linked to a stray
++        inode that is being purged.
++
++        Unlinking a multiversion inode (here: a directory) that is covered by
++        a snapshot leaves a remote snap dentry (<name>_<snapid>) in the parent
++        dirfrag pointing at the stray. Once the snapshot is removed, that
++        dentry is stale. A partial (keyed) dirfrag fetch used to advance
++        fnode.snap_purged_thru without examining the snap keys, so a later
++        complete fetch skipped the stale check, loaded the stale remote dentry
++        and linked it to the purging stray -- tripping the get_num_ref() == 0
++        assert in MDCache::remove_inode().
++
++        See: https://tracker.ceph.com/issues/80206
++        """
++        self.fs.set_allow_new_snaps(True)
++        # Named lookups do keyed (partial) dirfrag fetches only, so that
++        # nothing but the scrub below fetches p/d's dirfrag completely.
++        self.config_set('mds', 'mds_dir_prefetch', False)
++
++        self.mount_a.run_shell(["mkdir", "-p", "p/d"])
++        d_ino = self.mount_a.path_to_ino("p/d")
++
++        # Hold the directory open to keep its stray from being purged until
++        # the test lets go of it.
++        p = self.mount_a.open_dir_background("p/d/sub")
++        self.mount_a.run_shell(["mkdir", "p/.snap/s1"])
++        self.mount_a.run_shell(["rmdir", "p/d/sub"])
++
++        # Commit p/d's dirfrag (with the remote snap dentry) and the stray's
++        # backtrace.
++        self.fs.rank_tell(["flush", "journal"])
++        snap_keys = [k for k in self.fs.list_dirfrag(d_ino)
++                     if k.startswith("sub_") and k != "sub_head"]
++        log.info(f"remote snap dentry keys: {snap_keys}")
++        self.assertEqual(len(snap_keys), 1)
++
++        # Fresh MDS: the stray is reloaded (pinned by the client's caps), the
++        # remote snap dentry is not in cache.
++        self.fs.rank_fail()
++        self.fs.wait_for_daemons()
++        gid = self.fs.get_rank()['gid']
++
++        # Make the remote snap dentry stale.
++        self.mount_a.run_shell(["rmdir", "p/.snap/s1"])
++        self.fs.rank_tell(["flush", "journal"])
++        self.assertEqual(self.get_mdc_stat("strays_enqueued"), 0)
++
++        # Keep the stray in its purge window: _purge_stray_purged() runs once
++        # the purge queue persists the item, but the purge_stray EUpdate is
++        # held back by the paused MDLog.
++        self.fs.rank_asok(["config", "set", "mds_log_pause", "true"])
++        try:
++            self.mount_a.kill_background(p)
++            self._wait_for_counter("mds_cache", "strays_enqueued", 1)
++
++            # Keyed fetch of p/d's dirfrag: the lookup of a name that never
++            # existed fails with ENOENT...
++            try:
++                self.fs.run_scrub(["start", "/p/d/missing"])
++            except CommandFailedError:
++                pass
++            # ... followed by a complete fetch.
++            self.fs.run_scrub(["start", "/p/d"])
++            self.assertTrue(self.fs.wait_until_scrub_complete(sleep=5, timeout=60))
++        finally:
++            self.fs.rank_asok(["config", "set", "mds_log_pause", "false"])
++
++        self.wait_until_equal(
++            lambda: self.get_mdc_stat("num_strays"),
++            expect_val=0, timeout=60
++        )
++        self.assertEqual(self.fs.get_rank()['gid'], gid)
++
++        # The stale remote snap dentry must have been purged from disk.
++        self.fs.rank_tell(["flush", "journal"])
++        self.assertEqual(
++            [k for k in self.fs.list_dirfrag(d_ino) if k in snap_keys], [])
++
+     def test_fancy_layout(self):
+         """
+         purge stray file with fancy layout

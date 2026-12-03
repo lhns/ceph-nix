@@ -166,12 +166,20 @@ pkgs.testers.runNixOSTest {
         enable = true;
         name = initiator;
       };
-      boot.kernelModules = [ "iscsi_tcp" ];
+      boot.kernelModules = [
+        "iscsi_tcp"
+        "nvme"
+      ];
       networking.firewall.allowedTCPPorts = [ 2049 ];
       virtualisation.emptyDiskImages = [
         (disk "N1OSD1" 8192)
         (disk "N1OSD2" 8192)
-        (disk "N1OSD3" 8192)
+      ];
+      # The third OSD of node1 is an emulated NVMe disk: it answers SMART, which ceph device health collects through
+      # `sudo smartctl` (virtio-blk has no SMART). The image is created when the VM starts, next to the empty disks, and kept across the reboot.
+      virtualisation.qemu.options = lib.mkAfter [
+        "-drive if=none,id=nvme0,format=raw,file=$([ -e nvme0.img ] || ${pkgs.qemu_kvm}/bin/qemu-img create -f raw nvme0.img 8G >/dev/null; pwd)/nvme0.img"
+        "-device nvme,serial=N1OSD3,drive=nvme0"
       ];
       services.dockerRegistry = {
         enable = true;
@@ -238,6 +246,7 @@ pkgs.testers.runNixOSTest {
       ip2 = "${nodes.node2.networking.primaryIPAddress}"
       hosts = [node1, node2]
       AES_WORKAROUND = ${if aesWorkaround then "True" else "False"}
+      NVME_SERIAL = "N1OSD3"
 
 
       def run(m, cmd, timeout=900):
@@ -335,12 +344,28 @@ pkgs.testers.runNixOSTest {
           return False
 
 
+      # Up, in and active+clean, without the health checks: a heartbeat flap after a runner stall can leave a failure
+      # report on the mon (SLOW_OPS) for osd_heartbeat_grace + osd_heartbeat_stale (620 s), longer than a subtest's
+      # wait. Full health is left to wait_healthy later.
+      def osds_up_clean(osds):
+          s = ceph_status()
+          if not s:
+              return False
+          om, pgs = s["osdmap"], s["pgmap"]
+          states = {p["state_name"]: p["count"] for p in pgs.get("pgs_by_state", [])}
+          print(f"osdmap {om['num_up_osds']}/{om['num_in_osds']}/{om['num_osds']}, pgs {states}")
+          return (om["num_up_osds"] == osds and om["num_in_osds"] == osds and pgs.get("num_pgs", 0) > 0
+                  and states == {"active+clean": pgs["num_pgs"]})
+
+
       def osds_per_host():
           tree = json.loads(quiet("ceph osd tree -f json").splitlines()[-1])
           return {n["name"]: len(n.get("children", [])) for n in tree["nodes"] if n["type"] == "host"}
 
 
       def dev(m, serial):
+          if serial == NVME_SERIAL:
+              return m.succeed("ls /dev/nvme?n1").strip()
           return m.succeed(f"readlink -f /dev/disk/by-id/virtio-{serial}").strip()
 
 
@@ -641,6 +666,29 @@ pkgs.testers.runNixOSTest {
               assert per_host == {"node1": 3, "node2": 2}, per_host
               ceph("orch ps")
 
+          with subtest("device health: SMART of the NVMe OSD through sudo"):
+              # The OSD runs as uid ceph and calls `sudo smartctl`; without sudo the metrics are {"error": "smartctl failed"}.
+              wait_until("the NVMe device in `ceph device ls`",
+                         lambda: [d for d in jsonq("ceph device ls -f json") if NVME_SERIAL in d["devid"]], 300)
+              devid = [d for d in jsonq("ceph device ls -f json") if NVME_SERIAL in d["devid"]][0]["devid"]
+              print(f"RESULT device id: {devid}")
+
+              def smart_ok():
+                  rc, _ = run(node1, f"cephadm shell -- ceph device scrape-health-metrics {devid}")
+                  metrics = jsonq(f"ceph device get-health-metrics {devid}")
+                  assert metrics, "no health metrics stored"
+                  latest = metrics[max(metrics)]
+                  print(f"RESULT latest metrics keys: {sorted(latest)[:12]}")
+                  assert "error" not in latest, latest
+                  return "nvme_smart_health_information_log" in latest or "smart_status" in latest
+
+              try:
+                  wait_until("SMART health metrics without error", smart_ok, 300, 20)
+              except Exception:
+                  run(node1, f"cephadm shell -- ceph device get-health-metrics {devid}")
+                  diagnostics()
+                  raise
+
           with subtest("rbd I/O (userspace)"):
               ceph("osd pool create rbd 16")
               ok(node1, "cephadm shell -- rbd pool init rbd")
@@ -687,7 +735,8 @@ pkgs.testers.runNixOSTest {
               osds_before = set(jsonq("ceph osd ls -f json"))
               try:
                   run(node1, "cephadm shell -- ceph orch daemon add osd node2:/dev/vgcas/osd", 900)
-                  assert wait_healthy(6, timeout=420, fatal=False), "OSD on the cas-backed LV did not come up"
+                  wait_until("6 OSDs up and in with all PGs active+clean (the 6th on the cas-backed LV)",
+                             lambda: osds_up_clean(6), 420, 20)
               except Exception:
                   run(node1, "cephadm shell -- ceph log last 50 cephadm")
                   raise

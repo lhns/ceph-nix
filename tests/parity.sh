@@ -199,5 +199,15 @@ for k in up ours; do
 	[ "$r" = grpc ] || fail "dashboard.services.nvmeof_client has no grpc in $k image: $r"
 done
 
+# --- sudo for device health: setuid root as upstream's, and the same sudoers rule for user ceph (the OSD runs
+# `sudo smartctl`; ADR 0002). tests/sudo-smart.sh tests that sudo grants it.
+for k in up ours; do
+	img=${!k}
+	r=$(run "$img" 'stat -c "%a %U:%G" /usr/bin/sudo; grep -v "^#" /etc/sudoers.d/ceph-smartctl | grep .' </dev/null 2>&1)
+	echo "sudo ($k): $(tr '\n' '|' <<<"$r")"
+	echo "$r" >"$work/sudo-$k.txt"
+done
+cmp -s "$work/sudo-up.txt" "$work/sudo-ours.txt" || { diff "$work/sudo-up.txt" "$work/sudo-ours.txt"; fail "sudo mode or /etc/sudoers.d/ceph-smartctl differs from upstream's"; }
+
 echo "RESULT parity -> $([ $rc -eq 0 ] && echo OK || echo FAILED)"
 exit $rc
