@@ -1,0 +1,155 @@
+# cephadm: redact cephx keys (and other secret fields) from the deploy configuration it logs.
+# Own patch, not in official Ceph; no upstream fix or PR found (2026-12).
+# Why: `cephadm deploy-from` logged `Loaded deploy configuration: %r` of the whole JSON the mgr sends, including
+# config_blobs.keyring, so the daemon's cephx key was written in clear text to /var/log/ceph/cephadm.log on every deploy.
+# Change: redact_deploy_config() (cephadmlib/context_getters.py) copies the config with `key = ...` replaced by
+# `key = <redacted>` in every string, and the value of fields named *key, *keyring, *password, *passwd, *secret, *token
+# replaced by `<redacted>` (a keyring keeps its entity and caps). The log line uses it; the rest of the log is unchanged.
+# Test: tests/test_deploy_config_log.py (new, src/cephadm) asserts that the logged record has no key; fails without the
+# patch (cephadm-pytest job, ADR 0015). Both tracks, same file. Keys already in old cephadm.log files stay there: rotate them.
+# Drop when: a 20.2.x release has an equivalent fix.
+
+diff --git a/src/cephadm/cephadm.py b/src/cephadm/cephadm.py
+--- a/src/cephadm/cephadm.py
++++ b/src/cephadm/cephadm.py
+@@ -68,6 +68,7 @@
+     get_config_and_keyring,
+     get_parm,
+     read_configuration_source,
++    redact_deploy_config,
+ )
+ from cephadmlib.exceptions import (
+     ClusterAlreadyExists,
+@@ -2993,7 +2994,9 @@
+     configuration parameters from an input JSON configuration file.
+     """
+     config_data = read_configuration_source(ctx)
+-    logger.debug('Loaded deploy configuration: %r', config_data)
++    logger.debug(
++        'Loaded deploy configuration: %r', redact_deploy_config(config_data)
++    )
+     apply_deploy_config_to_ctx(config_data, ctx)
+     try:
+         _common_deploy(ctx)
+diff --git a/src/cephadm/cephadmlib/context_getters.py b/src/cephadm/cephadmlib/context_getters.py
+--- a/src/cephadm/cephadmlib/context_getters.py
++++ b/src/cephadm/cephadmlib/context_getters.py
+@@ -1,6 +1,7 @@
+ # context_getters.py - extract configuration/values from context objects
+ 
+ import json
++import re
+ import sys
+ import os
+ 
+@@ -198,6 +199,33 @@
+     return config_data
+ 
+ 
++_REDACTED = '<redacted>'
++_KEY_LINE_RE = re.compile(r'(\bkey\s*=\s*)\S+')
++_SECRET_NAME_RE = re.compile(r'(key|keyring|password|passwd|secret|token)$', re.I)
++
++
++def redact_deploy_config(value: Any) -> Any:
++    """Return a copy of a deploy configuration that is safe to log: the
++    cephx keys in keyrings (`key = ...`) and the values of fields named like a
++    secret (keyring, key, password, ...) are replaced with '<redacted>'.
++    """
++    if isinstance(value, dict):
++        out = {}
++        for k, v in value.items():
++            if isinstance(v, str) and _SECRET_NAME_RE.search(str(k)):
++                # keep the keyring's entity and caps, hide the key
++                red = _KEY_LINE_RE.sub(r'\1' + _REDACTED, v)
++                out[k] = red if red != v else _REDACTED
++            else:
++                out[k] = redact_deploy_config(v)
++        return out
++    if isinstance(value, list):
++        return [redact_deploy_config(v) for v in value]
++    if isinstance(value, str):
++        return _KEY_LINE_RE.sub(r'\1' + _REDACTED, value)
++    return value
++
++
+ def should_log_to_journald(ctx: CephadmContext) -> bool:
+     if ctx.log_to_journald is not None:
+         return ctx.log_to_journald
+diff --git a/src/cephadm/tests/test_deploy_config_log.py b/src/cephadm/tests/test_deploy_config_log.py
+new file mode 100644
+--- /dev/null
++++ b/src/cephadm/tests/test_deploy_config_log.py
+@@ -0,0 +1,72 @@
++import logging
++
++from unittest import mock
++
++from .fixtures import import_cephadm, with_cephadm_ctx
++
++from cephadmlib.context_getters import redact_deploy_config
++
++KEY = 'AQAb9J9qhylHBBAAb6cTQ0KqWZMCI/6ray1Umg=='
++MON_KEY = 'AQCmon0qhylHBBAAb6cTQ0KqWZMCI/6ray1Umg=='
++KEYRING = f'[osd.4]\n\tkey = {KEY}\n\tcaps mon = "allow profile osd"\n'
++
++
++def _deploy_config():
++    return {
++        'name': 'osd.4',
++        'fsid': 'b01dbeef-701d-9abe-0000-e1e5a47004a7',
++        'params': {'reconfig': False},
++        'config_blobs': {
++            'config': '[global]\n\tfsid = x\n',
++            'keyring': KEYRING,
++            'mon_key': f'[mon.]\n\tkey={MON_KEY}\n',
++            'rgw_frontend_ssl_key': 'private',
++            'nested': [{'password': 'hunter2', 'port': 9283}],
++        },
++    }
++
++
++def test_redact_deploy_config_hides_secrets_keeps_the_rest():
++    cfg = _deploy_config()
++    red = redact_deploy_config(cfg)
++    text = repr(red)
++    for secret in (KEY, MON_KEY, 'private', 'hunter2'):
++        assert secret not in text
++    blobs = red['config_blobs']
++    assert blobs['keyring'] == (
++        '[osd.4]\n\tkey = <redacted>\n\tcaps mon = "allow profile osd"\n'
++    )
++    assert blobs['config'] == cfg['config_blobs']['config']
++    assert blobs['nested'] == [{'password': '<redacted>', 'port': 9283}]
++    assert red['name'] == 'osd.4'
++    # the input is not modified
++    assert cfg['config_blobs']['keyring'] == KEYRING
++
++
++def test_deploy_from_log_does_not_contain_the_key():
++    _cephadm = import_cephadm()
++    records = []
++
++    class Collect(logging.Handler):
++        def emit(self, record):
++            records.append(record.getMessage())
++
++    log = logging.getLogger('test-deploy-from')
++    log.setLevel(logging.DEBUG)
++    log.propagate = False
++    log.addHandler(Collect())
++
++    with with_cephadm_ctx([]) as ctx:
++        with mock.patch.object(_cephadm, 'logger', log), \
++                mock.patch.object(
++                    _cephadm, 'read_configuration_source',
++                    return_value=_deploy_config()), \
++                mock.patch.object(_cephadm, 'apply_deploy_config_to_ctx'), \
++                mock.patch.object(_cephadm, '_common_deploy'):
++            _cephadm.command_deploy_from(ctx)
++
++    loaded = [r for r in records if r.startswith('Loaded deploy configuration')]
++    assert len(loaded) == 1
++    assert KEY not in loaded[0] and MON_KEY not in loaded[0]
++    assert 'key = <redacted>' in loaded[0]
++    assert "osd.4" in loaded[0]

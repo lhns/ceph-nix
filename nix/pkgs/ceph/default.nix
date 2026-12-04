@@ -68,6 +68,14 @@ let
     ./patches/0014-mgr-device-light-errors.patch
   ];
 
+  # Own cephadm fixes of both tracks (ADR 0015, 0015-0017): no key in cephadm.log, `upgrade start --limit` applies within
+  # a batch, mgr/mon keys rotated only while insecure. The same files apply to 20.2.5 and 21.2.0; the tests are part of them.
+  cephadmUpgradeFixes = [
+    ./patches/0015-cephadm-redact-keys-in-deploy-log.patch
+    ./patches/0016-cephadm-upgrade-limit-within-batch.patch
+    ./patches/0017-cephadm-rotate-mgr-mon-keys-only-if-insecure.patch
+  ];
+
   umbrellaScope = final: prev: {
     # 21.x installs the Cython bindings with `python -m pip install --no-build-isolation --no-deps`
     # (offline); 20.x used setup.py. The env is a callPackage of python-env.nix, so extend its withPackages.
@@ -95,7 +103,7 @@ in
         (cephSource "20.2.5" "sha256-kWFh03HS9BpWfqeMAnnvJRUCF3mgbqIjwZAKABBS94M=") # nixpkgs is at 20.2.4
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
-            patches = old.patches ++ tentacleBackports ++ deviceLightPatches;
+            patches = old.patches ++ tentacleBackports ++ deviceLightPatches ++ cephadmUpgradeFixes;
           });
         })
       ]
@@ -108,7 +116,7 @@ in
         (cephSource "21.2.0" "sha256-gtPAJgkWG94TDHxBwzxfiztZGFzep355KbveLLxm44U=")
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
-            patches = old.patches ++ umbrellaBackports ++ deviceLightPatches;
+            patches = old.patches ++ umbrellaBackports ++ deviceLightPatches ++ cephadmUpgradeFixes;
           });
         })
         umbrellaScope

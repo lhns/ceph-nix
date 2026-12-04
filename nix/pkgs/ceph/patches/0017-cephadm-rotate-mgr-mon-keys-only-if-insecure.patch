@@ -1,0 +1,142 @@
+# cephadm upgrade: rotate the mgr keys and the mon key only while the health check names them as insecure.
+# Own patch, not in official Ceph; no upstream fix found (2026-12). The OSD/MDS equivalent is 0004 (ceph/ceph#71810).
+# Why: _rotate_mgr_mon_auth_keys rotated the mgr keys and the shared mon key and redeployed all mgrs and mons whenever
+# all mons were on the target image. Its done-list lives in the upgrade state, so every `upgrade start` (staged
+# --daemon-types runs, a second round to the same image) restarted all mons and mgrs again.
+# Change: _insecure_key_entities() reads AUTH_INSECURE_SERVICE_KEY_TYPE as _upgrade_daemons does for OSD/MDS. A mgr is
+# rotated and redeployed only if `mgr.<id>` is named; the mon key (and the mon redeploy) only if `mon.` is named.
+# The auth_allowed_ciphers step and the done-list of one upgrade are unchanged, so the first rotation on a cluster
+# that still has insecure keys works as before. Own `or {}` for a missing `checks` (not in 21.2.0's code either).
+# Test: tests/test_upgrade_mgr_mon_key_rotation.py (new, src/pybind/mgr/cephadm): insecure keys are rotated once,
+# no health check means no rotation and no redeploy; the skip tests fail without the patch.
+# Applies after 0016 (same file). Both tracks, same file. Drop when: a 20.2.x release has an equivalent fix.
+
+diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.py
+--- a/src/pybind/mgr/cephadm/upgrade.py
++++ b/src/pybind/mgr/cephadm/upgrade.py
+@@ -1047,9 +1047,14 @@
+                     })
+                     self.upgrade_state.has_set_cephx_allowed_ciphers = True
+                     self._save_upgrade_state()
++                # Only entities the health check names still have an insecure key;
++                # without this every `upgrade start` rotated and restarted all mgrs and mons.
++                insecure = self._insecure_key_entities()
+                 for dd in self.mgr.cache.get_daemons_by_service('mgr'):
+                     if dd.name() in self.upgrade_state.rotated_mgr_mon_auth_key_daemons:
+                         continue
++                    if dd.name() not in insecure:
++                        continue
+                     assert dd.daemon_type is not None
+                     assert dd.daemon_id is not None
+                     if self.mgr.daemon_is_self(dd.daemon_type, dd.daemon_id):
+@@ -1073,7 +1078,10 @@
+                     self._save_upgrade_state()
+                 # mon daemons share a key, only do one key rotation
+                 # but still trigger redeploy for each mon
+-                if 'mon' not in self.upgrade_state.rotated_mgr_mon_auth_key_daemons:
++                if not any(e.startswith('mon.') for e in insecure):
++                    # the shared mon key is secure: neither rotate nor redeploy the mons
++                    mon_daemons = []
++                if 'mon' not in self.upgrade_state.rotated_mgr_mon_auth_key_daemons and mon_daemons:
+                     logger.info('Rotating mon keyring')
+                     self.mgr.key_rotate(
+                         CephadmDaemonDeploySpec.from_daemon_description(
+@@ -1104,6 +1112,21 @@
+                 logger.info('Failing over to standby mgr to handle key rotation of current active mgr')
+                 self.mgr.mgr_service.fail_over()
+ 
++    def _insecure_key_entities(self) -> List[str]:
++        """Entities named by the AUTH_INSECURE_SERVICE_KEY_TYPE health check
++        ("entity <name> using insecure key type: <type>", `mon.` for the
++        shared mon key).
++        """
++        health_checks: Dict[str, Any] = json.loads(self.mgr.get('health')['json']).get('checks') or {}
++        detail: List[Dict[str, str]] = health_checks.get('AUTH_INSECURE_SERVICE_KEY_TYPE', {}).get('detail', [])
++        entities: List[str] = []
++        for entry in detail:
++            msg = entry.get('message', '')
++            words = msg.split(' ')
++            if 'using insecure key' in msg and len(words) > 1:
++                entities.append(words[1])
++        return entities
++
+     def _cap_to_limit(self, to_upgrade: List[Tuple[DaemonDescription, bool]]) -> List[Tuple[DaemonDescription, bool]]:
+         """Cut the list at the daemon that would exceed `--limit`. A batch from
+         ok-to-stop can hold a whole host; entries that only need a redeploy
+diff --git a/src/pybind/mgr/cephadm/tests/test_upgrade_mgr_mon_key_rotation.py b/src/pybind/mgr/cephadm/tests/test_upgrade_mgr_mon_key_rotation.py
+new file mode 100644
+--- /dev/null
++++ b/src/pybind/mgr/cephadm/tests/test_upgrade_mgr_mon_key_rotation.py
+@@ -0,0 +1,72 @@
++import json
++from unittest import mock
++
++from cephadm import CephadmOrchestrator
++from cephadm.upgrade import UpgradeState
++from orchestrator import DaemonDescription
++from .fixtures import with_host
++
++IMAGE = 'target_image'
++
++
++def _dd(daemon_type, daemon_id):
++    return DaemonDescription(daemon_type=daemon_type, daemon_id=daemon_id, hostname='test')
++
++
++def _rotate(cephadm_module, state, insecure):
++    """One _rotate_mgr_mon_auth_keys pass; returns (rotated, redeployed) entity names."""
++    mons = [_dd('mon', 'a'), _dd('mon', 'b')]
++    mgrs = [_dd('mgr', 'x')]
++    detail = [{'message': f'entity {e} using insecure key type: aes'} for e in insecure]
++    health = {'json': json.dumps({'checks': {'AUTH_INSECURE_SERVICE_KEY_TYPE': {'detail': detail}} if detail else {}})}
++
++    def spec(dd):
++        m = mock.Mock()
++        m.name.return_value = dd.name()
++        m.daemon_type, m.daemon_id = dd.daemon_type, dd.daemon_id
++        return m
++
++    cephadm_module.upgrade.upgrade_state = state
++    with mock.patch.object(cephadm_module.cache, 'get_daemons_by_service',
++                           side_effect=lambda svc: {'mon': mons, 'mgr': mgrs}[svc]), \
++            mock.patch.object(cephadm_module.upgrade, '_detect_need_upgrade',
++                              return_value=(False, [], [], [])), \
++            mock.patch('cephadm.upgrade.CephadmDaemonDeploySpec') as spec_cls, \
++            mock.patch.object(cephadm_module, 'check_mon_command'), \
++            mock.patch.object(cephadm_module, 'daemon_is_self', return_value=False), \
++            mock.patch.object(cephadm_module, 'get', return_value=health), \
++            mock.patch.object(cephadm_module, 'key_rotate') as key_rotate, \
++            mock.patch.object(cephadm_module, '_daemon_action_set_image'), \
++            mock.patch.object(cephadm_module, '_daemon_action') as action:
++        spec_cls.from_daemon_description.side_effect = spec
++        cephadm_module.upgrade._rotate_mgr_mon_auth_keys(IMAGE, ['digest1'])
++    return (
++        [c.args[0].name() for c in key_rotate.call_args_list],
++        [c.args[0].name() for c in action.call_args_list],
++    )
++
++
++def test_rotate_mgr_mon_keys_once_when_insecure(cephadm_module: CephadmOrchestrator):
++    state = UpgradeState(IMAGE, 0)
++    insecure = ['mgr.x', 'mon.']
++    with with_host(cephadm_module, 'test'):
++        rotated, redeployed = _rotate(cephadm_module, state, insecure)
++        assert sorted(rotated) == ['mgr.x', 'mon.a']  # the mon key is shared: one rotation
++        assert sorted(redeployed) == ['mgr.x', 'mon.a', 'mon.b']
++        # the health check lags behind: the same upgrade does not repeat it
++        assert _rotate(cephadm_module, state, insecure) == ([], [])
++
++
++def test_rotate_mgr_mon_keys_skipped_when_not_insecure(cephadm_module: CephadmOrchestrator):
++    with with_host(cephadm_module, 'test'):
++        # a later `upgrade start` on a cluster whose keys were already rotated
++        assert _rotate(cephadm_module, UpgradeState(IMAGE, 0), []) == ([], [])
++        # only an OSD is named: mgr and mon stay untouched
++        assert _rotate(cephadm_module, UpgradeState(IMAGE, 0), ['osd.3']) == ([], [])
++
++
++def test_rotate_only_the_named_entities(cephadm_module: CephadmOrchestrator):
++    with with_host(cephadm_module, 'test'):
++        rotated, redeployed = _rotate(cephadm_module, UpgradeState(IMAGE, 0), ['mon.'])
++        assert rotated == ['mon.a']
++        assert sorted(redeployed) == ['mon.a', 'mon.b']
