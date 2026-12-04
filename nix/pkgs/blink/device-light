@@ -2,20 +2,60 @@
 # Disk locate LED for cephadm's `ceph orch device light` (mgr/cephadm blink_device_light_cmd), run by cephadm in a
 # privileged container of this image. Native method first (libstoragemgmt); when the disk does not support LED control,
 # ident falls back to blinking the activity LED with blink-disk.
-#   device-light on|off ident|fault PATH     PATH may be a bare kernel name (sda): cephadm passes the device's name
-#                                            when it knows no /dev/disk/by-path link for it ({{ path or dev }})
-#   device-light install            set the cephadm command template to call this (see README)
+#   device-light on|off ident|fault TARGET [--minutes N]
+#                                    TARGET: a block device node or a link to one (by-path, by-id, /dev/mapper/x,
+#                                    /dev/sdX, /dev/dm-N) or a bare kernel name (cephadm passes one when it knows no
+#                                    by-path link: {{ path or dev }}). N: 1..1440, default 30; the fallback stops
+#                                    blinking by itself after N minutes. Ignored for off.
+#   device-light off --all [HOST]    remove every blinker placed on HOST (default: this host); the way out when the
+#                                    disk is gone or `off TARGET` cannot read cephadm's store
+#   device-light install [--minutes N]
+#                                    set the cephadm command template to call this (see README)
+# Stacked devices (partition, LV, Open CAS, md, multipath) resolve to the one disk below; a multipath disk is the map,
+# lsmcli gets its legs. The blinker identifies the disk by a /dev/disk/by-id link, never by a kernel name.
 # The fallback must outlive the short-lived container cephadm runs this in, so the blinker is a cephadm-managed
-# container service (container.blink-<dev>, this image, privileged) placed on this host; `off` removes it.
+# container service (container.blink-<id>-<unique>, this image, privileged) placed on this host; `off` removes it.
 # That needs a working `ceph` CLI here (the admin keyring: cephadm shell finds it on hosts that have one).
 # Run by the mgr, this is inside the mgr's own `device light` command, and the mgr runs module commands one at a time:
 # an `orch` command from here would wait for that one to finish (cephadm's 15 min timeout). So cephadm's state is read
 # from the mon store (config-key is a mon command), and orch writes are sent without waiting for their result.
 # fault has no fallback: an activity blink would not mean "fault".
+# Exit: 0 done; 2 usage; lsmcli's code for a real lsmcli error; 1 otherwise.
+# Env: ORCH_WAIT (10 s), CEPH_WAIT (15 s), NODE_NAME, CONTAINER_IMAGE (set by cephadm shell); BYID_DIR and SYS_BLOCK
+# (the tests' stand-ins for /dev/disk/by-id and /sys/class/block).
 set -uo pipefail
+shopt -s nullglob
+export LC_ALL=C
+
+SYS_BLOCK=${SYS_BLOCK:-/sys/class/block}
+usage="usage: device-light on|off ident|fault TARGET [--minutes N] | off --all [HOST] | install [--minutes N]"
 
 log() { echo "device-light: $*" >&2; }
 die() { log "$*"; exit "${2:-1}"; }
+
+# cephadm shell's /dev has the device nodes but not udev's links (/dev/disk/*, /dev/mapper/*, /dev/VG/LV): podman's
+# privileged /dev is synthetic. A second mount of the host's devtmpfs, which is one shared instance, has them all.
+# DEVDIR: where the links are looked up; BYID_DIR is the tests' stand-in for $DEVDIR/disk/by-id.
+# The mount is made in a private mount namespace (unshare re-runs this script), so it cannot propagate to the host
+# or to other containers and is gone when this process ends.
+DEVDIR=/dev
+if [ -z "${BYID_DIR:-}" ]; then
+	if [ -z "${DEVICE_LIGHT_NS:-}" ]; then
+		if unshare --mount --propagation private true 2>/dev/null; then
+			DEVICE_LIGHT_NS=1 exec unshare --mount --propagation private "$0" "$@"
+		fi
+		log "cannot unshare a mount namespace (no CAP_SYS_ADMIN?): mounting devtmpfs in this one"
+	fi
+	hostdev=$(mktemp -d)
+	if mount -t devtmpfs devtmpfs "$hostdev"; then
+		DEVDIR=$hostdev
+		trap 'umount "$hostdev" || log "cannot unmount $hostdev"; rmdir "$hostdev" 2>/dev/null' EXIT
+	else
+		log "cannot mount devtmpfs (no CAP_SYS_ADMIN?): by-id links may be missing"
+		rmdir "$hostdev"
+	fi
+	BYID_DIR=$DEVDIR/disk/by-id
+fi
 
 # lsmcli's "no LED control here": its LsmError text names the error (NO_SUPPORT, PLUGIN_NOT_EXIST, ...), exit code 4;
 # 127 = no lsmcli. Anything else (permission denied, bad path, ...) is a real error.
@@ -30,25 +70,136 @@ native() { # native ident|fault on|off PATH
 	native_rc=$?
 }
 
-svc_for() { # container.blink-dev-sdb
-	local s
-	s=$(tr -c 'a-z0-9\n' - <<<"${1,,}" | sed 's/^-*//; s/-*$//')
-	echo "blink-$s"
+# lsmcli over the disk's legs: the first success is enough; a real error ends the command; returns 1 when no leg
+# supports it.
+native_all() { # native_all ident|fault on|off
+	local leg
+	for leg in "${legs[@]}"; do
+		native "$1" "$2" "$leg"
+		if [ "$native_rc" = 0 ]; then
+			log "$1 $2 for $leg: native (lsmcli)"
+			exit 0
+		fi
+		unsupported "$native_rc" "$native_err" || die "lsmcli failed for $leg (exit $native_rc): $native_err" "$native_rc"
+		log "lsmcli cannot control the LED of $leg ($native_err)"
+	done
+	return 1
 }
 
-store() { ceph config-key get "mgr/cephadm/$1" 2>/dev/null; } # cephadm's own store
+ceph_t() { timeout -k 5 "${CEPH_WAIT:-15}" ceph "$@"; }
+
+# The disk TARGET stands for: sets target (normalised), disk (/dev/NAME) and legs (what lsmcli gets); returns 1 and
+# sets resolve_err when TARGET is not a block device or stands for several disks.
+leaves() { # leaves NAME: the disk(s) below a block device, one kernel name per line
+	local n=$1 sd=$SYS_BLOCK/$1 s h u
+	if [ -r "$sd/dm/uuid" ] && [[ $(<"$sd/dm/uuid") == mpath-* ]]; then
+		echo "$n" # a multipath map is the disk
+		return
+	fi
+	if [ -e "$sd/partition" ]; then
+		u=$(readlink -f "$sd")
+		leaves "$(basename "$(dirname "$u")")"
+		return
+	fi
+	local slaves=("$sd"/slaves/*)
+	if [ ${#slaves[@]} -gt 0 ]; then # LV, cas, md, ...: the union of what is below
+		for s in "${slaves[@]}"; do leaves "${s##*/}"; done
+		return
+	fi
+	for h in "$sd"/holders/*; do # a leg of a multipath map is replaced by the map
+		if [ -r "$SYS_BLOCK/${h##*/}/dm/uuid" ] && [[ $(<"$SYS_BLOCK/${h##*/}/dm/uuid") == mpath-* ]]; then
+			echo "${h##*/}"
+			return
+		fi
+	done
+	echo "$n"
+}
+
+resolve() { # resolve TARGET
+	local real found
+	target=$1
+	case $target in /*) ;; *) target=/dev/$target ;; esac
+	real=$(readlink -f -- "$target" 2>/dev/null) || real=
+	# a link under /dev that this container does not see: look it up in the host's devtmpfs
+	if { [ -z "$real" ] || [ ! -b "$real" ]; } && [ "$DEVDIR" != /dev ] && [[ $target == /dev/* ]]; then
+		real=$(readlink -f -- "$DEVDIR/${target#/dev/}" 2>/dev/null) || real=
+	fi
+	# by kernel name from here on: a link resolved in $DEVDIR ends at $DEVDIR/NAME
+	if [ -z "$real" ] || { [ ! -b "/dev/${real##*/}" ] && [ ! -b "$DEVDIR/${real##*/}" ]; }; then
+		resolve_err="$target not found (not a block device)"
+		return 1
+	fi
+	found=$(leaves "${real##*/}" | sort -u)
+	if [ "$(wc -l <<<"$found")" -ne 1 ]; then
+		resolve_err="$target maps to several disks: $(tr '\n' ' ' <<<"$found")"
+		return 1
+	fi
+	disk=/dev/$found
+	legs=()
+	local s
+	for s in "$SYS_BLOCK/$found"/slaves/*; do legs+=("/dev/${s##*/}"); done
+	if [ -r "$SYS_BLOCK/$found/dm/uuid" ] && [[ $(<"$SYS_BLOCK/$found/dm/uuid") == mpath-* ]] && [ ${#legs[@]} -gt 0 ]; then
+		: # the map's legs
+	else
+		legs=("$disk")
+	fi
+}
+
+# The disk's identity: one link name in BYID_DIR that resolves to it, by preference; sets identity (empty: none).
+identity_of() { # identity_of DISK
+	local l n p names=() pat
+	for l in "$BYID_DIR"/*; do
+		n=${l##*/}
+		case $n in *-part* | dm-name-* | dm-uuid-LVM-* | lvm-pv-uuid-* | md-* | nvme-*) continue ;; esac
+		p=$(readlink -f -- "$l" 2>/dev/null) && [ "${p##*/}" = "${1##*/}" ] && names+=("$n")
+	done
+	identity=
+	[ ${#names[@]} -gt 0 ] || return 0
+	for pat in 'ata-*' 'scsi-S*' 'virtio-*' 'usb-*' 'wwn-*' 'scsi-*' 'dm-uuid-mpath-*'; do
+		for n in "${names[@]}"; do
+			# shellcheck disable=SC2254
+			case $n in $pat) identity=$n; return 0 ;; esac
+		done
+	done
+	identity=${names[0]}
+}
 
 host_name() { # the host's name in the orchestrator
 	local names n
-	names=$(store inventory | jq -r 'keys[]') || return 1
+	names=$(ceph_t config-key get mgr/cephadm/inventory 2>/dev/null | jq -r 'keys[]') || return 1
 	for n in "${NODE_NAME:-$(hostname)}" "$(hostname)" "$(hostname -s)"; do
 		grep -qxF "$n" <<<"$names" && { echo "$n"; return 0; }
 	done
 	return 1
 }
 
-blinker_exists() { # blinker_exists SERVICE_ID: its spec is stored and not marked deleted (`orch rm` pending)
-	store "spec.container.$1" | jq -e 'has("deleted") | not' >/dev/null 2>&1
+# cephadm's blinker specs, from the mon store in one call (a prefix scan with a clear exit status): sets blinkers, one
+# JSON object per line: sid (service id), hosts, env (the BLINK_* variables). Deleted specs (`orch rm` pending) are
+# left out. Without access nothing may be done: an unreadable store looks like "no blinker".
+read_blinkers() {
+	local out rc=0 errf msg me=${NODE_NAME:-$(hostname)}
+	errf=$(mktemp)
+	out=$(ceph_t config-key dump mgr/cephadm/spec.container.blink- 2>"$errf") || rc=$?
+	msg=$(tr '\n' ' ' <"$errf")
+	rm -f "$errf"
+	[ "$rc" = 0 ] || die "cannot read cephadm's store from $me (exit $rc: ${msg% }): no admin keyring here? Nothing changed. From an admin host: device-light off --all $me"
+	blinkers=$(jq -c '
+		to_entries[]
+		| (.value | try fromjson catch empty) as $v
+		| select(($v.deleted // null) == null)
+		| {sid: $v.spec.service_id,
+		   hosts: [($v.spec.placement.hosts // [])[] | if type == "object" then .hostname else . end],
+		   env: ((($v.spec.spec.envs // []) | map(index("=") as $i | select($i != null) | {(.[:$i]): .[$i + 1:]}) | add) // {})}
+	' <<<"$out") || die "cannot parse cephadm's store"
+}
+
+# service ids of the blinkers on a host for a disk: its identity, or the TARGET it was started for (or the
+# BLINK_DEV of the first version)
+blinkers_of() { # blinkers_of HOST IDENTITY TARGET
+	jq -r --arg h "$1" --arg id "$2" --arg t "$3" '
+		select(any(.hosts[]; . == $h))
+		| select(($id != "" and .env.BLINK_ID == $id) or .env.BLINK_ARG == $t or .env.BLINK_DEV == $t)
+		| .sid' <<<"$blinkers"
 }
 
 orch() { # orch WHAT ARGS...: `ceph orch ARGS`, waited for ORCH_WAIT seconds; still running means queued behind our caller
@@ -62,76 +213,121 @@ orch() { # orch WHAT ARGS...: `ceph orch ARGS`, waited for ORCH_WAIT seconds; st
 	esac
 }
 
-blinker_start() { # blinker_start PATH
-	local id host spec
-	[ -n "${CONTAINER_IMAGE:-}" ] || die "CONTAINER_IMAGE is not set (not run by cephadm shell?)"
-	id=$(svc_for "$1")
-	host=$(host_name) || die "host ${NODE_NAME:-$(hostname)} is not in the orchestrator's host list"
-	spec=$(mktemp)
-	cat >"$spec" <<YAML
-service_type: container
-service_id: $id
-placement:
-  hosts: [$host]
-spec:
-  image: $CONTAINER_IMAGE
-  entrypoint: /usr/libexec/ceph-nix/blink-disk
-  uid: 0
-  gid: 0
-  privileged: true
-  envs: [BLINK_DEV=$1]
-  volume_mounts:
-    /dev: /dev
-YAML
-	orch "start the blinker service container.$id" apply -i "$spec"
-	rm -f "$spec"
-	log "blinking $1 through the activity LED: service container.$id on $host"
+remove_blinkers() { # remove_blinkers SERVICE_ID...
+	local sid
+	for sid in "$@"; do
+		orch "remove the blinker service container.$sid" rm "container.$sid"
+		log "stopped the activity-LED blinker container.$sid"
+	done
 }
 
-blinker_stop() { # blinker_stop PATH
-	local id
-	id=$(svc_for "$1")
-	if blinker_exists "$id"; then
-		orch "remove the blinker service container.$id" rm "container.$id"
-		log "stopped the activity-LED blinker container.$id for $1"
-	fi
+blinker_start() { # blinker_start HOST MINUTES: for $identity and $target
+	local host=$1 minutes=$2 s id spec
+	# the service name is never reused: cephadm keeps the deleted mark of a spec applied again under the same name
+	s=$(tr -c 'a-z0-9\n' - <<<"${identity,,}" | sed 's/^-*//; s/-*$//')
+	[ "${#s}" -le 30 ] || s=${s: -30}
+	id="blink-$s-$(date +%s)$RANDOM"
+	spec=$(mktemp)
+	jq -n --arg id "$id" --arg host "$host" --arg image "$CONTAINER_IMAGE" --arg bid "$identity" \
+		--arg deadline "$(($(date +%s) + minutes * 60))" --arg arg "$target" '{
+		service_type: "container", service_id: $id, placement: {hosts: [$host]},
+		spec: {image: $image, entrypoint: "/usr/libexec/ceph-nix/blink-disk", uid: 0, gid: 0, privileged: true,
+		       volume_mounts: {"/dev": "/dev"},
+		       envs: ["BLINK_ID=\($bid)", "BLINK_UNTIL=\($deadline)", "BLINK_ARG=\($arg)"]}}' >"$spec"
+	orch "start the blinker service container.$id" apply -i "$spec"
+	rm -f "$spec"
+	log "blinking $target ($identity) for $minutes minutes through the activity LED: service container.$id on $host"
+}
+
+parse_minutes() { # parse_minutes VALUE: sets minutes
+	[[ $1 =~ ^[0-9]{1,4}$ ]] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 1440 ] || die "--minutes takes 1 to 1440, got '$1'" 2
+	minutes=$((10#$1))
+}
+
+# the options after the positional arguments
+parse_options() {
+	minutes=30
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--minutes)
+			[ $# -ge 2 ] || die "$usage" 2
+			parse_minutes "$2"
+			shift 2
+			;;
+		--minutes=*)
+			parse_minutes "${1#--minutes=}"
+			shift
+			;;
+		*) die "$usage" 2 ;;
+		esac
+	done
 }
 
 cmd=${1:-}
+[ $# -gt 0 ] && shift
 case $cmd in
 install)
-	ceph config-key set mgr/cephadm/blink_device_light_cmd \
-		"/usr/libexec/ceph-nix/device-light {{ 'on' if on else 'off' }} {{ ident_fault }} '{{ path or dev }}'"
+	parse_options "$@"
+	tpl="/usr/libexec/ceph-nix/device-light {{ 'on' if on else 'off' }} {{ ident_fault }} '{{ path or dev }}'"
+	# the option only once every host runs an image that knows it
+	[ $# = 0 ] || tpl="$tpl --minutes $minutes"
+	ceph config-key set mgr/cephadm/blink_device_light_cmd "$tpl"
 	;;
-on | off)
-	[ $# = 3 ] || die "usage: device-light on|off ident|fault PATH" 2
-	kind=$2 path=$3
-	case $kind in ident | fault) ;; *) die "unknown light type $kind" 2 ;; esac
-	case $path in /*) ;; *) path=/dev/$path ;; esac
-	native "$kind" "$cmd" "$path"
-	if [ "$native_rc" = 0 ]; then
-		log "$kind $cmd for $path: native (lsmcli)"
+off | on)
+	if [ "$cmd" = off ] && [ "${1:-}" = --all ]; then
+		[ $# -le 2 ] || die "$usage" 2
+		read_blinkers
+		host=${2:-}
+		[ -n "$host" ] || host=$(host_name) || die "host ${NODE_NAME:-$(hostname)} is not in the orchestrator's host list"
+		sids=$(jq -r --arg h "$host" 'select(any(.hosts[]; . == $h)) | .sid' <<<"$blinkers")
+		# shellcheck disable=SC2086
+		remove_blinkers $sids
+		log "blinkers on $host removed"
 		exit 0
 	fi
-	if ! unsupported "$native_rc" "$native_err"; then
-		die "lsmcli failed for $path (exit $native_rc): $native_err" "$native_rc"
+	[ $# -ge 2 ] || die "$usage" 2
+	kind=$1 raw=$2
+	shift 2
+	parse_options "$@"
+	case $kind in ident | fault) ;; *) die "unknown light type $kind" 2 ;; esac
+	identity=
+	if resolve "$raw"; then
+		native_all "$kind" "$cmd" || true
+		identity_of "$disk"
+	elif [ "$cmd" = on ]; then
+		die "$resolve_err"
+	else
+		log "$resolve_err: skipping the native method"
+		case $raw in /*) target=$raw ;; *) target=/dev/$raw ;; esac
 	fi
 	if [ "$kind" = fault ]; then
-		die "fault light for $path: lsmcli does not support it ($native_err); no fallback for fault"
+		die "fault light for $target: lsmcli does not support it; no fallback for fault"
 	fi
-	log "lsmcli cannot control the LED of $path ($native_err)"
 	if [ "$cmd" = on ]; then
-		id=$(svc_for "$path")
-		if blinker_exists "$id"; then
-			log "$path is already blinking (container.$id)"
-		else
-			blinker_start "$path"
-		fi
+		case ${disk##*/} in
+		nvme*) die "$target is an NVMe disk: it has no activity LED to blink, so no fallback" ;;
+		esac
+		[ -n "$identity" ] || die "$target has no /dev/disk/by-id link; refusing to store a kernel name"
+		read_blinkers
+		host=$(host_name) || die "host ${NODE_NAME:-$(hostname)} is not in the orchestrator's host list"
+		[ -n "${CONTAINER_IMAGE:-}" ] || die "CONTAINER_IMAGE is not set (not run by cephadm shell?)"
+		# on again replaces the blinker and restarts the time window
+		# shellcheck disable=SC2046
+		remove_blinkers $(blinkers_of "$host" "$identity" "$target")
+		blinker_start "$host" "$minutes"
 	else
-		blinker_stop "$path"
+		read_blinkers
+		host=$(host_name) || die "host ${NODE_NAME:-$(hostname)} is not in the orchestrator's host list"
+		sids=$(blinkers_of "$host" "$identity" "$target")
+		if [ -z "$sids" ]; then
+			log "no blinker for $target on $host"
+		else
+			# shellcheck disable=SC2086
+			remove_blinkers $sids
+		fi
 	fi
 	;;
 *)
-	die "usage: device-light on|off ident|fault PATH | install" 2
+	die "$usage" 2
 	;;
 esac

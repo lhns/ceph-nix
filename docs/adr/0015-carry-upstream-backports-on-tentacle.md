@@ -34,6 +34,8 @@ test of ours in each (run by `cephadm-pytest`; the header says how it fails with
 | `0010-mgr-crash-post-nonempty-input` | none | `ceph crash post` without or with an empty `-i` file: `CLICheckNonemptyFileInput` like the other commands |
 | `0011-cephadm-nfs-fence-removes-rgw-key` | none | fencing an old NFS daemon left its `client.nfs.<id>-rgw` key behind |
 | `0012-exporter-skip-only-mgr-daemon-sockets` | none (not in official Ceph; same code in reef, squid, main); report drafted, not filed | ceph-exporter skips every admin socket whose name contains `mgr`, so on hosts named `ceph-mgr-01..03` it exports no mon/MDS/RGW counters; now only mgr daemons' sockets are skipped. C++ unit test (`Exporter.UpdateSocketsNameContainsMgr`), not built in CI (`WITH_TESTS=false`) |
+| `0013-mgr-device-path-by-devname` | none; same code in 20.2.5, 21.2.0 and main (both tracks) | the mgr looked the by-path link up by device id in an OSD metadata key that is keyed by devname: `ceph device ls` always had path "", and device light always rendered the kernel name. See ADR 0017 |
+| `0014-mgr-device-light-errors` | none; same code in 20.2.5, 21.2.0 and main (both tracks) | `ceph device light on\|off` printed `None` and exit 0 when the blink failed, left the device lit in the set, and a failed `off` cleared it while the light kept running. See ADR 0017 |
 
 Umbrella (21.2.0), per patch:
 
@@ -49,6 +51,7 @@ Umbrella (21.2.0), per patch:
 | 0009 | yes | applies (offset only); the 10 s stop is in 21.2.0 |
 | 0010 | yes | `do_post` has no input check in 21.2.0; the decorator hunk is a one-line replacement so it applies to both |
 | 0012 | yes | the `mgr` substring check is in 21.2.0's exporter; the include hunk is a one-line replacement so it applies to both |
+| 0013, 0014 | yes | the mgr code is the same in 21.2.0 (offsets only); both apply unchanged to both tracks (ADR 0017) |
 
 Rules:
 

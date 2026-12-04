@@ -1,0 +1,235 @@
+# mgr: `ceph device light on|off` ignored a failed blink. light_on returned str(completion.result) without
+# raise_if_exception: a failed blink printed "None", exited 0 and left the device in `ceph device ls-lights` and in
+# DEVICE_IDENT_ON. light_off's try/except could never fire, so a failed `off` cleared the set while the light kept
+# running (its `--force` comment describes the intended behaviour). The DEVICE_FAULT_ON detail listed self.ident.
+# Now: both raise the blink's error; a failed `on` leaves the set as it was (unless it was on before); a failed `off`
+# keeps the device listed, and `--force` clears it and still raises. light_on without a location is ENOENT (the
+# `is None` check was dead). cephadm's blink_device_light puts the command's stderr in its error.
+# Own patch, not upstream: same code in v20.2.5, v21.2.0 and main; no PR or tracker issue yet (docs/upstream-reports.md,
+# item 2). New tests: src/pybind/mgr/orchestrator/tests/test_device_light.py and
+# src/pybind/mgr/cephadm/tests/test_device_light.py, run by cephadm-pytest; without this patch the failure tests fail.
+# Both tracks. Rollback-safe: the active_devices store key and its format are unchanged.
+# Drop when: a release contains equivalent fixes.
+
+diff --git a/src/pybind/mgr/cephadm/module.py b/src/pybind/mgr/cephadm/module.py
+index 2063e85..c9eb445 100644
+--- a/src/pybind/mgr/cephadm/module.py
++++ b/src/pybind/mgr/cephadm/module.py
+@@ -3026,9 +3026,12 @@ Then run the following:
+                     host, 'osd', 'shell', ['--'] + cmd_args,
+                     error_ok=True))
+             if code:
++                # err is a list of strings (one string in some tests)
++                stderr = '\n'.join(err) if isinstance(err, (list, tuple)) else str(err)
+                 raise OrchestratorError(
+-                    'Unable to affect %s light for %s:%s. Command: %s' % (
+-                        ident_fault, host, dev, ' '.join(cmd_args)))
++                    'Unable to affect %s light for %s:%s. Command: %s%s' % (
++                        ident_fault, host, dev, ' '.join(cmd_args),
++                        ('\n' + stderr.strip()) if stderr.strip() else ''))
+             self.log.info('Set %s light for %s:%s %s' % (
+                 ident_fault, host, dev, 'on' if on else 'off'))
+             return "Set %s light for %s:%s %s" % (
+diff --git a/src/pybind/mgr/cephadm/tests/test_device_light.py b/src/pybind/mgr/cephadm/tests/test_device_light.py
+new file mode 100644
+index 0000000..8da2a6f
+--- /dev/null
++++ b/src/pybind/mgr/cephadm/tests/test_device_light.py
+@@ -0,0 +1,32 @@
++# blink_device_light must say why the blink command failed: the command's stderr is in the error.
++from unittest import mock
++
++import pytest
++
++from orchestrator import OrchestratorError
++
++from .fixtures import async_side_effect, with_host, wait
++
++
++class TestDeviceLight:
++    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
++    def test_failure_carries_stderr(self, _run_cephadm, cephadm_module):
++        # CephadmServe._run_cephadm returns lists of strings
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++        with with_host(cephadm_module, 'test'):
++            _run_cephadm.side_effect = async_side_effect((['out'], ['boom: no keyring'], 3))
++            with pytest.raises(OrchestratorError) as e:
++                wait(cephadm_module, cephadm_module.blink_device_light('ident', True, [('test', '', '/dev/sda')]))
++            assert 'boom: no keyring' in str(e.value)
++            assert 'Unable to affect ident light for test:' in str(e.value)
++            _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++
++    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
++    def test_failure_without_stderr(self, _run_cephadm, cephadm_module):
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++        with with_host(cephadm_module, 'test'):
++            _run_cephadm.side_effect = async_side_effect(('', '', 1))
++            with pytest.raises(OrchestratorError) as e:
++                wait(cephadm_module, cephadm_module.blink_device_light('ident', True, [('test', '', '/dev/sda')]))
++            assert len(str(e.value).strip().splitlines()) == 1  # no stderr line
++            _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+diff --git a/src/pybind/mgr/orchestrator/module.py b/src/pybind/mgr/orchestrator/module.py
+index f64d24f..dc58417 100644
+--- a/src/pybind/mgr/orchestrator/module.py
++++ b/src/pybind/mgr/orchestrator/module.py
+@@ -401,7 +401,7 @@ class OrchestratorCli(OrchestratorClientMixin, MgrModule):
+                 'severity': 'warning',
+                 'summary': '%d devices have fault light turned on' % len(
+                     self.fault),
+-                'detail': ['{} fault light enabled'.format(d) for d in self.ident]
++                'detail': ['{} fault light enabled'.format(d) for d in self.fault]
+             }
+         self.set_health_checks(h)
+ 
+@@ -423,15 +423,24 @@ class OrchestratorCli(OrchestratorClientMixin, MgrModule):
+         # type: (str, str) -> HandleCommandResult
+         assert fault_ident in ("fault", "ident")
+         locs = self._get_device_locations(devid)
+-        if locs is None:
+-            return HandleCommandResult(stderr='device {} not found'.format(devid),
++        if not locs:
++            return HandleCommandResult(stderr='device {} has no known location'.format(devid),
+                                        retval=-errno.ENOENT)
+ 
++        was_on = devid in getattr(self, fault_ident)
+         getattr(self, fault_ident).add(devid)
+         self._save()
+         self._refresh_health()
+-        completion = self.blink_device_light(fault_ident, True, locs)
+-        return HandleCommandResult(stdout=str(completion.result))
++        try:
++            result = raise_if_exception(self.blink_device_light(fault_ident, True, locs))
++        except Exception:
++            # the light is not on: do not report it as on (it stays listed if it was on before)
++            if not was_on:
++                getattr(self, fault_ident).discard(devid)
++                self._save()
++                self._refresh_health()
++            raise
++        return HandleCommandResult(stdout=str(result))
+ 
+     def light_off(self, fault_ident, devid, force):
+         # type: (str, str, bool) -> HandleCommandResult
+@@ -442,13 +451,13 @@ class OrchestratorCli(OrchestratorClientMixin, MgrModule):
+                                        retval=-errno.ENOENT)
+ 
+         try:
+-            completion = self.blink_device_light(fault_ident, False, locs)
++            result = raise_if_exception(self.blink_device_light(fault_ident, False, locs))
+ 
+             if devid in getattr(self, fault_ident):
+                 getattr(self, fault_ident).remove(devid)
+                 self._save()
+                 self._refresh_health()
+-            return HandleCommandResult(stdout=str(completion.result))
++            return HandleCommandResult(stdout=str(result))
+ 
+         except Exception:
+             # There are several reasons the try: block might fail:
+diff --git a/src/pybind/mgr/orchestrator/tests/test_device_light.py b/src/pybind/mgr/orchestrator/tests/test_device_light.py
+new file mode 100644
+index 0000000..23c39a8
+--- /dev/null
++++ b/src/pybind/mgr/orchestrator/tests/test_device_light.py
+@@ -0,0 +1,101 @@
++# Tests of `ceph device light on|off` (OrchestratorCli.light_on / light_off): a failed blink must fail the command and
++# leave the set of lit devices and the health checks telling the truth.
++from unittest import mock
++
++import pytest
++
++from orchestrator import OrchestratorError, OrchResult
++from orchestrator.module import OrchestratorCli
++
++DEVID = 'SAMSUNG_X_123'
++LOCS = [{'host': 'host1', 'dev': 'sda', 'path': '/dev/disk/by-path/pci-0000:00:1f.2-ata-1'}]
++
++
++@pytest.fixture
++def cli():
++    m = OrchestratorCli('orchestrator', 0, 0)
++    m.get = mock.Mock(return_value={'devices': [{'devid': DEVID, 'location': LOCS}]})
++    m.set_store = mock.Mock()
++    m.set_health_checks = mock.Mock()
++    m.ident = set()
++    m.fault = set()
++    return m
++
++
++def _ok(msg):
++    return OrchResult([msg])
++
++
++def _fail(msg):
++    return OrchResult(None, exception=OrchestratorError(msg))
++
++
++def _checks(cli):
++    return cli.set_health_checks.call_args[0][0]
++
++
++def test_light_on_failure_raises_and_lights_nothing(cli):
++    cli.blink_device_light = mock.Mock(return_value=_fail('boom'))
++    with pytest.raises(OrchestratorError, match='boom'):
++        cli.light_on('ident', DEVID)
++    assert cli.ident == set()
++    assert _checks(cli) == {}
++
++
++def test_light_on_failure_keeps_a_light_that_was_on(cli):
++    cli.ident = {DEVID}
++    cli.blink_device_light = mock.Mock(return_value=_fail('boom'))
++    with pytest.raises(OrchestratorError):
++        cli.light_on('ident', DEVID)
++    assert cli.ident == {DEVID}
++
++
++def test_light_on_success(cli):
++    cli.blink_device_light = mock.Mock(return_value=_ok('Set ident light for host1:sda on'))
++    r = cli.light_on('ident', DEVID)
++    assert r.retval == 0
++    assert 'Set ident light for host1:sda on' in r.stdout
++    assert cli.ident == {DEVID}
++    assert 'DEVICE_IDENT_ON' in _checks(cli)
++
++
++def test_light_on_without_location(cli):
++    cli.get = mock.Mock(return_value={'devices': []})
++    cli.blink_device_light = mock.Mock()
++    r = cli.light_on('ident', DEVID)
++    assert r.retval != 0
++    assert 'no known location' in r.stderr
++    cli.blink_device_light.assert_not_called()
++    assert cli.ident == set()
++
++
++def test_light_off_failure_raises_and_keeps_the_device(cli):
++    cli.ident = {DEVID}
++    cli.blink_device_light = mock.Mock(return_value=_fail('boom'))
++    with pytest.raises(OrchestratorError, match='boom'):
++        cli.light_off('ident', DEVID, False)
++    assert cli.ident == {DEVID}
++
++
++def test_light_off_force_failure_clears_and_raises(cli):
++    cli.ident = {DEVID}
++    cli.blink_device_light = mock.Mock(return_value=_fail('boom'))
++    with pytest.raises(OrchestratorError):
++        cli.light_off('ident', DEVID, True)
++    assert cli.ident == set()
++    assert _checks(cli) == {}
++
++
++def test_light_off_success_clears(cli):
++    cli.ident = {DEVID}
++    cli.blink_device_light = mock.Mock(return_value=_ok('Set ident light for host1:sda off'))
++    r = cli.light_off('ident', DEVID, False)
++    assert r.retval == 0
++    assert cli.ident == set()
++
++
++def test_fault_health_check_names_the_fault_device(cli):
++    cli.blink_device_light = mock.Mock(return_value=_ok('Set fault light for host1:sda on'))
++    cli.light_on('fault', DEVID)
++    detail = _checks(cli)['DEVICE_FAULT_ON']['detail']
++    assert detail == [f'{DEVID} fault light enabled']

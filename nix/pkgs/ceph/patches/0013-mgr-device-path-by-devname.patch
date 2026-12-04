@@ -1,0 +1,31 @@
+# mgr: DaemonState::set_metadata looked the device's by-path link up by device id, but the OSD metadata key
+# `device_paths` ("sda=/dev/disk/by-path/...,sdb=...", written by get_device_metadata(), src/common/blkdev.cc) is keyed
+# by devname, like `device_ids`. The lookup never matched, so `ceph device ls` always had path "" and cephadm's
+# `{{ path or dev }}` (device light) always rendered the kernel name from the OSD's last start. Now the lookup is by
+# devname. Of several devnames with the same id (multipath legs) the first is kept, with its own path.
+# Own patch, not upstream: the same code is in v20.2.5, v21.2.0 and main; no PR or tracker issue yet (our report is
+# docs/upstream-reports.md, item 9). No C++ unit test: src/test/mgr has no test of DaemonState and the build has
+# WITH_TESTS=false (ADR 0015); the ceph-host VM test checks the OSD metadata against `ceph device ls` (V1).
+# Both tracks. Rollback-safe: only the mgr's in-memory device index changes.
+# Drop when: a release contains an equivalent fix of DaemonState::set_metadata.
+
+diff --git a/src/mgr/DaemonState.cc b/src/mgr/DaemonState.cc
+index 84970c7..9618c79 100644
+--- a/src/mgr/DaemonState.cc
++++ b/src/mgr/DaemonState.cc
+@@ -185,8 +185,13 @@ void DaemonState::set_metadata(const std::map<std::string,std::string>& m)
+ 	  return;
+ 	}
+ 	// id -> devname
+-	devices.emplace(id, devname);
+-	if (auto path = paths.find(std::string(id)); path != paths.end()) {
++	// one attachment per id: of several devnames with the same id
++	// (multipath legs) keep the first, with its own path
++	if (!devices.emplace(id, devname).second) {
++	  return;
++	}
++	// device_paths is keyed by devname, like device_ids
++	if (auto path = paths.find(std::string(devname)); path != paths.end()) {
+ 	  // id -> path
+ 	  devices_bypath.emplace(id, path->second);
+ 	}
