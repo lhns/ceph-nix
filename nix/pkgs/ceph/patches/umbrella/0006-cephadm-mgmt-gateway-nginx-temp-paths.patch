@@ -1,0 +1,49 @@
+# cephadm: mgmt-gateway nginx writes request bodies (and large responses) to /tmp, which the worker processes own.
+# Own patch, not in official Ceph; no upstream fix or PR found (2026-12). Same code on main.
+# Why: cephadm starts the nginx container with --user 0; the workers run as `nginx` (997) but /var/lib/nginx and
+# /var/lib/nginx/tmp are 0770 default:root, so every request body over client_body_buffer_size (16 KB) fails with 500
+# (`open() "/var/lib/nginx/tmp/client_body/..." failed (13: Permission denied)`), e.g. the dashboard's Grafana push.
+# Nearby upstream: none for this; the mgmt-gateway 502 tracker #81766 is a different symptom (0008).
+# Test: the two mgmt-gateway render tests in src/pybind/mgr/cephadm/tests/test_services.py expect the directives and
+# fail without the patch (cephadm-pytest job, ADR 0015).
+# Drop when: a 20.2.x release has an equivalent fix (check the template for client_body_temp_path or a `user` directive).
+# Umbrella (21.2.0) variant of 0006: same template change; the test hunks target tests/services/test_mgmt_gateway.py, where 21.2.0 moved the mgmt-gateway tests.
+
+diff --git a/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/nginx.conf.j2 b/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/nginx.conf.j2
+index a7ff629..a4e0ace 100644
+--- a/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/nginx.conf.j2
++++ b/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/nginx.conf.j2
+@@ -17,6 +17,9 @@ http {
+     proxy_buffer_size 256K;
+     proxy_headers_hash_max_size 1024;
+     proxy_headers_hash_bucket_size 128;
++    # the image's default temp dirs under /var/lib/nginx are not reachable by the worker user
++    client_body_temp_path /tmp/nginx_client_body;
++    proxy_temp_path /tmp/nginx_proxy;
+ 
+ {% if oauth2_proxy_endpoints %}
+     upstream oauth2_proxy_servers {
+diff --git a/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py b/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py
+index c83ee24..8e9e3fb 100644
+--- a/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py
++++ b/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py
+@@ -115,6 +115,9 @@ class TestMgmtGateway:
+                                              proxy_buffer_size 256K;
+                                              proxy_headers_hash_max_size 1024;
+                                              proxy_headers_hash_bucket_size 128;
++                                             # the image's default temp dirs under /var/lib/nginx are not reachable by the worker user
++                                             client_body_temp_path /tmp/nginx_client_body;
++                                             proxy_temp_path /tmp/nginx_proxy;
+ 
+ 
+                                              upstream service_discovery_servers {
+@@ -364,6 +367,9 @@ class TestMgmtGateway:
+                                              proxy_buffer_size 256K;
+                                              proxy_headers_hash_max_size 1024;
+                                              proxy_headers_hash_bucket_size 128;
++                                             # the image's default temp dirs under /var/lib/nginx are not reachable by the worker user
++                                             client_body_temp_path /tmp/nginx_client_body;
++                                             proxy_temp_path /tmp/nginx_proxy;
+ 
+                                              upstream oauth2_proxy_servers {
+                                               server 192.168.100.101:4180;

@@ -1,0 +1,48 @@
+# cephadm: fencing an old NFS daemon also removes its `client.nfs.<id>-rgw` key.
+# Own patch, not in official Ceph; no upstream fix or PR found (2026-12). Same code on main.
+# Why: NFSService.fence() removed only client.nfs.<id>. The -rgw key is removed by post_remove(), which a fenced daemon
+# never reaches, so each rank change or scale-down left an orphan key.
+# Test: TestNFSService::test_fence_removes_rgw_key (new, src/pybind/mgr/cephadm/tests/test_services.py) fails without the
+# patch (cephadm-pytest job, ADR 0015).
+# Drop when: a 20.2.x release has an equivalent fix (check NFSService.fence).
+# Umbrella (21.2.0) variant of 0011: same fix; the test goes into tests/services/test_nfs.py (class TestNFSFence).
+
+diff --git a/src/pybind/mgr/cephadm/services/nfs.py b/src/pybind/mgr/cephadm/services/nfs.py
+index 123a5b8..c0f6535 100644
+--- a/src/pybind/mgr/cephadm/services/nfs.py
++++ b/src/pybind/mgr/cephadm/services/nfs.py
+@@ -78,6 +78,12 @@ class NFSService(CephService):
+             'prefix': 'auth rm',
+             'entity': f'client.nfs.{daemon_id}',
+         })
++        # post_remove() drops this one for a removed daemon; a fenced one never
++        # gets there, so its RGW key would stay behind
++        self.mgr.mon_command({
++            'prefix': 'auth rm',
++            'entity': f'client.nfs.{daemon_id}-rgw',
++        })
+ 
+         # TODO: block/fence this entity (in case it is still running somewhere)
+ 
+diff --git a/src/pybind/mgr/cephadm/tests/services/test_nfs.py b/src/pybind/mgr/cephadm/tests/services/test_nfs.py
+index 0094aad..104ac19 100644
+--- a/src/pybind/mgr/cephadm/tests/services/test_nfs.py
++++ b/src/pybind/mgr/cephadm/tests/services/test_nfs.py
+@@ -846,3 +846,17 @@ def test_check_daemons_starts_keepalived_when_stopped_and_haproxy_running(
+             for c in mock_cephadm._daemon_action.call_args_list
+         )
+         assert keepalived_started
++
++
++class TestNFSFence:
++    @patch('cephadm.module.CephadmOrchestrator.mon_command', return_value=(0, '', ''))
++    def test_fence_removes_rgw_key(self, _mon_command, cephadm_module: CephadmOrchestrator):
++        # a fenced daemon never goes through post_remove(), which is what
++        # removes the client.nfs.<id>-rgw key of a removed one
++        service_registry.get_service('nfs').fence('foo.0.0.host1.abcdef')
++        removed = [c.args[0]['entity'] for c in _mon_command.call_args_list
++                   if c.args[0]['prefix'] == 'auth rm']
++        assert removed == [
++            'client.nfs.foo.0.0.host1.abcdef',
++            'client.nfs.foo.0.0.host1.abcdef-rgw',
++        ]

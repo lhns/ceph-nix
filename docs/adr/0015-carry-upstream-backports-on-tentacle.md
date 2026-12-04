@@ -22,6 +22,32 @@ of the image and of the host package (`nix/pkgs/cephadm.nix` is built from the s
 | `0004-cephadm-rotate-osd-mds-keys-only-if-insecure` | ceph/ceph#71810, Tentacle backport #72755 (merged after 20.2.5); trackers 81171, 81200 | an upgrade rotates every OSD/MDS key; now only daemons named in the `AUTH_INSECURE_SERVICE_KEY_TYPE` health detail. One guard of ours (`.get('checks', {})`), marked in the header |
 | `0005-mds-rogue-reference-to-purging-inode` | ceph/ceph#73152, Tentacle backport #73861 (merged after 20.2.5); trackers 80206, 82843 | MDS abort `rogue reference to purging inode`: a partial dirfrag fetch advanced `snap_purged_thru`, a later full fetch loaded a stale snap dentry of a purging inode (hit in production during the 20.2.5 upgrade) |
 
+Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
+test of ours in each (run by `cephadm-pytest`; the header says how it fails without the patch):
+
+| Patch | Upstream | Why |
+| --- | --- | --- |
+| `0006-cephadm-mgmt-gateway-nginx-temp-paths` | none found | the nginx workers cannot write `/var/lib/nginx/tmp`, so every request body over 16 KB fails with 500; temp paths moved to `/tmp` |
+| `0007-cephadm-mgmt-gateway-open-internal-port` | none; the default 443/80 overlaps tracker 74015 / PR #66450 | the internal mTLS port 29443 and, without `port:`, 443/80 were not opened in the firewall |
+| `0008-cephadm-mgmt-gateway-dashboard-upstream-retry` | none; related tracker 81766 | `max_fails=0` on the dashboard upstreams, `non_idempotent` retries and `proxy_read_timeout 300s`: 502 after an mgr failover, slow dashboard calls cut at 60 s |
+| `0009-cephadm-osd-key-rotation-stop-timeout` | none | the OSD is stopped with `-t 120` before its bluestore label is rewritten (default 10 s kills it) |
+| `0010-mgr-crash-post-nonempty-input` | none | `ceph crash post` without or with an empty `-i` file: `CLICheckNonemptyFileInput` like the other commands |
+| `0011-cephadm-nfs-fence-removes-rgw-key` | none | fencing an old NFS daemon left its `client.nfs.<id>-rgw` key behind |
+
+Umbrella (21.2.0), per patch:
+
+| Patch | Umbrella | Why |
+|---|---|---|
+| 0001 | no | #72544 is not in 21.2.0, but `Scrubber::run()` there is the `omap_iterate` form; the patch does not apply. A port is open work |
+| 0002 | no | in 21.2.0 (the `ok-to-stop` check in `serve.py`, the label keyring change in `cephadm`) |
+| 0003 | no | in 21.2.0 (#66559) |
+| 0004 | no | in 21.2.0 (#71810); only our `.get('checks', {})` guard is missing, not carried |
+| 0005 | yes | applies, not in 21.2.0 |
+| 0006, 0008, 0011 | yes, variants | the bugs are in 21.2.0's templates and `fence()`; the tests live in `tests/services/test_mgmt_gateway.py` and `test_nfs.py` |
+| 0007 | no | 21.2.0's own tests assert that only the public port is opened (`tcp_ports == [port]`, `[443]`); the patch would change that behaviour, so 29443 stays closed on Umbrella unless upstream changes it |
+| 0009 | yes | applies (offset only); the 10 s stop is in 21.2.0 |
+| 0010 | yes | `do_post` has no input check in 21.2.0; the decorator hunk is a one-line replacement so it applies to both |
+
 Rules:
 
 - A patch is generated from the upstream commits (`git format-patch`, applied to a `v<version>` checkout), its header
@@ -30,15 +56,15 @@ Rules:
 - Each patch must apply to the exact tarball the track builds (`patch -p1`, no fuzz, no rejects).
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 has none; 0005's is a teuthology test, not run here). CI builds with
   `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run. The `cephadm-pytest` job (ceph-nix #42) runs the
-  cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003 and 0004. The functional tests
+  cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003, 0004 and 0006-0011 (the mgr suite also runs `tests/test_crash.py` for 0010). The functional tests
   (`tests/cephadm.sh`, VM tests) deploy with the patched cephadm and run OSDs with the patched code.
 - Dropping: when a Ceph bump (`cephSource`) brings a 20.2.x release that contains a fix, remove its patch in the same
   change; a patch that no longer applies fails the build, which is the reminder.
-- Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` (ADR 0013).
-- Umbrella: 21.2.0 has #66559, not #72544 or #71640. The Tentacle patches do not apply to it, and it carries none of these (the blkdev patch of ADR 0014 is the one patch both tracks carry).
+- Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` and Umbrella's a new `v21.2.0-<n>` (ADR 0013).
+- Umbrella carries the patches marked below (`umbrellaBackports` in `default.nix`, each track's list explicit). Where 21.2.0 moved the tests, the patch has a variant in `patches/umbrella/`, applied instead of the Tentacle file; the fix is the same. Checked against the 21.2.0 sources: each patch applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is the one patch both tracks carry, and is not in this list.
 
 ## Consequences
 
-- The Tentacle image differs from upstream's 20.2.5 in these fixes only; ADR 0002 lists them as accepted deviations.
+- The Tentacle image differs from upstream's 20.2.5 in these fixes only; Umbrella differs from 21.2.0 in the marked ones. ADR 0002 lists them as accepted deviations.
 - A new patch is a Ceph rebuild (about 2 h per track on a cold cache), as any source change.
 - Running `unittest_scrubber_run` would need a `WITH_TESTS=true` build (a second Ceph build); not done.
