@@ -2,9 +2,9 @@
 # Own patch, not in official Ceph; no upstream fix or PR found (2026-12). Same code on main.
 # Why: NFSService.fence() removed only client.nfs.<id>. The -rgw key is removed by post_remove(), which a fenced daemon
 # never reaches, so each rank change or scale-down left an orphan key.
-# Test: TestNFSService::test_fence_removes_rgw_key (new, src/pybind/mgr/cephadm/tests/test_services.py) fails without the
+# Test: TestNFSService::test_fence_removes_rgw_key (new, src/pybind/mgr/cephadm/tests/services/test_nfs.py, TestNFSFence) fails without the
 # patch (cephadm-pytest job, ADR 0015).
-# Drop when: a 20.2.x release has an equivalent fix (check NFSService.fence).
+# Drop when: a 21.2.x release has an equivalent fix (check NFSService.fence).
 # Umbrella (21.2.0) variant of 0011: same fix; the test goes into tests/services/test_nfs.py (class TestNFSFence).
 
 diff --git a/src/pybind/mgr/cephadm/services/nfs.py b/src/pybind/mgr/cephadm/services/nfs.py

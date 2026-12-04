@@ -26,7 +26,8 @@ let
     };
   };
 
-  # Upstream fixes after v20.2.5 that Tentacle carries until a 20.2.x release has them (ADR 0015). Added to
+  # Fixes that Tentacle carries until a 20.2.x release has them (ADR 0015): upstream fixes after v20.2.5 (0001-0005) and
+  # patches of our own (0006-0012). Added to
   # nixpkgs' ceph-src patches, so they reach the whole build: the OSD, the mgr's cephadm module and the cephadm of
   # image and host (nix/pkgs/cephadm.nix reads it from the ceph output).
   tentacleBackports = [

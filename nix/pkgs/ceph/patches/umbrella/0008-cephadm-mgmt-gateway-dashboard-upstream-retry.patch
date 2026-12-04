@@ -9,9 +9,9 @@
 # (MgmtGatewayService.config_dashboard), so a standby answers 503 at once instead of redirecting or proxying and never
 # runs the request; only the active mgr can have started it. After a retry the client may see a standby's 503 instead
 # of the active's error.
-# Test: the two mgmt-gateway render tests in src/pybind/mgr/cephadm/tests/test_services.py expect the directives and
+# Test: the two mgmt-gateway render tests in src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py expect the directives and
 # fail without the patch (cephadm-pytest job, ADR 0015).
-# Drop when: a 20.2.x release has an equivalent fix (check the upstream block of nginx.conf.j2).
+# Drop when: a 21.2.x release has an equivalent fix (check the upstream block of nginx.conf.j2).
 # Umbrella (21.2.0) variant of 0008: same template changes; the expectations are in tests/services/test_mgmt_gateway.py.
 
 diff --git a/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/external_server.conf.j2 b/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/external_server.conf.j2
