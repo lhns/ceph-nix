@@ -75,7 +75,7 @@ index f54f863..87059c1 100644
                                                   location / {
                                                       proxy_pass https://dashboard_servers;
 -                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
-+                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504; non_idempotent
++                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
 +                                                     proxy_read_timeout 300s;
                                                   }
  
@@ -85,7 +85,7 @@ index f54f863..87059c1 100644
                                                       rewrite ^/internal/dashboard/(.*) /$1 break;
                                                       proxy_pass https://dashboard_servers;
 -                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
-+                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504; non_idempotent
++                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
 +                                                     proxy_read_timeout 300s;
                                                   }
  
@@ -106,7 +106,7 @@ index f54f863..87059c1 100644
                                                   location / {
                                                       proxy_pass https://dashboard_servers;
 -                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
-+                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504; non_idempotent
++                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
 +                                                     proxy_read_timeout 300s;
                                                       auth_request /oauth2/auth;
                                                       error_page 401 = /oauth2/sign_in;
@@ -116,7 +116,7 @@ index f54f863..87059c1 100644
                                                       rewrite ^/internal/dashboard/(.*) /$1 break;
                                                       proxy_pass https://dashboard_servers;
 -                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
-+                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504; non_idempotent
++                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
 +                                                     proxy_read_timeout 300s;
                                                   }
  
