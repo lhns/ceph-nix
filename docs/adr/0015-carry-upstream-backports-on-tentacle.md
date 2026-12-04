@@ -35,7 +35,7 @@ Rules:
 - Dropping: when a Ceph bump (`cephSource`) brings a 20.2.x release that contains a fix, remove its patch in the same
   change; a patch that no longer applies fails the build, which is the reminder.
 - Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` (ADR 0013).
-- Umbrella: 21.2.0 has #66559, not #72544 or #71640. The Tentacle patches do not apply to it, and it carries none.
+- Umbrella: 21.2.0 has #66559, not #72544 or #71640. The Tentacle patches do not apply to it, and it carries none of these (the blkdev patch of ADR 0014 is the one patch both tracks carry).
 
 ## Consequences
 

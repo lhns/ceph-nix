@@ -15,6 +15,11 @@
   forceCstdint ? false,
 }:
 final: prev: {
+  # Source patch for both tracks (ADR 0014): device ids of OSDs on stacked devices other than dm.
+  ceph-src = prev.ceph-src.overrideAttrs (old: {
+    patches = old.patches ++ [ ./blkdev-stacked-devices.patch ];
+  });
+
   ceph =
     (prev.ceph.override (
       {

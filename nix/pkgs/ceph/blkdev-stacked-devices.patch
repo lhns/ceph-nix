@@ -1,0 +1,72 @@
+common/blkdev: get_raw_devices() follows the slaves of any stacked device
+
+get_raw_devices() maps a BlueStore device to the physical disks under it, but
+only descended through "dm-*" devices. md, bcache and Open-CAS devices (cas1-1)
+were treated as leaves, so an OSD on one reported no device_ids and never
+showed up in `ceph device ls` or in the devicehealth SMART scrape. Descend
+through /sys/block/<dev>/slaves for every device that has them. Plain devices,
+partitions (of stacked devices too: the disk is followed) and
+dm-only stacks give the same result as before; a dm device without slaves
+still reports nothing.
+
+Carried by ceph-nix (ADR 0014), not filed upstream (owner decision). The
+dm-only logic dates from ceph/ceph#25672. Applies unchanged to 20.2.5 and
+21.2.0 (blkdev.cc differs only in its header lines and the FreeBSD stubs).
+
+diff --git a/src/common/blkdev.cc b/src/common/blkdev.cc
+index 315e4f5..6d271c8 100644
+--- a/src/common/blkdev.cc
++++ b/src/common/blkdev.cc
+@@ -321,20 +321,27 @@ void get_dm_parents(const std::string& dev, std::set<std::string> *ls)
+ void get_raw_devices(const std::string& in,
+ 		     std::set<std::string> *ls)
+ {
+-  if (in.substr(0, 3) == "dm-") {
+-    std::set<std::string> o;
+-    get_dm_parents(in, &o);
+-    for (auto& d : o) {
++  // Follow the slaves of any stacked device (dm, md, bcache, Open-CAS, ...),
++  // not only dm-*, down to devices that have none.
++  std::set<std::string> parents;
++  easy_readdir(std::string("/sys/block/") + in + "/slaves", &parents);
++  if (!parents.empty()) {
++    for (auto& d : parents) {
+       get_raw_devices(d, ls);
+     }
++    return;
++  }
++  if (in.substr(0, 3) == "dm-") {
++    return;  // a dm device without slaves reports nothing, as before
++  }
++  BlkDev d(in);
++  std::string wholedisk;
++  if (d.wholedisk(&wholedisk) == 0 && wholedisk != in) {
++    // a partition, possibly of a stacked device (md0p1, cas1-1p1): go on
++    // with its disk
++    get_raw_devices(wholedisk, ls);
+   } else {
+-    BlkDev d(in);
+-    std::string wholedisk;
+-    if (d.wholedisk(&wholedisk) == 0) {
+-      ls->insert(wholedisk);
+-    } else {
+-      ls->insert(in);
+-    }
++    ls->insert(in);
+   }
+ }
+ 
+diff --git a/src/common/blkdev.h b/src/common/blkdev.h
+index 369cbc2..af9fe98 100644
+--- a/src/common/blkdev.h
++++ b/src/common/blkdev.h
+@@ -32,7 +32,8 @@ extern int block_device_get_metrics(const std::string& devname, int timeout,
+ 				    json_spirit::mValue *result);
+ 
+ // do everything to translate a device to the raw physical devices that
+-// back it, including partitions -> wholedisks and dm -> constituent devices.
++// back it, including partitions -> wholedisks and stacked devices (dm, md, bcache,
++// Open-CAS, ...) -> the devices under them.
+ extern void get_raw_devices(const std::string& in,
+ 			    std::set<std::string> *ls);
+ 
