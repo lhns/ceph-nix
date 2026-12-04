@@ -41,6 +41,7 @@ let
     ./patches/0009-cephadm-osd-key-rotation-stop-timeout.patch
     ./patches/0010-mgr-crash-post-nonempty-input.patch
     ./patches/0011-cephadm-nfs-fence-removes-rgw-key.patch
+    ./patches/0012-exporter-skip-only-mgr-daemon-sockets.patch
   ];
 
   # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0008 and 0011 are
@@ -52,6 +53,7 @@ let
     ./patches/0009-cephadm-osd-key-rotation-stop-timeout.patch
     ./patches/0010-mgr-crash-post-nonempty-input.patch
     ./patches/umbrella/0011-cephadm-nfs-fence-removes-rgw-key.patch
+    ./patches/0012-exporter-skip-only-mgr-daemon-sockets.patch
   ];
 
   umbrellaScope = final: prev: {

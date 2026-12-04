@@ -1,0 +1,86 @@
+# ceph-exporter: skip only the sockets of mgr daemons. update_sockets() skipped every admin socket whose file name
+# contains "mgr", so on hosts or services named like ceph-mgr-01 the mon, mds and rgw sockets (ceph-mon.<host>,
+# ceph-mds.<fs>.<host>.<id>, ceph-client.rgw.<svc>.<host>...) were never scraped and the exporter exported nothing for them.
+# Now the daemon type (the part before the first '.', after an optional "<cluster>-" prefix) must be "mgr". The
+# "ceph-exporter" substring check is unchanged.
+# Own patch, not in official Ceph (same code in reef, squid and main); no upstream PR or tracker issue yet (report
+# drafted, not filed).
+# Includes a unit test (src/test/exporter/test_exporter.cc, UpdateSocketsNameContainsMgr), not built or run in CI (WITH_TESTS=false, ADR 0015).
+# Drop when: a 20.2.x release contains an equivalent fix.
+
+diff --git a/src/exporter/DaemonMetricCollector.cc b/src/exporter/DaemonMetricCollector.cc
+index 3eb0404..38064af 100644
+--- a/src/exporter/DaemonMetricCollector.cc
++++ b/src/exporter/DaemonMetricCollector.cc
+@@ -11 +11,2 @@
+-#include <string>
++#include <string>
++#include <string_view>
+@@ -471,6 +472,18 @@ DaemonMetricCollector::add_fixed_name_metrics(
+   return {};
+ }
+ 
++// name is the socket file name without ".asok": "[$cluster-]$type.$id", for
++// example "ceph-mgr.host.abc" or "ceph-client.rgw.svc.host.abc.2.94"; vstart
++// sockets have no cluster prefix. The mgr serves its own metrics and the
++// exporter must not scrape its own socket.
++static bool is_skipped_socket(std::string_view name) {
++  std::string_view type = name.substr(0, name.find('.'));
++  if (const auto dash = type.rfind('-'); dash != std::string_view::npos) {
++    type.remove_prefix(dash + 1);
++  }
++  return type == "mgr" || name.find("ceph-exporter") != std::string_view::npos;
++}
++
+ void DaemonMetricCollector::update_sockets() {
+   std::string sock_dir = g_conf().get_val<std::string>("exporter_sock_dir");
+   clients.clear();
+@@ -485,8 +498,7 @@ void DaemonMetricCollector::update_sockets() {
+       std::string daemon_name =
+           daemon_socket_name.substr(0, daemon_socket_name.size() - 5);
+       if (clients.find(daemon_name) == clients.end() &&
+-          !(daemon_name.find("mgr") != std::string::npos) &&
+-          !(daemon_name.find("ceph-exporter") != std::string::npos)) {
++          !is_skipped_socket(daemon_name)) {
+         AdminSocketClient sock(entry.path().string());
+         clients.insert({daemon_name, std::move(sock)});
+       }
+diff --git a/src/test/exporter/test_exporter.cc b/src/test/exporter/test_exporter.cc
+index 47138c0..827882a 100644
+--- a/src/test/exporter/test_exporter.cc
++++ b/src/test/exporter/test_exporter.cc
+@@ -1550,6 +1550,34 @@ TEST(Exporter, UpdateSockets) {
+ }
+ 
+ 
++// A host or service name that contains "mgr" must not hide the mon, mds and
++// rgw sockets; only mgr daemons' sockets are skipped.
++TEST(Exporter, UpdateSocketsNameContainsMgr) {
++    const std::string mock_dir = "/tmp/fake_sock_dir_mgr_host";
++    std::filesystem::create_directories(mock_dir);
++
++    std::ofstream(mock_dir + "/ceph-mon.ceph-mgr-01.asok").close();
++    std::ofstream(mock_dir + "/ceph-mds.mgrfs.ceph-mgr-01.abcdef.asok").close();
++    std::ofstream(mock_dir + "/ceph-client.rgw.rgw1.ceph-mgr-01.abcdef.2.94354846193952.asok").close();
++    std::ofstream(mock_dir + "/ceph-osd.3.asok").close();
++    std::ofstream(mock_dir + "/ceph-mgr.ceph-mgr-01.abcdef.asok").close();
++    std::ofstream(mock_dir + "/mgr.x.asok").close();
++    std::ofstream(mock_dir + "/ceph-client.ceph-exporter.ceph-mgr-01.asok").close();
++
++    g_conf().set_val("exporter_sock_dir", mock_dir);
++
++    DaemonMetricCollector collector;
++    collector.update_sockets();
++
++    ASSERT_EQ(collector.clients.size(), 4);
++    ASSERT_TRUE(collector.clients.find("ceph-mon.ceph-mgr-01") != collector.clients.end());
++    ASSERT_TRUE(collector.clients.find("ceph-mds.mgrfs.ceph-mgr-01.abcdef") != collector.clients.end());
++    ASSERT_TRUE(collector.clients.find("ceph-client.rgw.rgw1.ceph-mgr-01.abcdef.2.94354846193952") != collector.clients.end());
++    ASSERT_TRUE(collector.clients.find("ceph-osd.3") != collector.clients.end());
++
++    std::filesystem::remove_all(mock_dir);
++}
++
+ TEST(Exporter, HealthMetrics) {
+     std::map<std::string, AdminSocketClient> clients;
+     DaemonMetricCollector &collector = collector_instance();
