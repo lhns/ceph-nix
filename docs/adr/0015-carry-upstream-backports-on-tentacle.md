@@ -43,7 +43,8 @@ Umbrella (21.2.0), per patch:
 | 0003 | no | in 21.2.0 (#66559) |
 | 0004 | no | in 21.2.0 (#71810); only our `.get('checks', {})` guard is missing, not carried |
 | 0005 | yes | applies, not in 21.2.0 |
-| 0006-0008, 0011 | yes, variants | the bugs are in 21.2.0's templates and `fence()`; the tests live in `tests/services/test_mgmt_gateway.py` and `test_nfs.py`. In 0007, 21.2.0 opens 443 when `port` is unset but never 80 or 29443 |
+| 0006, 0008, 0011 | yes, variants | the bugs are in 21.2.0's templates and `fence()`; the tests live in `tests/services/test_mgmt_gateway.py` and `test_nfs.py` |
+| 0007 | no | 21.2.0's own tests assert that only the public port is opened (`tcp_ports == [port]`, `[443]`); the patch would change that behaviour, so 29443 stays closed on Umbrella unless upstream changes it |
 | 0009 | yes | applies (offset only); the 10 s stop is in 21.2.0 |
 | 0010 | yes | `do_post` has no input check in 21.2.0; the decorator hunk is a one-line replacement so it applies to both |
 
