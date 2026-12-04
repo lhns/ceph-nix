@@ -1,4 +1,4 @@
-# 15. Carry upstream fixes the Tentacle release lacks
+# 15. Carry upstream fixes and own patches the Ceph releases lack
 
 Status: Accepted (2026-12)
 
@@ -23,7 +23,8 @@ of the image and of the host package (`nix/pkgs/cephadm.nix` is built from the s
 | `0005-mds-rogue-reference-to-purging-inode` | ceph/ceph#73152, Tentacle backport #73861 (merged after 20.2.5); trackers 80206, 82843 | MDS abort `rogue reference to purging inode`: a partial dirfrag fetch advanced `snap_purged_thru`, a later full fetch loaded a stale snap dentry of a purging inode (hit in production during the 20.2.5 upgrade) |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
-test of ours in each (run by `cephadm-pytest`; the header says how it fails without the patch):
+test of ours in each of 0006-0011 and 0014 (run by `cephadm-pytest`; the header says how it fails without the patch).
+0012's test is C++ and not built (`WITH_TESTS=false`); 0013 has none (the ceph-host VM test checks it):
 
 | Patch | Upstream | Why |
 | --- | --- | --- |
@@ -61,12 +62,12 @@ Rules:
 - Each patch must apply to the exact tarball the track builds (`patch -p1`, no fuzz, no rejects).
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 has none; 0005's is a teuthology test, not run here). CI builds with
   `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run. The `cephadm-pytest` job (ceph-nix #42) runs the
-  cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003, 0004 and 0006-0011 (the mgr suite also runs `tests/test_crash.py` for 0010). The functional tests
+  cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003, 0004 and 0006-0011 (the mgr suite also runs `tests/test_crash.py` for 0010), and 0014 through its two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by the ceph-host VM test) are not run by it. The functional tests
   (`tests/cephadm.sh`, VM tests) deploy with the patched cephadm and run OSDs with the patched code.
 - Dropping: when a Ceph bump (`cephSource`) brings a 20.2.x release that contains a fix, remove its patch in the same
   change; a patch that no longer applies fails the build, which is the reminder.
 - Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` and Umbrella's a new `v21.2.0-<n>` (ADR 0013).
-- Umbrella carries the patches marked below (`umbrellaBackports` in `default.nix`, each track's list explicit). Where 21.2.0 moved the tests, the patch has a variant in `patches/umbrella/`, applied instead of the Tentacle file; the fix is the same. Checked against the 21.2.0 sources: each patch applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is the one patch both tracks carry, and is not in this list.
+- Umbrella carries the patches marked in the table above (`umbrellaBackports` in `default.nix`, each track's list explicit). Where 21.2.0 moved the tests, the patch has a variant in `patches/umbrella/`, applied instead of the Tentacle file; the fix is the same. Checked against the 21.2.0 sources: each patch applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is not in these lists; 0005, 0009, 0010, 0012, 0013 and 0014 are on both tracks too (Tentacle through `tentacleBackports`, Umbrella through `umbrellaBackports` or `deviceLightPatches`).
 
 ## Consequences
 

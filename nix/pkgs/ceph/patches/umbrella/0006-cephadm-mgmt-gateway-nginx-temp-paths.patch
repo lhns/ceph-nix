@@ -4,9 +4,9 @@
 # /var/lib/nginx/tmp are 0770 default:root, so every request body over client_body_buffer_size (16 KB) fails with 500
 # (`open() "/var/lib/nginx/tmp/client_body/..." failed (13: Permission denied)`), e.g. the dashboard's Grafana push.
 # Nearby upstream: none for this; the mgmt-gateway 502 tracker #81766 is a different symptom (0008).
-# Test: the two mgmt-gateway render tests in src/pybind/mgr/cephadm/tests/test_services.py expect the directives and
+# Test: the two mgmt-gateway render tests in src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py expect the directives and
 # fail without the patch (cephadm-pytest job, ADR 0015).
-# Drop when: a 20.2.x release has an equivalent fix (check the template for client_body_temp_path or a `user` directive).
+# Drop when: a 21.2.x release has an equivalent fix (check the template for client_body_temp_path or a `user` directive).
 # Umbrella (21.2.0) variant of 0006: same template change; the test hunks target tests/services/test_mgmt_gateway.py, where 21.2.0 moved the mgmt-gateway tests.
 
 diff --git a/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/nginx.conf.j2 b/src/pybind/mgr/cephadm/templates/services/mgmt-gateway/nginx.conf.j2
