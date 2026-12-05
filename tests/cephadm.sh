@@ -166,6 +166,69 @@ sudo sha256sum -c "$work/cephfs.sum"
 sudo umount /mnt/cephfs
 endstep
 
+# Patch 0018: every snapshot create/delete anywhere bumps the global snap seq, and stock MDSes then cow an old_inode on
+# the next update of each ancestor, even when no snapshot can reference it. Base inodes (/ and ~mds0) are only pruned
+# when stored, which a busy MDS never does: production's root had 122k old_inodes, journaled whole on each update.
+step "cephfs: snapshot churn elsewhere adds no old_inodes to / and ~mds0 (patch 0018), root snapshot reads back"
+c=/mnt/cephfs
+old_inodes() { # old_inodes INO: the count in the active MDS's cache; fails if the dump lacks the key
+	tbx ceph tell mds.cephfs:0 dump inode "$1" | jq -e 'if has("old_inodes") then .old_inodes | length else error("no old_inodes key") end'
+}
+xattr() { sudo python3 -c 'import os, sys; print(os.getxattr(sys.argv[1], "user.tag").decode())' "$1"; }
+check_rs1() { # the root as of rs1, and the live root, after a fresh mount (no client cache)
+	mount_cephfs
+	local got
+	got="$(sudo cat $c/.snap/rs1/rootfile) $(sudo stat -c %a $c/.snap/rs1) $(xattr $c/.snap/rs1)"
+	[ "$got" = "v1 755 before" ] || { echo "rs1 reads '$got', want 'v1 755 before'"; exit 1; }
+	got="$(sudo cat $c/rootfile) $(sudo stat -c %a $c) $(xattr $c)"
+	[ "$got" = "v2 750 after" ] || { echo "live root reads '$got', want 'v2 750 after'"; exit 1; }
+	sudo umount $c
+}
+check_counts() { # one live root snapshot (rs1): at most one old_inode on /, none on ~mds0 (its realm has no snapshots)
+	local r m
+	r=$(old_inodes 1) && m=$(old_inodes 256)
+	echo "$1: old_inodes / $r, ~mds0 $m"
+	[ "$r" -le 2 ] && [ "$m" -le 1 ] || { echo "old_inodes grew with snapshots no one references ($1)"; exit 1; }
+}
+mount_cephfs
+sudo mkdir $c/sub
+echo v1 | sudo tee $c/rootfile >/dev/null
+sudo chmod 755 $c
+sudo python3 -c 'import os, sys; os.setxattr(sys.argv[1], "user.tag", b"before")' $c
+sudo mkdir $c/.snap/rs1
+# each mksnap and rmsnap bumps the global seq; each mkdir/rmdir at / (synchronous MDS ops) dirties / and, through the
+# stray, ~mds0. Stock MDSes cow one old_inode per dirtying after a bump: about 2 per round on /.
+n=100
+t0=$SECONDS
+for ((i = 0; i < n; i++)); do
+	sudo mkdir $c/sub/.snap/g$i
+	sudo mkdir $c/r$i
+	sudo rmdir $c/sub/.snap/g$i
+	sudo rmdir $c/r$i
+done
+echo "$n rounds in $((SECONDS - t0)) s"
+# measured right away: the root is still dirty in the newest log segment, so no store has pruned it
+check_counts "after $n snapshot rounds"
+echo v2 | sudo tee $c/rootfile >/dev/null
+sudo chmod 750 $c
+sudo python3 -c 'import os, sys; os.setxattr(sys.argv[1], "user.tag", b"after")' $c
+sudo umount $c
+check_rs1
+# a takeover replays the journal: the counts and the snapshot must hold on the new active
+tbx ceph mds fail cephfs:0
+sleep 5
+wait_for 300 "mds active after failover" mds_active
+wait_for 120 "mds answers dump inode" old_inodes 1
+check_counts "after failover"
+check_rs1
+mount_cephfs
+sudo rmdir $c/.snap/rs1 $c/sub
+sudo rm $c/rootfile
+sudo chmod 755 $c
+sudo python3 -c 'import os, sys; os.removexattr(sys.argv[1], "user.tag")' $c
+sudo umount $c
+endstep
+
 step "rgw: S3 put/get and a lua script"
 tbx ceph orch apply rgw test --placement=1 --port=8080
 wait_for 300 "rgw running" daemon_running rgw
