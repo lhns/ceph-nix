@@ -177,8 +177,8 @@ old_inodes() { # old_inodes INO: the count in the active MDS's cache; fails if t
 	tbx ceph tell mds.cephfs:0 dump inode "$1" | jq -e 'if has("old_inodes") then .old_inodes | length else error("no old_inodes key") end'
 }
 setx() { sudo python3 -c 'import os, sys; os.setxattr(sys.argv[1], "user.tag", sys.argv[2].encode())' "$1" "$2"; }
-view() { # view DIR: mode, user.tag, listing
-	echo "$(sudo stat -c %a "$1") $(sudo python3 -c 'import os, sys; print(os.getxattr(sys.argv[1], "user.tag").decode())' "$1") $(sudo ls "$1" | paste -sd,)"
+view() { # view DIR: mode, user.tag, listing (without "file", left at / by an earlier step)
+	echo "$(sudo stat -c %a "$1") $(sudo python3 -c 'import os, sys; print(os.getxattr(sys.argv[1], "user.tag").decode())' "$1") $(sudo ls "$1" | grep -vx file | paste -sd,)"
 }
 expect() { # expect WHAT GOT WANT
 	echo "$1: $2"
