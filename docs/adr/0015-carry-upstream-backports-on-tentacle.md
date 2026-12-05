@@ -21,6 +21,7 @@ of the image and of the host package (`nix/pkgs/cephadm.nix` is built from the s
 | `0003-cephadm-crash-dir-owner` | ceph/ceph#66559 (in 21.2.0, no Tentacle backport); tracker 69590 | other daemons leave the crash directory with the wrong owner |
 | `0004-cephadm-rotate-osd-mds-keys-only-if-insecure` | ceph/ceph#71810, Tentacle backport #72755 (merged after 20.2.5); trackers 81171, 81200 | an upgrade rotates every OSD/MDS key; now only daemons named in the `AUTH_INSECURE_SERVICE_KEY_TYPE` health detail. One guard of ours (`.get('checks', {})`), marked in the header |
 | `0005-mds-rogue-reference-to-purging-inode` | ceph/ceph#73152, Tentacle backport #73861 (merged after 20.2.5); trackers 80206, 82843 | MDS abort `rogue reference to purging inode`: a partial dirfrag fetch advanced `snap_purged_thru`, a later full fetch loaded a stale snap dentry of a purging inode (hit in production during the 20.2.5 upgrade) |
+| `0018-mds-dont-cow-unreferenced-old-inode` | ceph/ceph#72447 commit 6719313b4717, **open** RFC against main (one approval, no backport); tracker 67102. Tentacle: a port (20.2.5 lacks #62682) | every snapshot create/delete cowed an old_inode on each ancestor's next update, referenced or not; / and ~mdsN are pruned only on store, which a busy MDS never does (production root 122k entries, ~59 MB per journal event). Test: `tests/cephadm.sh` (old_inodes of / after snapshot churn, snapshots of / and a subdirectory read back; ~mds0 is printed but covered by source reading only: its realm is empty, so after the patch it never cows, and it stayed at 0 unpatched) |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
 test of ours in each of 0006-0011 and 0014 (run by `cephadm-pytest`; the header says how it fails without the patch).
@@ -53,6 +54,7 @@ Umbrella (21.2.0), per patch:
 | 0010 | yes | `do_post` has no input check in 21.2.0; the decorator hunk is a one-line replacement so it applies to both |
 | 0012 | yes | the `mgr` substring check is in 21.2.0's exporter; the include hunk is a one-line replacement so it applies to both |
 | 0013, 0014 | yes | the mgr code is the same in 21.2.0 (offsets only); both apply unchanged to both tracks (ADR 0017) |
+| 0018 | yes, upstream commit | 21.2.0 has the same cow (#62682's option defaults to the old behaviour); the commit applies unchanged (offset only) in `patches/umbrella/`, Tentacle's file is the port |
 
 Rules:
 

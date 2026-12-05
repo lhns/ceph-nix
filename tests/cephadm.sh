@@ -166,6 +166,93 @@ sudo sha256sum -c "$work/cephfs.sum"
 sudo umount /mnt/cephfs
 endstep
 
+# Patch 0018: every snapshot create/delete anywhere bumps the global snap seq, and stock MDSes then cow an old_inode on
+# the next update of each ancestor, even when no snapshot can reference it. Base inodes (/ and ~mds0) are only pruned
+# when stored, which a busy MDS never does: production's root had 122k old_inodes, journaled whole on each update.
+# The patch skips a cow when no snapshot of the inode's realm is in range; the snapshot checks guard against a cow it
+# skips wrongly (rs2 is taken after the churn, ks1 lives in another subdirectory's realm).
+step "cephfs: snapshot churn adds no old_inodes to / (patch 0018), snapshots of / and a subdirectory read back"
+c=/mnt/cephfs
+old_inodes() { # old_inodes INO: the count in the active MDS's cache; fails if the dump lacks the key
+	tbx ceph tell mds.cephfs:0 dump inode "$1" | jq -e 'if has("old_inodes") then .old_inodes | length else error("no old_inodes key") end'
+}
+setx() { sudo python3 -c 'import os, sys; os.setxattr(sys.argv[1], "user.tag", sys.argv[2].encode())' "$1" "$2"; }
+view() { # view DIR: mode, user.tag, listing (without "file", left at / by an earlier step)
+	echo "$(sudo stat -c %a "$1") $(sudo python3 -c 'import os, sys; print(os.getxattr(sys.argv[1], "user.tag").decode())' "$1") $(sudo ls "$1" | grep -vx file | paste -sd,)"
+}
+expect() { # expect WHAT GOT WANT
+	echo "$1: $2"
+	[ "$2" = "$3" ] || { echo "$1 reads '$2', want '$3'"; exit 1; }
+}
+check_snaps() { # after a fresh mount (no client cache): the snapshots show the old state, the live tree the new one
+	mount_cephfs
+	expect "/.snap/rs1" "$(view $c/.snap/rs1) $(sudo cat $c/.snap/rs1/rootfile)" "755 before keep,rootfile,sub v1"
+	expect "/.snap/rs2" "$(view $c/.snap/rs2) $(sudo cat $c/.snap/rs2/rootfile)" "755 before keep,rootfile,sub v1"
+	expect "/" "$(view $c) $(sudo cat $c/rootfile)" "750 after keep,newdir,rootfile,sub v2"
+	expect "keep/.snap/ks1" "$(view $c/keep/.snap/ks1)" "755 kbefore a"
+	expect "keep" "$(view $c/keep)" "700 kafter a,b"
+	sudo umount $c
+}
+check_counts() { # check_counts WHEN ROOT_SNAPS: / holds at most one old_inode per live root snapshot (+1 for the
+	# stored base); ~mds0 is only printed: its realm is empty so the patch never cows there, but stock does not
+	# reproduce growth on it either (0 unpatched), so an assertion would prove nothing
+	local r m
+	r=$(old_inodes 1) && m=$(old_inodes 256)
+	echo "old_inodes $1: / $r, ~mds0 $m"
+	[ "$r" -le $(($2 + 1)) ] || { echo "old_inodes on / grew with snapshots no one references ($1)"; exit 1; }
+}
+mount_cephfs
+sudo mkdir $c/sub $c/keep
+sudo touch $c/keep/a
+sudo chmod 755 $c $c/keep
+setx $c/keep kbefore
+sudo mkdir $c/keep/.snap/ks1
+echo v1 | sudo tee $c/rootfile >/dev/null
+setx $c before
+sudo mkdir $c/.snap/rs1
+# Each mksnap and rmsnap bumps the global seq; each mkdir/rmdir at / (synchronous MDS ops) dirties /, and the rmdir's
+# stray also touches ~mds0; mds_dirstat_min_interval 0 lifts the rate limit on those updates. Stock MDSes cow one
+# old_inode per dirtying of / after a bump: about 2 per round (~mds0 stayed at 0 unpatched, see ADR 0015).
+tbx ceph config set mds mds_dirstat_min_interval 0
+n=100
+t0=$SECONDS
+for ((i = 0; i < n; i++)); do
+	sudo mkdir $c/sub/.snap/g$i
+	sudo mkdir $c/r$i
+	sudo rmdir $c/sub/.snap/g$i
+	sudo rmdir $c/r$i
+done
+echo "$n rounds in $((SECONDS - t0)) s"
+# measured right away: / is still dirty in the newest log segment, so no store has pruned it
+check_counts "after $n snapshot rounds" 1
+tbx ceph config rm mds mds_dirstat_min_interval
+# a root snapshot after the churn, then / and keep change
+sudo mkdir $c/.snap/rs2
+sudo mkdir $c/newdir
+echo v2 | sudo tee $c/rootfile >/dev/null
+sudo chmod 750 $c
+setx $c after
+sudo touch $c/keep/b
+sudo chmod 700 $c/keep
+setx $c/keep kafter
+sudo umount $c
+check_snaps
+check_counts "after the changes" 2
+# a takeover replays the journal: the counts and the snapshots must hold on the new active
+tbx ceph mds fail cephfs:0
+sleep 5
+wait_for 300 "mds active after failover" mds_active
+wait_for 120 "mds answers dump inode" old_inodes 1
+check_counts "after failover" 2
+check_snaps
+mount_cephfs
+sudo rmdir $c/.snap/rs1 $c/.snap/rs2 $c/keep/.snap/ks1 $c/sub $c/newdir
+sudo rm -r $c/rootfile $c/keep
+sudo chmod 755 $c
+sudo python3 -c 'import os, sys; os.removexattr(sys.argv[1], "user.tag")' $c
+sudo umount $c
+endstep
+
 step "rgw: S3 put/get and a lua script"
 tbx ceph orch apply rgw test --placement=1 --port=8080
 wait_for 300 "rgw running" daemon_running rgw
