@@ -536,6 +536,10 @@ if [ -n "$devid" ]; then
 	working=$(tbx ceph config-key get mgr/cephadm/blink_device_light_cmd)
 	lit() { tbx ceph device ls-lights -f json | jq -r '[.ident[]?, .fault[]?] | .[]' | grep -qxF "$devid"; }
 	ident_on_check() { tbx ceph health detail -f json | jq -e '.checks.DEVICE_IDENT_ON' >/dev/null; }
+	ident_on_cleared() { ! ident_on_check; }
+	# light on raises DEVICE_IDENT_ON before it calls the blinker and clears it again when that fails; the mgr hands
+	# health checks to the mon asynchronously, so the check is transient for about a second. Wait, do not sample once.
+	wait_for 60 "DEVICE_IDENT_ON cleared after the preceding off" ident_on_cleared
 	tbx ceph config-key set mgr/cephadm/blink_device_light_cmd "sh -c 'echo boom >&2; exit 3'"
 	rc=0
 	out=$(tbx ceph device light on "$devid" 2>&1) || rc=$?
@@ -543,7 +547,7 @@ if [ -n "$devid" ]; then
 	[ "$rc" != 0 ] || { echo "E1: device light on succeeded though the blink command failed"; exit 1; }
 	grep -q boom <<<"$out" || { echo "E1: the command's stderr is not in the error"; exit 1; }
 	! lit || { echo "E1: a failed light on left the device in ls-lights"; exit 1; }
-	! ident_on_check || { echo "E1: a failed light on raised DEVICE_IDENT_ON"; exit 1; }
+	wait_for 60 "DEVICE_IDENT_ON cleared after the failed on" ident_on_cleared || { echo "E1: a failed light on left DEVICE_IDENT_ON raised"; exit 1; }
 	# on works, then a failing off keeps the device lit; --force clears it
 	tbx ceph config-key set mgr/cephadm/blink_device_light_cmd "$working"
 	out=$(tbx ceph device light on "$devid")
