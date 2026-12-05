@@ -67,14 +67,14 @@ diff --git a/src/pybind/mgr/cephadm/tests/test_upgrade_mgr_mon_key_rotation.py b
 new file mode 100644
 --- /dev/null
 +++ b/src/pybind/mgr/cephadm/tests/test_upgrade_mgr_mon_key_rotation.py
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,75 @@
 +import json
 +from unittest import mock
 +
 +from cephadm import CephadmOrchestrator
 +from cephadm.upgrade import UpgradeState
 +from orchestrator import DaemonDescription
-+from .fixtures import with_host
++from .fixtures import _run_cephadm, with_host
 +
 +IMAGE = 'target_image'
 +
@@ -116,6 +116,7 @@ new file mode 100644
 +    )
 +
 +
++@mock.patch('cephadm.serve.CephadmServe._run_cephadm', _run_cephadm('[]'))
 +def test_rotate_mgr_mon_keys_once_when_insecure(cephadm_module: CephadmOrchestrator):
 +    state = UpgradeState(IMAGE, 0)
 +    insecure = ['mgr.x', 'mon.']
@@ -127,6 +128,7 @@ new file mode 100644
 +        assert _rotate(cephadm_module, state, insecure) == ([], [])
 +
 +
++@mock.patch('cephadm.serve.CephadmServe._run_cephadm', _run_cephadm('[]'))
 +def test_rotate_mgr_mon_keys_skipped_when_not_insecure(cephadm_module: CephadmOrchestrator):
 +    with with_host(cephadm_module, 'test'):
 +        # a later `upgrade start` on a cluster whose keys were already rotated
@@ -135,6 +137,7 @@ new file mode 100644
 +        assert _rotate(cephadm_module, UpgradeState(IMAGE, 0), ['osd.3']) == ([], [])
 +
 +
++@mock.patch('cephadm.serve.CephadmServe._run_cephadm', _run_cephadm('[]'))
 +def test_rotate_only_the_named_entities(cephadm_module: CephadmOrchestrator):
 +    with with_host(cephadm_module, 'test'):
 +        rotated, redeployed = _rotate(cephadm_module, UpgradeState(IMAGE, 0), ['mon.'])

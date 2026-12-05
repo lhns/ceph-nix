@@ -52,7 +52,7 @@ diff --git a/src/pybind/mgr/cephadm/tests/test_upgrade_limit.py b/src/pybind/mgr
 new file mode 100644
 --- /dev/null
 +++ b/src/pybind/mgr/cephadm/tests/test_upgrade_limit.py
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,53 @@
 +import json
 +from unittest import mock
 +
@@ -84,6 +84,7 @@ new file mode 100644
 +    return [c.args[0].name() for c in action.call_args_list]
 +
 +
++@mock.patch('cephadm.serve.CephadmServe._run_cephadm', _run_cephadm('[]'))
 +def test_upgrade_limit_caps_an_ok_to_stop_batch(cephadm_module: CephadmOrchestrator):
 +    # ok-to-stop returned a whole host (9 OSDs), --limit 1
 +    with with_host(cephadm_module, 'test'):
@@ -92,6 +93,7 @@ new file mode 100644
 +        assert cephadm_module.upgrade.upgrade_state.remaining_count == 0
 +
 +
++@mock.patch('cephadm.serve.CephadmServe._run_cephadm', _run_cephadm('[]'))
 +def test_upgrade_limit_does_not_count_redeploy_only(cephadm_module: CephadmOrchestrator):
 +    with with_host(cephadm_module, 'test'):
 +        redeployed = _run_upgrade_daemons(cephadm_module, _osds(4, redeploy_only=(1,)), 2)
@@ -100,6 +102,7 @@ new file mode 100644
 +        assert cephadm_module.upgrade.upgrade_state.remaining_count == 0
 +
 +
++@mock.patch('cephadm.serve.CephadmServe._run_cephadm', _run_cephadm('[]'))
 +def test_upgrade_without_limit_takes_the_whole_batch(cephadm_module: CephadmOrchestrator):
 +    with with_host(cephadm_module, 'test'):
 +        assert len(_run_upgrade_daemons(cephadm_module, _osds(9), None)) == 9
