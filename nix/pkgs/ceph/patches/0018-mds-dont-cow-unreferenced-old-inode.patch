@@ -1,0 +1,128 @@
+# mds: don't cow an old_inode that no snapshot can reference (stale old_inodes on / and ~mdsN).
+# Upstream: ceph/ceph#72447 (open RFC against main, one approval, "not targeted for Vampire", no Tentacle backport),
+# commit 6719313b4717 (the PR's first commit; the other three are a CDir::_omap_commit purge-gate change for non-base
+# inodes and teuthology tests, not carried). Trackers: https://tracker.ceph.com/issues/67102, /76455.
+# Why: pre_cow_old_inode() cows on every global snap-seq bump (any mksnap/rmsnap in the fs) without asking whether a
+# snapshot in the inode's realm can reference the old version. Base inodes (/ and ~mdsN) are pruned only in
+# CInode::store(), which an MDS that keeps re-dirtying them never runs: production's fastappdata root had 122k
+# old_inodes (~mds0 115k), journaled whole (~59 MB) on each root update. The check is the one journal_cow_dentry()
+# applies, and the predicate CInode::purge_stale_snap_data() later prunes by, so only entries that a purge would drop
+# are no longer created; @first advances as before and nothing on disk or on the wire changes (journals of stock and
+# patched MDSes replay on either, rollback is safe). It covers / (its realm holds only root snapshots) and ~mdsN (empty
+# realm). It does not shrink what exists: run `flush journal` once per fs after the rollout.
+# Test: tests/cephadm.sh "snapshot churn elsewhere adds no old_inodes" (fails without the patch: ~2 per round on /).
+# Drop when: a release of this track contains #72447 or a successor.
+# Conflicts: v20.2.5 lacks ceph/ceph#62682 (mds_use_global_snaprealm_seq_for_subvol), so pre_cow_old_inode() has no
+# realm local; ported by hand (realm looked up, same check and comment), see Conflicts below. The From sha is the
+# port's, not upstream's. Umbrella applies the upstream commit unchanged (patches/umbrella/).
+
+From 07c4e1326b946470c3e9722c2c74796e58d5a1dc Mon Sep 17 00:00:00 2001
+From: Venky Shankar <vshankar@redhat.com>
+Date: Tue, 22 Sep 2026 19:34:05 +0530
+Subject: [PATCH] mds: don't cow an old_inode no snapshot can reference
+
+pre_cow_old_inode() takes @follows from the global snaprealm seq, which
+is max(last_created, last_destroyed) over the whole filesystem, and then
+cows unconditionally:
+
+    if (first <= follows)
+      cow_old_inode(follows, true);
+
+However, staleness is inferred later against the inode's OWN realm's snap
+set - CInode::purge_stale_snap_data(), reached from CInode::store() for a
+base inode and from CDir::_parse_dentry() for everything else.  For an
+inode whose realm has no snaps the two never agree: every old_inode it
+mints is stale the moment it is created.
+
+That is the steady state of a pure subvolume workload.  A subvolume owns
+its own snaprealm, so its snapids never enter /volumes realm, yet
+predirty_journal_parents() walks to root and cows every ancestor on each
+mksnap.  With 90 subvolume snapshots, /volumes, the subvolume group and /
+each accumulate 89 old_inodes that no snapshot can ever reference. Snapshot
+removal costs the same again -- rmsnap allocates a fresh snapid as the realm's
+seq, so the global seq advances and the ancestors are cowed once more.
+
+The global snaprealm was introduced by
+
+    1bc6297cf85 ("mds: update CInode/CDentry's first according to global snapshot seq")
+
+to keep @first monotonic across realms, which is what makes an inode
+moving between realms manageable.  CInode::pre_cow_old_inode() has only
+one way to advance @first - call cow_old_inode() - so the old_inode is
+collateral damage from range bookkeeping.
+
+MDCache::journal_cow_dentry() already separates the two jobs:
+
+    if (!realm->has_snaps_in_range(in->first, follows)) {
+      in->first = follows + 1;
+      return;
+    }
+    in->cow_old_inode(follows, cow_head);
+
+Make pre_cow_old_inode() do the same. @follows still comes from the
+global seq and @first still advances past it.
+
+This also makes mds_use_global_snaprealm_seq_for_subvol redundant -- the
+general check includes the subvolume special case added by
+
+    1cebd41369b ("mds: Don't use global snaprealm seq for subvolume")
+
+and additionally covers non-subvolume trees with no snapshots.  The
+option is left in place for now and should be deprecated separately.
+
+Fixes: https://tracker.ceph.com/issues/67102
+Signed-off-by: Venky Shankar <vshankar@redhat.com>
+
+(cherry picked from commit 6719313b471723825651c2ff31fc1d379c9715ed)
+
+Conflicts:
+	src/mds/CInode.cc: v20.2.5 lacks #62682 (mds_use_global_snaprealm_seq_for_subvol),
+	so pre_cow_old_inode() has no realm local and no using_global_snaprealm_seq log;
+	the realm is looked up here and the new check added to the 20.2.5 body.
+---
+ src/mds/CInode.cc | 28 ++++++++++++++++++++++++++--
+ 1 file changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/src/mds/CInode.cc b/src/mds/CInode.cc
+index 06983af..7bc2e6f 100644
+--- a/src/mds/CInode.cc
++++ b/src/mds/CInode.cc
+@@ -3202,9 +3202,33 @@ const CInode::mempool_old_inode& CInode::cow_old_inode(snapid_t follows, bool co
+ void CInode::pre_cow_old_inode()
+ {
+   snapid_t follows = mdcache->get_global_snaprealm()->get_newest_seq();
++  SnapRealm *realm = find_snaprealm();
+   dout(20) << __func__ << " follows " << follows << " on " << *this << dendl;
+-  if (first <= follows)
+-    cow_old_inode(follows, true);
++
++  if (first > follows) {
++    return;
++  }
++
++  /*
++   * @follows is taken from the global snaprealm so that @first stays
++   * monotonic across snaprealms, which is what makes an inode moving between
++   * realms easily managable - that is the sole reason the global seq is
++   * consulted here.
++   *
++   * Mint an old_inode only if a snapshot in OUR realm can reference the
++   * version we are about to replace.  Otherwise just move @first past
++   * @follows and keep the range bookkeeping.
++   *
++   * NOTE: this is the same split MDCache::journal_cow_dentry() already uses.
++   */
++  if (!realm->has_snaps_in_range(first, follows)) {
++    dout(20) << __func__ << " no snapshot in [" << first << "," << follows
++             << "], advancing first only on " << *this << dendl;
++    first = follows + 1;
++    return;
++  }
++
++  cow_old_inode(follows, true);
+ }
+ 
+ bool CInode::has_snap_data(snapid_t snapid)
+-- 
+2.45.1.windows.1
+

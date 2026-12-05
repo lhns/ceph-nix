@@ -26,8 +26,8 @@ let
     };
   };
 
-  # Fixes that Tentacle carries until a 20.2.x release has them (ADR 0015): upstream fixes after v20.2.5 (0001-0005) and
-  # patches of our own (0006-0012). Added to
+  # Fixes that Tentacle carries until a 20.2.x release has them (ADR 0015): upstream fixes after v20.2.5 (0001-0005), an
+  # open upstream fix (0018, a port) and patches of our own (0006-0012). Added to
   # nixpkgs' ceph-src patches, so they reach the whole build: the OSD, the mgr's cephadm module and the cephadm of
   # image and host (nix/pkgs/cephadm.nix reads it from the ceph output).
   tentacleBackports = [
@@ -43,10 +43,12 @@ let
     ./patches/0010-mgr-crash-post-nonempty-input.patch
     ./patches/0011-cephadm-nfs-fence-removes-rgw-key.patch
     ./patches/0012-exporter-skip-only-mgr-daemon-sockets.patch
+    ./patches/0018-mds-dont-cow-unreferenced-old-inode.patch
   ];
 
   # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0008 and 0011 are
-  # variants whose test hunks follow 21.2.0's split of the cephadm tests (tests/services/).
+  # variants whose test hunks follow 21.2.0's split of the cephadm tests (tests/services/); 0018 is the upstream commit
+  # unchanged (Tentacle's is the port).
   umbrellaBackports = [
     ./patches/0005-mds-rogue-reference-to-purging-inode.patch
     ./patches/umbrella/0006-cephadm-mgmt-gateway-nginx-temp-paths.patch
@@ -55,6 +57,7 @@ let
     ./patches/0010-mgr-crash-post-nonempty-input.patch
     ./patches/umbrella/0011-cephadm-nfs-fence-removes-rgw-key.patch
     ./patches/0012-exporter-skip-only-mgr-daemon-sockets.patch
+    ./patches/umbrella/0018-mds-dont-cow-unreferenced-old-inode.patch
   ];
 
   # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a
