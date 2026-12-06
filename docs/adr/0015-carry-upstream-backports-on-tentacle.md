@@ -38,6 +38,9 @@ test of ours in each of 0006-0011 and 0014 (run by `cephadm-pytest`; the header 
 | `0012-exporter-skip-only-mgr-daemon-sockets` | none (not in official Ceph; same code in reef, squid, main); report drafted, not filed | ceph-exporter skips every admin socket whose name contains `mgr`, so on hosts named `ceph-mgr-01..03` it exports no mon/MDS/RGW counters; now only mgr daemons' sockets are skipped. C++ unit test (`Exporter.UpdateSocketsNameContainsMgr`), not built in CI (`WITH_TESTS=false`) |
 | `0013-mgr-device-path-by-devname` | none; same code in 20.2.5, 21.2.0 and main (both tracks) | the mgr looked the by-path link up by device id in an OSD metadata key that is keyed by devname: `ceph device ls` always had path "", and device light always rendered the kernel name. See ADR 0017 |
 | `0014-mgr-device-light-errors` | none; same code in 20.2.5, 21.2.0 and main (both tracks) | `ceph device light on\|off` printed `None` and exit 0 when the blink failed, left the device lit in the set, and a failed `off` cleared it while the light kept running. See ADR 0017 |
+| `0015-cephadm-redact-keys-in-deploy-log` | none found (2026-12) | `cephadm deploy-from` logged the whole deploy config at debug level, so the daemon keyring with its cephx key went to `/var/log/ceph/cephadm.log` on every deploy; `key = ...` and secret-named fields are now `<redacted>` |
+| `0016-cephadm-upgrade-limit-within-batch` | none; ceph/ceph#74751 (open, tracker 77093) fixes only the count lost across an mgr respawn | `upgrade start --limit 1` redeployed a whole `ok-to-stop` batch (9 OSDs, "limited to 1 daemons (-8 remaining)"): the limit was checked before the redeploy loop, not within it. The list is cut at the first daemon over the limit; redeploy-only entries do not count |
+| `0017-cephadm-rotate-mgr-mon-keys-only-if-insecure` | none found; the OSD/MDS equivalent is 0004 (#71810) | every `upgrade start` rotated the mgr keys and the shared mon key and restarted all mgrs and mons once the mons were on the target image (its done-list lives in the upgrade state). Now only entities named by `AUTH_INSECURE_SERVICE_KEY_TYPE` (`mgr.<id>`, `mon.`) are rotated and redeployed; the cipher step is unchanged |
 
 Umbrella (21.2.0), per patch:
 
@@ -54,6 +57,9 @@ Umbrella (21.2.0), per patch:
 | 0010 | yes | `do_post` has no input check in 21.2.0; the decorator hunk is a one-line replacement so it applies to both |
 | 0012 | yes | the `mgr` substring check is in 21.2.0's exporter; the include hunk is a one-line replacement so it applies to both |
 | 0013, 0014 | yes | the mgr code is the same in 21.2.0 (offsets only); both apply unchanged to both tracks (ADR 0017) |
+| 0015 | yes | the log line and `context_getters.py` are the same in 21.2.0 (offsets only); applies unchanged |
+| 0016 | yes | the cut is made at the start of `_upgrade_daemons`, which is the same in 21.2.0; `_to_upgrade` differs there (`ok-to-upgrade` batches) but is not touched, so the cap covers those batches too |
+| 0017 | yes | `_rotate_mgr_mon_auth_keys` is the same in 21.2.0 (offsets only); 21.2.0 has no `.get('checks', {})` guard, so the patch reads the health check with its own `or {}` |
 | 0018 | yes, upstream commit | 21.2.0 has the same cow (#62682's option defaults to the old behaviour); the commit applies unchanged (offset only) in `patches/umbrella/`, Tentacle's file is the port |
 
 Rules:
@@ -64,7 +70,7 @@ Rules:
 - Each patch must apply to the exact tarball the track builds (`patch -p1`, no fuzz, no rejects).
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 has none; 0005's is a teuthology test, not run here). CI builds with
   `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run. The `cephadm-pytest` job (ceph-nix #42) runs the
-  cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003, 0004 and 0006-0011 (the mgr suite also runs `tests/test_crash.py` for 0010), and 0014 through its two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by the ceph-host VM test) are not run by it. The functional tests
+  cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003, 0004, 0006-0011 and 0015-0017 (the mgr suite also runs `tests/test_crash.py` for 0010), and 0014 through its two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by the ceph-host VM test) are not run by it. The functional tests
   (`tests/cephadm.sh`, VM tests) deploy with the patched cephadm and run OSDs with the patched code.
 - Dropping: when a Ceph bump (`cephSource`) brings a 20.2.x release that contains a fix, remove its patch in the same
   change; a patch that no longer applies fails the build, which is the reminder.
