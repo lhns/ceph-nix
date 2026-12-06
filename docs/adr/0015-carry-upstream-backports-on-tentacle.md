@@ -10,9 +10,17 @@ patches, so each one is a deviation from it (ADR 0002).
 
 ## Decision
 
-Tentacle applies these patches to the Ceph source (`nix/pkgs/ceph/patches/`, listed in `nix/pkgs/ceph/default.nix` as
-`tentacleBackports`, added to nixpkgs' `ceph-src` patches). They reach the OSD, the mgr's cephadm module and the cephadm
-of the image and of the host package (`nix/pkgs/cephadm.nix` is built from the same `ceph` output).
+Both tracks apply patches to the Ceph source (`ceph-src`, added to nixpkgs' patches, so they reach the OSD, the mgr's
+cephadm module and the cephadm of the image and of the host package: `nix/pkgs/cephadm.nix` is built from the same
+`ceph` output). The files are in `nix/pkgs/ceph/patches/`, the lists in `nix/pkgs/ceph/default.nix`:
+
+- Tentacle: `tentacleBackports` (0001-0005 and 0018, the upstream fixes; 0006-0012 own), `deviceLightPatches` (0013,
+  0014) and `cephadmUpgradeFixes` (0015-0017).
+- Umbrella: `umbrellaBackports` (0001, 0005-0012 and 0018, what 21.2.0 still lacks, with the variants in
+  `patches/umbrella/`), then the same `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
+- Both: `blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first.
+
+The Tentacle tables follow (the patches carried from upstream, then our own); the Umbrella table is further down.
 
 | Patch | Upstream | Why |
 | --- | --- | --- |
@@ -24,7 +32,7 @@ of the image and of the host package (`nix/pkgs/cephadm.nix` is built from the s
 | `0018-mds-dont-cow-unreferenced-old-inode` | ceph/ceph#72447 commit 6719313b4717, **open** RFC against main (one approval, no backport); tracker 67102. Tentacle: a port (20.2.5 lacks #62682) | every snapshot create/delete cowed an old_inode on each ancestor's next update, referenced or not; / and ~mdsN are pruned only on store, which a busy MDS never does (production root 122k entries, ~59 MB per journal event). Test: `tests/cephadm.sh` (old_inodes of / after snapshot churn, snapshots of / and a subdirectory read back; ~mds0 is printed but covered by source reading only: its realm is empty, so after the patch it never cows, and it stayed at 0 unpatched) |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
-test of ours in each of 0006-0011 and 0014 (run by `cephadm-pytest`; the header says how it fails without the patch).
+test of ours in each of 0006-0011 and 0014-0017 (run by `cephadm-pytest`; the header says how it fails without the patch).
 0012's test is C++ and not built (`WITH_TESTS=false`); 0013 has none (the ceph-host VM test checks it):
 
 | Patch | Upstream | Why |
@@ -41,6 +49,7 @@ test of ours in each of 0006-0011 and 0014 (run by `cephadm-pytest`; the header 
 | `0015-cephadm-redact-keys-in-deploy-log` | none found (2026-12) | `cephadm deploy-from` logged the whole deploy config at debug level, so the daemon keyring with its cephx key went to `/var/log/ceph/cephadm.log` on every deploy; `key = ...` and secret-named fields are now `<redacted>` |
 | `0016-cephadm-upgrade-limit-within-batch` | none; ceph/ceph#74751 (open, tracker 77093) fixes only the count lost across an mgr respawn | `upgrade start --limit 1` redeployed a whole `ok-to-stop` batch (9 OSDs, "limited to 1 daemons (-8 remaining)"): the limit was checked before the redeploy loop, not within it. The list is cut at the first daemon over the limit; redeploy-only entries do not count |
 | `0017-cephadm-rotate-mgr-mon-keys-only-if-insecure` | none found; the OSD/MDS equivalent is 0004 (#71810) | every `upgrade start` rotated the mgr keys and the shared mon key and restarted all mgrs and mons once the mons were on the target image (its done-list lives in the upgrade state). Now only entities named by `AUTH_INSECURE_SERVICE_KEY_TYPE` (`mgr.<id>`, `mon.`) are rotated and redeployed; the cipher step is unchanged |
+| `blkdev-stacked-devices` | none; not filed upstream (owner decision, ADR 0014); dm-only logic from ceph/ceph#25672 | `get_raw_devices()` followed `slaves` only through `dm-*`, so an OSD on Open-CAS, md or bcache reported no `device_ids` and was missing from `ceph device ls` and the SMART scrape. Unnumbered, applied first on both tracks (`common.nix`); its own ADR carries the details |
 
 Umbrella (21.2.0), per patch:
 
@@ -72,6 +81,15 @@ Rules:
   `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run. The `cephadm-pytest` job (ceph-nix #42) runs the
   cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003, 0004, 0006-0011 and 0015-0017 (the mgr suite also runs `tests/test_crash.py` for 0010), and 0014 through its two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by the ceph-host VM test) are not run by it. The functional tests
   (`tests/cephadm.sh`, VM tests) deploy with the patched cephadm and run OSDs with the patched code.
+- Header: every numbered patch starts with a `#` header that names its upstream (`Upstream:`) or says `Own patch`, why
+  it is carried (`Why:`), how it is tested or why not (`Test:`), and `Drop when:`. The `patch-tracking` check (ADR 0018)
+  fails on a missing upstream, test or drop condition and warns on a missing `Why:` (four older headers have none;
+  adding it changes the patch file and so the Ceph build, so it waits for the next change to those patches).
+- Tracking (ADR 0018): the release body lists the patches applied to the track and what changed since the previous
+  release; the `patch-tracking` flake check keeps the files, the applied lists (read from the Nix evaluation) and this
+  ADR's tables in step; `scripts/upstream_refs.py` (workflow `upstream-refs`) re-checks the upstream PRs named in the
+  headers. Run it with every `cephSource` bump (and monthly, the workflow is scheduled): a merged PR or a release that
+  contains a fix is a patch to drop, an open PR whose commits changed is a patch to regenerate.
 - Dropping: when a Ceph bump (`cephSource`) brings a 20.2.x release that contains a fix, remove its patch in the same
   change; a patch that no longer applies fails the build, which is the reminder.
 - Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` and Umbrella's a new `v21.2.0-<n>` (ADR 0013).

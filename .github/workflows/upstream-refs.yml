@@ -1,0 +1,26 @@
+name: upstream-refs
+# Re-checks the upstream PRs that the Ceph patch headers name (ADR 0018): state, whether our commit is still in an open
+# PR, whether a release has the merge. Read-only; the result is the job summary. Run it with every cephSource bump
+# (ADR 0015); the monthly schedule catches the rest. Network or API errors become notes in the summary, not failures.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 5 1 * *"
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash # with pipefail
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the date each patch file was added
+      - name: PRs named in the patch headers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/upstream_refs.py | tee -a "$GITHUB_STEP_SUMMARY"

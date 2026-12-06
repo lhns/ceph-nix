@@ -102,7 +102,8 @@ jobs:
             covering ceph.yml '&event=push' ':(exclude)docs' ':(exclude)*.md' ':(exclude)LICENSE' \
               ':(exclude)nix/modules' ':(exclude)nix/tests' ':(exclude).github/dependabot.yml' \
               ':(exclude).github/workflows/nix.yml' ':(exclude).github/workflows/release.yml' \
-              ':(exclude).github/workflows/bump.yml' ':(exclude).github/workflows/vm-tests.yml'
+              ':(exclude).github/workflows/bump.yml' ':(exclude).github/workflows/vm-tests.yml' \
+              ':(exclude).github/workflows/upstream-refs.yml' ':(exclude)scripts'
           fi
           echo "release candidate: $sha"
           [ -n "${cov:-}" ] || not_ready "no ceph run covers $sha (yet)"
@@ -130,7 +131,8 @@ jobs:
             covering vm-tests.yml '' ':(exclude)docs' ':(exclude)*.md' ':(exclude)LICENSE' \
               ':(exclude)tests/*.sh' ':(exclude)tests/*.txt' ':(exclude)tests/ceph-csi.json' \
               ':(exclude).github/dependabot.yml' ':(exclude).github/workflows/ceph.yml' \
-              ':(exclude).github/workflows/ceph-track.yml' ':(exclude).github/workflows/nix.yml'
+              ':(exclude).github/workflows/ceph-track.yml' ':(exclude).github/workflows/nix.yml' \
+              ':(exclude).github/workflows/upstream-refs.yml' ':(exclude)scripts'
             [ -n "$cov" ] || not_ready "no vm-tests run on main covers $sha"
             read -r id vhead vstatus vconclusion <<<"$cov"
             echo "vm-tests run $id for $vhead: $vstatus ${vconclusion:-}"
@@ -260,6 +262,39 @@ jobs:
             echo
             echo "Image built from \`$SOURCE_SHA\` (main head \`${{ needs.gate.outputs.head }}\`), ceph run \`${{ needs.gate.outputs.ceph_run }}\`; publishing enabled: \`$CAN_PUBLISH\` (variable PUBLISH, tested main commit only)."
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      # The scripts come from main's head, not from the image's commit: that one may predate them
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.head }}
+          path: tools
+          sparse-checkout: scripts
+      - name: source patches
+        env:
+          TRACK: ${{ matrix.track }}
+        run: |
+          # The patch list of the release body (ADR 0018): what the image's commit applies to the Ceph source, as the
+          # Nix evaluation has it, and what changed since the previous release of this Ceph version (by file content).
+          set -a; . ./plan.env; set +a
+          applied() { # FLAKEREF -> {"<track>": [patch paths]}
+            nix eval --json "$1#packages.x86_64-linux.ceph-$TRACK.src.patches" \
+              --apply 'ps: map toString (builtins.filter builtins.isPath ps)' | jq --arg t "$TRACK" '{($t): .}'
+          }
+          applied . > patches.json
+          args=()
+          if [ "$newest" != none ]; then
+            args+=(--prev-name "$newest")
+            # the tag exists: the previous release created it. Its commit may predate this tooling, so only the tree and
+            # the evaluation are used.
+            if git fetch -q --depth=1 origin "refs/tags/$newest:refs/tags/$newest" \
+              && mkdir ../prev && git archive "$newest" | tar -x -C ../prev \
+              && applied "path:$(realpath ../prev)" > prev-patches.json; then
+              args+=(--prev-root ../prev --prev-lists prev-patches.json)
+            else
+              echo "::warning::cannot evaluate the patches of $newest; the release body gets no change list"
+            fi
+          fi
+          python3 tools/scripts/ceph_patches.py notes --root . --lists patches.json --track "$TRACK" "${args[@]}" | tee patches.md
+          { echo; cat patches.md; } >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.CAN_PUBLISH == 'true'
         with:
@@ -267,6 +302,7 @@ jobs:
           path: |
             plan.env
             companions.txt
+            patches.md
           retention-days: 1
 
   publish:
@@ -361,6 +397,8 @@ jobs:
             echo "Companion versions (flake packages):"
             echo
             cat companions.txt
+            echo
+            cat patches.md
           } > notes.md
           # creates the git tag at SOURCE_SHA unless it exists
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "$tag" --notes-file notes.md
