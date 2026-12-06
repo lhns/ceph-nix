@@ -102,7 +102,7 @@ new file mode 100644
 +            mock.patch.object(cephadm_module.upgrade, '_detect_need_upgrade',
 +                              return_value=(False, [], [], [])), \
 +            mock.patch('cephadm.upgrade.CephadmDaemonDeploySpec') as spec_cls, \
-+            mock.patch.object(cephadm_module, 'check_mon_command'), \
++            mock.patch.object(cephadm_module, 'check_mon_command', return_value=(0, '', '')), \
 +            mock.patch.object(cephadm_module, 'daemon_is_self', return_value=False), \
 +            mock.patch.object(cephadm_module, 'get', return_value=health), \
 +            mock.patch.object(cephadm_module, 'key_rotate') as key_rotate, \
