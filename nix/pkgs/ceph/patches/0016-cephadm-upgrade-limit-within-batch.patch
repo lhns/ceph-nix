@@ -1,0 +1,108 @@
+# cephadm upgrade: `ceph orch upgrade start --limit N` limits within an ok-to-stop batch.
+# Own patch, not in official Ceph. Related, not the same fix: ceph/ceph#74751 (open, tracker 77093) saves the count
+# before the redeploy so an mgr respawn does not lose it; it says other --limit observations are not covered.
+# Why: _to_upgrade collects the whole `osd ok-to-stop --max 16` batch (a host); _upgrade_daemons checked remaining_count
+# only before its pull loop and decremented it in the redeploy loop, which has no check. Observed on 20.2.5: `--limit 1`
+# redeployed 9 OSDs, status "limited to 1 daemons (-8 remaining)".
+# Change: _cap_to_limit() cuts the list at the first daemon over the limit before both loops; entries that only need a
+# redeploy without an image change (d_entry[1]) do not count, as before. Done in _upgrade_daemons, which is the same in
+# 21.2.0 (its _to_upgrade differs: ok-to-upgrade), so the cap covers both.
+# Test: tests/test_upgrade_limit.py (new, src/pybind/mgr/cephadm) with a 9 OSD batch and limit 1; fails without the patch.
+# Both tracks, same file. Drop when: a 20.2.x release has an equivalent fix.
+
+diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.py
+--- a/src/pybind/mgr/cephadm/upgrade.py
++++ b/src/pybind/mgr/cephadm/upgrade.py
+@@ -1104,12 +1104,34 @@
+                 logger.info('Failing over to standby mgr to handle key rotation of current active mgr')
+                 self.mgr.mgr_service.fail_over()
+ 
++    def _cap_to_limit(self, to_upgrade: List[Tuple[DaemonDescription, bool]]) -> List[Tuple[DaemonDescription, bool]]:
++        """Cut the list at the daemon that would exceed `--limit`. A batch from
++        ok-to-stop can hold a whole host; entries that only need a redeploy
++        (d_entry[1]) do not count against the limit.
++        """
++        assert self.upgrade_state is not None
++        remaining = self.upgrade_state.remaining_count
++        if remaining is None:
++            return to_upgrade
++        capped: List[Tuple[DaemonDescription, bool]] = []
++        counted = 0
++        for d_entry in to_upgrade:
++            if not d_entry[1]:
++                if counted >= remaining:
++                    self.mgr.log.info(
++                        f'Hit upgrade limit of {self.upgrade_state.total_count}. Stopping upgrade')
++                    break
++                counted += 1
++            capped.append(d_entry)
++        return capped
++
+     def _upgrade_daemons(self, to_upgrade: List[Tuple[DaemonDescription, bool]], target_image: str, target_digests: Optional[List[str]] = None) -> None:
+         assert self.upgrade_state is not None
+         num = 1
+         if target_digests is None:
+             target_digests = []
+         self._rotate_mgr_mon_auth_keys(target_image, target_digests)
++        to_upgrade = self._cap_to_limit(to_upgrade)
+         for d_entry in to_upgrade:
+             if self.upgrade_state.remaining_count is not None and self.upgrade_state.remaining_count <= 0 and not d_entry[1]:
+                 self.mgr.log.info(
+diff --git a/src/pybind/mgr/cephadm/tests/test_upgrade_limit.py b/src/pybind/mgr/cephadm/tests/test_upgrade_limit.py
+new file mode 100644
+--- /dev/null
++++ b/src/pybind/mgr/cephadm/tests/test_upgrade_limit.py
+@@ -0,0 +1,53 @@
++import json
++from unittest import mock
++
++from cephadm import CephadmOrchestrator
++from cephadm.upgrade import UpgradeState
++from orchestrator import DaemonDescription
++from .fixtures import _run_cephadm, with_host
++
++IMAGE = 'target_image'
++
++
++def _osds(n, redeploy_only=()):
++    return [
++        (DaemonDescription(daemon_type='osd', daemon_id=str(i), hostname='test'), i in redeploy_only)
++        for i in range(n)
++    ]
++
++
++def _run_upgrade_daemons(cephadm_module, to_upgrade, limit):
++    cephadm_module.upgrade.upgrade_state = UpgradeState(
++        IMAGE, 0, total_count=limit, remaining_count=limit)
++    health = {'json': json.dumps({'checks': {}})}
++    with mock.patch('cephadm.serve.CephadmServe._run_cephadm',
++                    _run_cephadm('{"repo_digests": ["digest1"]}')), \
++            mock.patch.object(cephadm_module.upgrade, '_rotate_mgr_mon_auth_keys'), \
++            mock.patch.object(cephadm_module, 'get', return_value=health), \
++            mock.patch.object(cephadm_module, '_daemon_action') as action:
++        cephadm_module.upgrade._upgrade_daemons(to_upgrade, IMAGE, ['digest1'])
++    return [c.args[0].name() for c in action.call_args_list]
++
++
++@mock.patch('cephadm.serve.CephadmServe._run_cephadm', _run_cephadm('[]'))
++def test_upgrade_limit_caps_an_ok_to_stop_batch(cephadm_module: CephadmOrchestrator):
++    # ok-to-stop returned a whole host (9 OSDs), --limit 1
++    with with_host(cephadm_module, 'test'):
++        redeployed = _run_upgrade_daemons(cephadm_module, _osds(9), 1)
++        assert redeployed == ['osd.0']
++        assert cephadm_module.upgrade.upgrade_state.remaining_count == 0
++
++
++@mock.patch('cephadm.serve.CephadmServe._run_cephadm', _run_cephadm('[]'))
++def test_upgrade_limit_does_not_count_redeploy_only(cephadm_module: CephadmOrchestrator):
++    with with_host(cephadm_module, 'test'):
++        redeployed = _run_upgrade_daemons(cephadm_module, _osds(4, redeploy_only=(1,)), 2)
++        # osd.1 is free: osd.0 and osd.2 use the limit, osd.3 is left for the next run
++        assert redeployed == ['osd.0', 'osd.1', 'osd.2']
++        assert cephadm_module.upgrade.upgrade_state.remaining_count == 0
++
++
++@mock.patch('cephadm.serve.CephadmServe._run_cephadm', _run_cephadm('[]'))
++def test_upgrade_without_limit_takes_the_whole_batch(cephadm_module: CephadmOrchestrator):
++    with with_host(cephadm_module, 'test'):
++        assert len(_run_upgrade_daemons(cephadm_module, _osds(9), None)) == 9
