@@ -16,7 +16,7 @@ of the image and of the host package (`nix/pkgs/cephadm.nix` is built from the s
 
 | Patch | Upstream | Why |
 | --- | --- | --- |
-| `0001-osd-snapmapper-purged-snaps-scrub` | ceph/ceph#72544, Tentacle backport #74456 (open); trackers 81592, 81798 | the purged-snaps scrub is O(M*P) and pins a core for hours; also misses strays when pool ids differ in digit count |
+| `0001-osd-snapmapper-purged-snaps-scrub` | ceph/ceph#72544, Tentacle backport #74456 (open), Umbrella backport #74289 (open); trackers 81592, 81798 | the purged-snaps scrub is O(M*P) and pins a core for hours; also misses strays when pool ids differ in digit count |
 | `0002-cephadm-osd-redeploy-ok-to-stop` | ceph/ceph#71640, Tentacle backport #72033 (merged after 20.2.5); trackers 80399, 80804 | OSD redeploy/reconfig without `ok-to-stop`; needless bluestore-label keyring update |
 | `0003-cephadm-crash-dir-owner` | ceph/ceph#66559 (in 21.2.0, no Tentacle backport); tracker 69590 | other daemons leave the crash directory with the wrong owner |
 | `0004-cephadm-rotate-osd-mds-keys-only-if-insecure` | ceph/ceph#71810, Tentacle backport #72755 (merged after 20.2.5); trackers 81171, 81200 | an upgrade rotates every OSD/MDS key; now only daemons named in the `AUTH_INSECURE_SERVICE_KEY_TYPE` health detail. One guard of ours (`.get('checks', {})`), marked in the header |
@@ -43,13 +43,13 @@ Umbrella (21.2.0), per patch:
 
 | Patch | Umbrella | Why |
 |---|---|---|
-| 0001 | no | #72544 is not in 21.2.0, but `Scrubber::run()` there is the `omap_iterate` form; the patch does not apply. A port is open work |
+| 0001 | yes, upstream backport | #72544 is not in 21.2.0, whose `Scrubber::run()` has the same per-mapping-key `omap_iterate` over purged_snaps. Upstream's Umbrella backport #74289 (commit 0893ea4b, unchanged in `patches/umbrella/`) applies; its code hunks equal main's commit, Tentacle's file differs in `assert` vs `ceph_assert` context only |
 | 0002 | no | in 21.2.0 (the `ok-to-stop` check in `serve.py`, the label keyring change in `cephadm`) |
 | 0003 | no | in 21.2.0 (#66559) |
 | 0004 | no | in 21.2.0 (#71810); only our `.get('checks', {})` guard is missing, not carried |
 | 0005 | yes | applies, not in 21.2.0 |
 | 0006, 0008, 0011 | yes, variants | the bugs are in 21.2.0's templates and `fence()`; the tests live in `tests/services/test_mgmt_gateway.py` and `test_nfs.py` |
-| 0007 | no | 21.2.0's own tests assert that only the public port is opened (`tcp_ports == [port]`, `[443]`); the patch would change that behaviour, so 29443 stays closed on Umbrella unless upstream changes it |
+| 0007 | yes, variant | 21.2.0 opens only the external port (default 443, also without ssl where nginx listens on 80). Same `get_port_start()` as Tentacle; the variant updates 21.2.0's own expectations in `tests/services/test_mgmt_gateway.py` (`tcp_ports`/`ports` of the render tests and of the default-port test) to `[external, 29443]` |
 | 0009 | yes | applies (offset only); the 10 s stop is in 21.2.0 |
 | 0010 | yes | `do_post` has no input check in 21.2.0; the decorator hunk is a one-line replacement so it applies to both |
 | 0012 | yes | the `mgr` substring check is in 21.2.0's exporter; the include hunk is a one-line replacement so it applies to both |
@@ -69,7 +69,7 @@ Rules:
 - Dropping: when a Ceph bump (`cephSource`) brings a 20.2.x release that contains a fix, remove its patch in the same
   change; a patch that no longer applies fails the build, which is the reminder.
 - Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` and Umbrella's a new `v21.2.0-<n>` (ADR 0013).
-- Umbrella carries the patches marked in the table above (`umbrellaBackports` in `default.nix`, each track's list explicit). Where 21.2.0 moved the tests, the patch has a variant in `patches/umbrella/`, applied instead of the Tentacle file; the fix is the same. Checked against the 21.2.0 sources: each patch applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is not in these lists; 0005, 0009, 0010, 0012, 0013 and 0014 are on both tracks too (Tentacle through `tentacleBackports`, Umbrella through `umbrellaBackports` or `deviceLightPatches`).
+- Umbrella carries the patches marked in the table above (`umbrellaBackports` in `default.nix`, each track's list explicit). Where 21.2.0 moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied instead of the Tentacle file; the fix is the same. Checked against the 21.2.0 sources: each patch applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is not in these lists; 0005, 0009, 0010, 0012, 0013 and 0014 are on both tracks too (Tentacle through `tentacleBackports`, Umbrella through `umbrellaBackports` or `deviceLightPatches`).
 
 ## Consequences
 
