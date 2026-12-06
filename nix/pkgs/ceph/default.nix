@@ -46,12 +46,15 @@ let
     ./patches/0018-mds-dont-cow-unreferenced-old-inode.patch
   ];
 
-  # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0008 and 0011 are
-  # variants whose test hunks follow 21.2.0's split of the cephadm tests (tests/services/); 0018 is the upstream commit
-  # unchanged (Tentacle's is the port).
+  # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
+  # are variants whose test hunks follow 21.2.0's split of the cephadm tests (tests/services/; 0007 also starts from
+  # 21.2.0's default port 443); 0001 is upstream's Umbrella backport (Tentacle's file is the Tentacle backport, with
+  # other context) and 0018 the upstream commit unchanged (Tentacle's is the port).
   umbrellaBackports = [
+    ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/0005-mds-rogue-reference-to-purging-inode.patch
     ./patches/umbrella/0006-cephadm-mgmt-gateway-nginx-temp-paths.patch
+    ./patches/umbrella/0007-cephadm-mgmt-gateway-open-internal-port.patch
     ./patches/umbrella/0008-cephadm-mgmt-gateway-dashboard-upstream-retry.patch
     ./patches/0009-cephadm-osd-key-rotation-stop-timeout.patch
     ./patches/0010-mgr-crash-post-nonempty-input.patch
