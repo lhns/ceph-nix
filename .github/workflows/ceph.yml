@@ -16,6 +16,8 @@ on:
       - .github/workflows/release.yml
       - .github/workflows/bump.yml
       - .github/workflows/vm-tests.yml
+      - .github/workflows/upstream-refs.yml
+      - scripts/**
   pull_request:
     paths-ignore: *skip
   workflow_dispatch:

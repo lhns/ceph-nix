@@ -18,6 +18,8 @@ on:
       - .github/workflows/ceph.yml
       - .github/workflows/ceph-track.yml
       - .github/workflows/nix.yml
+      - .github/workflows/upstream-refs.yml
+      - scripts/**
   pull_request:
     paths-ignore: *skip
 

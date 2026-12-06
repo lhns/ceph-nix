@@ -70,7 +70,7 @@ Audit of 2026-11: `ceph.spec.in` at each image's `CEPH_SHA1` (Tentacle v20.2.4 `
   redeploy/reconfig `ok-to-stop` check (#71640), the cephadm crash directory owner (#66559) and the OSD/MDS key rotation only for insecure keys (#71810) and the MDS abort on a stale snap dentry of a purging inode (#73152), the MDS cow of old_inodes no snapshot references (open #72447, 0018), and seven patches of our own (0006-0012: mgmt-gateway nginx temp
   paths, ports and dashboard upstreams, the OSD stop timeout during key rotation, `crash post` input check, the NFS RGW key
   at fence, ceph-exporter skipping every socket whose name contains `mgr` instead of only mgr daemons'). Behaviour that upstream's
-  20.2.5 image lacks; not visible to the file-tree, python and linkage checks. Dropped with the 20.2.x release that has them.
+  20.2.5 image lacks; not visible to the file-tree, python and linkage checks. Dropped with the 20.2.x release that has them. Each release body lists the patches its image has and what changed since the previous release (ADR 0018).
 - `WITH_TESTS=false`, `WITH_CATCH2=false` (Umbrella clones Catch2 at configure time): the spec builds the tests into
   the separate ceph-test package, which the image does not install. Accepted.
 - `WITH_UADK=false`: aarch64 only. `WITH_MGR_DASHBOARD_FRONTEND=false`: the spec passes OFF too; the prebuilt frontend

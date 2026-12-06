@@ -23,11 +23,23 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
+
+      # The source patches a track applies, in apply order, as the evaluation has them (ADR 0018): the paths of
+      # `ceph-src.patches` that are files of this repository. nixpkgs' own patches are not in the list.
+      appliedPatches = ceph: map toString (builtins.filter builtins.isPath ceph.src.patches);
     in
     {
       formatter.${system} = pkgs.nixfmt;
 
       packages.${system} = import ./nix/images { inherit pkgs self; } // {
+        # JSON {track: [patch path, ...]}: what each track's ceph-src applies, for the release notes and the
+        # patch-tracking check (scripts/ceph_patches.py)
+        patch-list = pkgs.writeText "ceph-patch-list.json" (
+          builtins.toJSON {
+            tentacle = appliedPatches self.packages.${system}.ceph-tentacle;
+            umbrella = appliedPatches self.packages.${system}.ceph-umbrella;
+          }
+        );
         # Slow VM test (about 42 to 52 minutes): run by .github/workflows/vm-tests.yml, not part of `checks`.
         test-ceph-host = import ./nix/tests/ceph-host.nix {
           inherit
@@ -96,6 +108,22 @@
           ceph = self.packages.${system}.ceph-umbrella;
           track = "umbrella";
         };
+        # The patch files, the applied lists and ADR 0015 agree, and the scripts that check and render them work
+        # (ADR 0018). Reads the patch lists from the evaluation; builds no Ceph.
+        patch-tracking =
+          pkgs.runCommand "patch-tracking"
+            {
+              nativeBuildInputs = [ pkgs.python3 ];
+              PYTHONDONTWRITEBYTECODE = "1";
+            }
+            ''
+              cd ${self}
+              python3 -I -m unittest discover -v -s scripts/tests
+              python3 -I scripts/ceph_patches.py check --root ${self} --lists ${
+                self.packages.${system}.patch-list
+              }
+              touch $out
+            '';
         formatting =
           pkgs.runCommand "formatting"
             {
