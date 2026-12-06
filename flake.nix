@@ -119,7 +119,9 @@
             ''
               cd ${self}
               python3 -I -m unittest discover -v -s scripts/tests
-              python3 -I scripts/ceph_patches.py check --root ${self} --lists ${self.packages.${system}.patch-list}
+              python3 -I scripts/ceph_patches.py check --root ${self} --lists ${
+                self.packages.${system}.patch-list
+              }
               touch $out
             '';
         formatting =
