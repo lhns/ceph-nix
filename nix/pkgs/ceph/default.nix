@@ -48,8 +48,8 @@ let
 
   # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
   # are variants whose test hunks follow 21.2.0's split of the cephadm tests (tests/services/; 0007 also starts from
-  # 21.2.0's default port 443); 0001 is upstream's Umbrella backport and 0018 the upstream commit unchanged (Tentacle's
-  # files are the ports).
+  # 21.2.0's default port 443); 0001 is upstream's Umbrella backport (Tentacle's file is the Tentacle backport, with
+  # other context) and 0018 the upstream commit unchanged (Tentacle's is the port).
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/0005-mds-rogue-reference-to-purging-inode.patch
