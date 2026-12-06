@@ -66,7 +66,7 @@ Audit of 2026-11: `ceph.spec.in` at each image's `CEPH_SHA1` (Tentacle v20.2.4 `
   only build change in `ceph.spec.in` from 20.2.4 to 20.2.5, besides the new `rgw-policy-test` tool.
 - Source patches of both tracks (ADR 0017): 0013 (the mgr's by-path link of a device) and 0014 (`ceph device light`
   reports a failed blink); `/usr/libexec/ceph-nix/device-light` and `blink-disk` are files of ours (README, "Disk locate LED").
-- Source patches (ADR 0015; Umbrella carries 0005, 0006, 0008-0012 and 0018 as marked there): the purged-snaps scrub rewrite (ceph/ceph#72544), the cephadm OSD
+- Source patches (ADR 0015; Umbrella carries 0001, 0005-0012 and 0018 as marked there): the purged-snaps scrub rewrite (ceph/ceph#72544), the cephadm OSD
   redeploy/reconfig `ok-to-stop` check (#71640), the cephadm crash directory owner (#66559) and the OSD/MDS key rotation only for insecure keys (#71810) and the MDS abort on a stale snap dentry of a purging inode (#73152), the MDS cow of old_inodes no snapshot references (open #72447, 0018), and seven patches of our own (0006-0012: mgmt-gateway nginx temp
   paths, ports and dashboard upstreams, the OSD stop timeout during key rotation, `crash post` input check, the NFS RGW key
   at fence, ceph-exporter skipping every socket whose name contains `mgr` instead of only mgr daemons'). Behaviour that upstream's
