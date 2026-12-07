@@ -151,6 +151,10 @@ once per derivation and keeps the result in the Actions cache
 ([ADR 0011](docs/adr/0011-both-tracks-built-with-shared-overrides.md)). CI tests both tracks the same way and the
 migration from one to the other.
 
+Both tracks patch the Ceph source: upstream fixes the release lacks and fixes of our own, each with its reason and
+drop condition in [ADR 0015](docs/adr/0015-carry-upstream-backports-on-tentacle.md) (and ADR 0014, 0017). So the image
+differs from upstream's in those fixes; each release lists the patches it has.
+
 ### Upgrading and migrating
 
 A cluster on upstream's `quay.io/ceph/ceph` moves to this image in two `ceph orch upgrade` steps, each tested in CI
@@ -196,8 +200,9 @@ nothing is restarted. The CI legs keep one client mount across the upgrade and m
 ## Releases
 
 Each Ceph release line is published as `ghcr.io/lhns/ceph-nix:v<ceph version>-<n>` (e.g. `v20.2.5-1`) and as a
-GitHub release with the same tag, whose notes give the manifest digest, the config digest, the `flake.lock` revisions
-of nixpkgs and the companion versions. A tag is never moved; `<n>` goes up when the image changes
+GitHub release with the same tag, whose notes give the manifest digest, the config digest, the `flake.lock` revision
+of nixpkgs, the companion versions and the Ceph source patches applied, with what changed since the previous release
+([ADR 0018](docs/adr/0018-patch-tracking.md)). A tag is never moved; `<n>` goes up when the image changes
 (for example a new nixpkgs revision with a security fix). Pin by digest, as in `services.ceph-host.image`:
 
 ```
@@ -209,7 +214,8 @@ finishes last passes its gate (green ceph and vm-tests runs that cover main's he
 commit) and releases the `image-<track>`
 artifacts that `ceph.yml` tested, without rebuilding, if the image differs from the newest `v<ver>-*`
 ([ADR 0003](docs/adr/0003-releases.md)). The artifacts are kept 7 days: a later release needs `ceph.yml` re-run first.
-It compares the image config (layer content, env, cmd, labels; without the commit label), not the registry digest.
+It compares the image config (the store paths of each layer, env, cmd, labels; without the commit label and the layer
+digests, [ADR 0013](docs/adr/0013-release-identity-from-store-paths.md)), not the registry digest.
 Publishing is off until the repository variable `PUBLISH` is `true` (Settings, Secrets and variables, Actions,
 Variables). Without it the workflow is a dry run: it prints "would publish v20.2.5-1, config digest ..., newest
 existing: none" to the run's step summary, and pushes nothing. [`bump.yml`](.github/workflows/bump.yml) opens a

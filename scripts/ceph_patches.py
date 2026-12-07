@@ -74,6 +74,12 @@ def name_of(path):
     return Path(path).name[: -len(".patch")]
 
 
+def number(path):
+    """The four-digit number of a numbered patch file, else None."""
+    n = NUMBERED.match(Path(path).name)
+    return n.group(1) if n else None
+
+
 def adr_rows(adr_text):
     """(tentacle, umbrella) rows of ADR 0015: {number: patch name}, {number: 'yes' | 'no'} (first word of the cell)."""
     tentacle = {}
@@ -121,14 +127,14 @@ def check(root, lists):
         for p in paths:
             if not (root / p).is_file():
                 errors.append(f"{track}: {p} is listed but does not exist")
-            n = NUMBERED.match(Path(p).name)
-            if n:
-                if n.group(1) in seen:
-                    errors.append(f"{track}: patch number {n.group(1)} applied twice ({seen[n.group(1)]}, {p})")
-                seen[n.group(1)] = p
+            num = number(p)
+            if num:
+                if num in seen:
+                    errors.append(f"{track}: patch number {num} applied twice ({seen[num]}, {p})")
+                seen[num] = p
 
     for p in on_disk:
-        if NUMBERED.match(Path(p).name) and (root / p).is_file():
+        if number(p) and (root / p).is_file():
             e, w = check_headers(p, (root / p).read_text())
             errors += e
             warnings += w
@@ -138,18 +144,18 @@ def check(root, lists):
         return errors + [f"{ADR} is missing"], warnings
     adr = adr_path.read_text()
     rows_t, rows_u = adr_rows(adr)
+    adr14 = root / ADR_BLKDEV
+    adr14_text = adr14.read_text() if adr14.is_file() else ""
     for track, paths in lists.items():
         for p in paths:
-            n = NUMBERED.match(Path(p).name)
-            if not n:
+            num = number(p)
+            if not num:
                 # unnumbered patches (blkdev) have no table row; ADR 0015 names them and their own ADR carries them
                 if name_of(p) not in adr:
                     errors.append(f"{p}: not mentioned in ADR 0015")
-                adr14 = root / ADR_BLKDEV
-                if not adr14.is_file() or Path(p).name not in adr14.read_text():
+                if Path(p).name not in adr14_text:
                     errors.append(f"{p}: not named in {ADR_BLKDEV}")
                 continue
-            num = n.group(1)
             if track == "umbrella":
                 if num not in rows_u:
                     errors.append(f"umbrella: patch {num} has no row in ADR 0015's Umbrella table")
@@ -160,8 +166,8 @@ def check(root, lists):
                     errors.append(f"{track}: patch {num} has no row in ADR 0015's tables")
                 elif rows_t[num] != name_of(p):
                     errors.append(f"{track}: ADR 0015 row `{rows_t[num]}` does not match the file {name_of(p)}")
-    tentacle_nums = {NUMBERED.match(Path(p).name).group(1) for p in lists.get("tentacle", []) if NUMBERED.match(Path(p).name)}
-    umbrella_nums = {NUMBERED.match(Path(p).name).group(1) for p in lists.get("umbrella", []) if NUMBERED.match(Path(p).name)}
+    tentacle_nums = {number(p) for p in lists.get("tentacle", [])} - {None}
+    umbrella_nums = {number(p) for p in lists.get("umbrella", [])} - {None}
     for num in sorted(set(rows_t) - tentacle_nums):
         errors.append(f"ADR 0015 has a row for patch {num} but tentacle does not apply it")
     for num, v in sorted(rows_u.items()):

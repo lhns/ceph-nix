@@ -14,9 +14,9 @@ main; no upstream issue or PR exists. The owner decided not to file one, so ther
 Both tracks apply `nix/pkgs/ceph/blkdev-stacked-devices.patch` to the source (`ceph-src`, `common.nix`): recurse through
 `slaves` for any device that has them, deduplicate, and map partitions to the whole disk (and continue from it, so
 `md0p1` or `cas1-1p1` reach the disks under the stacked device). A dm device without slaves still reports nothing, as
-before. The patch applies unchanged to 20.2.5 and 21.2.0, before the Tentacle backports of ADR 0015 (none touches
-`blkdev.cc`). It keeps a descriptive name, not a number, so it cannot collide with the numbered backports; ADR 0015 lists it
-with the other patches (and ADR 0018 tracks it like them).
+before. The patch applies unchanged to 20.2.5 and 21.2.0, before the patches of ADR 0015 (none touches `blkdev.cc`).
+It keeps a descriptive name, not a number, so it cannot collide with the numbered patches; ADR 0015 lists it with the
+other patches (and ADR 0018 tracks it like them).
 
 Only Open-CAS is tested: the ceph-host VM test puts an OSD on `LV -> cas1-1 -> LV -> emulated NVMe disk` and asserts
 the OSD's `devices`/`device_ids`, its entry in `ceph device ls`, and real SMART data after
@@ -25,9 +25,9 @@ same `slaves` logic but are untested.
 
 ## Consequences
 
-- Besides nixpkgs' two patches (s3select, mgr interpreter), the image now differs from upstream in Ceph code, not only
-  in build flags (ADR 0002). A release bump must still apply the patch; a failure is loud (the source derivation
-  fails). Drop the patch if upstream fixes the function.
+- Like the ADR 0015 patches, this is a difference from upstream in Ceph code, not only in build flags (ADR 0002); on
+  Umbrella it was the first besides nixpkgs' two (s3select, mgr interpreter). A release bump must still apply the
+  patch; a failure is loud (the source derivation fails). Drop the patch if upstream fixes the function.
 - A cached Ceph build is invalidated once (about 2 h per track).
 - Open-CAS: only the backing (core) disk is associated with the OSD; the cache device is not a slave of `cas1-1`.
   bcache links the cache device as a slave too, so an OSD on bcache would report the cache SSD as well as the backing
