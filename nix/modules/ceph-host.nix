@@ -169,7 +169,23 @@ in
           overlay mount), and the combination is untested. Set system.etc.overlay.enable = false.
         '';
       }
+      {
+        assertion =
+          !config.boot.initrd.systemd.enable
+          || builtins.elem "overlay" (
+            config.boot.initrd.availableKernelModules ++ config.boot.initrd.kernelModules
+          );
+        message = ''
+          services.ceph-host needs the overlay module in the initrd: with systemd in stage 1 the
+          activation script mounts the unit overlay there. Keep "overlay" in
+          boot.initrd.availableKernelModules.
+        '';
+      }
     ];
+
+    # The initrd autoloads only its own modules, and activation runs there with systemd stage 1.
+    # VM tests hide this: qemu-vm's host /nix/store overlay already pulls `overlay` in.
+    boot.initrd.availableKernelModules = [ "overlay" ];
 
     # cephadm needs a root shell over SSH.
     services.openssh.enable = lib.mkDefault true;
@@ -266,14 +282,19 @@ in
       text = ''
         (
           PATH=${corePath}
-          set -e
-          mkdir -p ${upper} ${unitsState}/work /run/ceph-nix
-          lower=$(mktemp -d /run/ceph-nix/units-lower.XXXXXX)
-          cp -a "$(readlink -f /etc/systemd/system)/." "$lower/"
-          rm /etc/systemd/system
-          mkdir /etc/systemd/system
-          mount -t overlay overlay \
-            -o lowerdir="$lower",upperdir=${upper},workdir=${unitsState}/work /etc/systemd/system
+          # No `set -e`: it is ignored in a subshell on the left of `||`, so check each step.
+          mkdir -p ${upper} ${unitsState}/work /run/ceph-nix || exit 1
+          lower=$(mktemp -d /run/ceph-nix/units-lower.XXXXXX) || exit 1
+          cp -a "$(readlink -f /etc/systemd/system)/." "$lower/" || exit 1
+          rm /etc/systemd/system || exit 1
+          mkdir /etc/systemd/system || exit 1
+          if ! mount -t overlay overlay             -o lowerdir="$lower",upperdir=${upper},workdir=${unitsState}/work /etc/systemd/system; then
+            # Leave systemd the generation's units, not an empty directory.
+            rmdir /etc/systemd/system
+            ln -s /etc/static/systemd/system /etc/systemd/system
+            echo "ceph-host: cannot mount the unit overlay on /etc/systemd/system" >&2
+            exit 1
+          fi
           for d in /run/ceph-nix/units-lower.*; do
             [ "$d" = "$lower" ] || rm -rf "$d"
           done
