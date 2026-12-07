@@ -11,8 +11,9 @@ upstream PR we carry was merged, rewritten or released, except someone reading t
 
 ## Decision
 
-Three small pieces, all reading the patch lists from the Nix evaluation (`ceph-<track>.src.patches`, so exactly what
-was built), none parsing `default.nix`. The code is `scripts/ceph_patches.py` and `scripts/upstream_refs.py`, standard
+Three small pieces. The release body and the check read the patch lists from the Nix evaluation
+(`ceph-<track>.src.patches`, so exactly what was built), not from `default.nix`; the upstream re-check reads the headers
+of all patch files and takes only the carried versions from `default.nix` (to look for newer tags). The code is `scripts/ceph_patches.py` and `scripts/upstream_refs.py`, standard
 library only, with unit tests in `scripts/tests/`.
 
 - Release body: `release.yml` adds "Source patches" to each release: the applied patches in apply order (file name and
