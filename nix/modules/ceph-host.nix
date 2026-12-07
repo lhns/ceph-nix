@@ -182,7 +182,8 @@ in
       cfg.cephadmPackage
       pkgs.lvm2
       pkgs.python3
-    ] ++ lib.optional cfg.client.enable cfg.client.package;
+    ]
+    ++ lib.optional cfg.client.enable cfg.client.package;
     system.fsPackages = lib.optional cfg.client.enable cfg.client.package;
     boot.kernelModules = lib.mkIf cfg.clientKernelModules [
       "rbd"
