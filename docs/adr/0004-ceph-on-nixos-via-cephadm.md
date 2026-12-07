@@ -60,6 +60,14 @@ does not import `nixos-cloudinit`; consumers compose it with their base.
   upstream's image fails with glibc's x86-64-v3 error and ours runs. The upstream image is a parameter of the
   host test (`upstream = true`) and is not run in CI.
 
+## Amendment (2026-12)
+
+Hosts get the Ceph CLI from our build: `client.enable` (default true) puts `packages.x86_64-linux.ceph-client-<track>` in
+`environment.systemPackages` and `system.fsPackages` (`mount.ceph` for `fileSystems`). `client.package` has no default, as
+`cephadmPackage` has none. The package is nixpkgs' `client` output of the same `ceph` derivation (ceph, rados, rbd,
+mount.ceph, their python) plus copies of osdmaptool, crushtool and monmaptool; it must not reference `ceph.out`, so
+the host does not carry the daemons. No keyrings or `/etc/ceph` from Nix.
+
 ## Amendment (2026-11)
 
 `cephadmPackage` has no module default any more (the Decision text above says it defaults to the image's build). A

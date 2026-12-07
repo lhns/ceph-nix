@@ -119,6 +119,30 @@ in
       description = "Open the Ceph ports (mon, osd/mgr/mds range, dashboard, exporters).";
     };
 
+    client = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Put the Ceph command line tools on the host: `ceph`, `rados`, `rbd`, `osdmaptool`, `crushtool`,
+          `monmaptool` and `mount.ceph` (also for `fileSystems` of type `ceph`, through `system.fsPackages`). The
+          daemons run in containers, so these are the only Ceph binaries on the host. No keyrings and no
+          `/etc/ceph` content: bootstrap and the admin keys stay outside Nix.
+        '';
+      };
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        example = lib.literalExpression "ceph-nix.packages.x86_64-linux.ceph-client-tentacle";
+        description = ''
+          The tools, from the same Ceph build as the image. Use
+          `ceph-nix.packages.x86_64-linux.ceph-client-tentacle` or `ceph-client-umbrella`, the track of `image`'s
+          release. Required (unless `client.enable` is false) for the same reason as `cephadmPackage`: a default would
+          be built from nixpkgs' Ceph, which is neither track.
+        '';
+      };
+    };
+
     clientKernelModules = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -158,7 +182,9 @@ in
       cfg.cephadmPackage
       pkgs.lvm2
       pkgs.python3
-    ];
+    ]
+    ++ lib.optional cfg.client.enable cfg.client.package;
+    system.fsPackages = lib.optional cfg.client.enable cfg.client.package;
     boot.kernelModules = lib.mkIf cfg.clientKernelModules [
       "rbd"
       "ceph"

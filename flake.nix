@@ -50,6 +50,12 @@
             ;
         };
         test-ceph-cpu = import ./nix/tests/ceph-cpu.nix { inherit pkgs self; };
+        # The host's CLI tools (client.enable), per track; needs the Ceph build like the others, but boots one small VM.
+        test-ceph-client = import ./nix/tests/ceph-client.nix { inherit pkgs self; };
+        test-ceph-client-umbrella = import ./nix/tests/ceph-client.nix {
+          inherit pkgs self;
+          track = "umbrella";
+        };
         # The same tests with the Umbrella image; Ceph comes from the ceph-build action in CI (ADR 0011).
         test-ceph-host-umbrella = import ./nix/tests/ceph-host.nix {
           inherit
@@ -81,6 +87,7 @@
                     enable = true;
                     image = "localhost/ceph-nix:test";
                     cephadmPackage = self.packages.${system}.cephadm-tentacle.host;
+                    client.package = self.packages.${system}.ceph-client-tentacle;
                     clientKernelModules = true;
                     orchestratorKeys = [ "ssh-ed25519 AAAA test" ];
                   };
