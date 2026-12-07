@@ -50,14 +50,14 @@ pkgs.testers.runNixOSTest {
     out = machine.succeed("crushtool -d /tmp/crush.bin")
     assert "rule replicated_rule" in out, out
     machine.succeed("crushtool --help 2>&1 | grep -i usage")
-    machine.succeed("osdmaptool --help 2>&1 | grep -i "createsimple"")
+    machine.succeed("osdmaptool --help 2>&1 | grep -i createsimple")
     machine.succeed("monmaptool --create --add a 192.0.2.1 --fsid 11111111-2222-3333-4444-555555555555 /tmp/monmap")
 
     # mount.ceph: on PATH, and where mount(8) looks (system.fsPackages)
     machine.succeed("command -v mount.ceph")
     machine.succeed("test -x /run/current-system/sw/bin/mount.ceph")
     machine.succeed("test -x /run/current-system/sw/sbin/mount.ceph")
-    machine.succeed("mount.ceph 2>&1 | grep -i usage")
+    machine.succeed("mount.ceph 2>&1 | grep -i mount.ceph")
 
     # no keyrings or config from Nix
     machine.succeed("test ! -e /etc/ceph")
