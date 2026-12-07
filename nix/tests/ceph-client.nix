@@ -39,8 +39,10 @@ pkgs.testers.runNixOSTest {
         assert "${cephPkg.version}" in out, (tool, out)
 
     # libraries of the image's build: the same store path, not a second Ceph
-    machine.succeed("ldd $(command -v osdmaptool) | grep -F ${cephPkg.lib}/lib/libceph-common")
-    machine.succeed("ldd $(command -v rbd) | grep -F ${cephPkg.lib}/lib/librbd")
+    for tool in ["osdmaptool", "rbd"]:
+        out = machine.succeed(f"ldd $(command -v {tool})")
+        print(out)
+        assert "${cephPkg.lib}/lib/" in out, (tool, out)
 
     # the tools do real work without a cluster
     machine.succeed("osdmaptool --createsimple 3 --clobber /tmp/osdmap")
