@@ -50,7 +50,7 @@ pkgs.testers.runNixOSTest {
     out = machine.succeed("crushtool -d /tmp/crush.bin")
     assert "rule replicated_rule" in out, out
     machine.succeed("crushtool --help 2>&1 | grep -i usage")
-    machine.succeed("osdmaptool --help 2>&1 | grep -i usage")
+    machine.succeed("osdmaptool --help 2>&1 | grep -i "createsimple"")
     machine.succeed("monmaptool --create --add a 192.0.2.1 --fsid 11111111-2222-3333-4444-555555555555 /tmp/monmap")
 
     # mount.ceph: on PATH, and where mount(8) looks (system.fsPackages)
