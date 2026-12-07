@@ -25,8 +25,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ceph_patches import PATCH_DIR, PATCH_GLOBS, header
+
 REPO = "ceph/ceph"
-PATCH_DIR = "nix/pkgs/ceph"
 TRACK_LINES = {"tentacle": "20.2", "umbrella": "21.2"}
 
 PR_PATTERNS = [
@@ -38,12 +39,7 @@ SHA = re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{8,40}\b")
 
 
 def header_text(text):
-    out = []
-    for line in text.splitlines():
-        if not line.startswith("#"):
-            break
-        out.append(line[2:] if line.startswith("# ") else line[1:])
-    return " ".join(out)
+    return " ".join(header(text))
 
 
 def references(text):
@@ -52,12 +48,12 @@ def references(text):
     prs = set()
     for pat in PR_PATTERNS:
         prs.update(pat.findall(h))
-    # "tracker 74015", "trackers 81592, 81798", "https://tracker.ceph.com/issues/81592 and /81798": the numbers of
-    # the clause after the word, except those named as a PR
+    # "tracker 74015", "trackers 81592, 81798", "https://tracker.ceph.com/issues/81592 and /81798" (or ", backport
+    # /81200"): the numbers of the clause after the word, except those named as a PR
     trackers = set()
     for m in re.finditer(r"[Tt]rackers?[^.;()]*", h):
         trackers.update(re.findall(r"\d{4,6}", m.group(0)))
-    for m in re.finditer(r"tracker\.ceph\.com/issues/(\d+)((?:\s*(?:,|and)\s*/\d+)*)", h):
+    for m in re.finditer(r"tracker\.ceph\.com/issues/(\d+)((?:\s*(?:,|and)\s*(?:backport\s+)?/\d+)*)", h):
         trackers.update([m.group(1), *re.findall(r"\d+", m.group(2))])
     trackers -= prs
     return sorted(prs, key=int), sorted(trackers, key=int), sorted(set(SHA.findall(h)))
@@ -73,7 +69,8 @@ def carried(text):
 def gh_json(args):
     r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else "gh failed")
+        msg = (r.stderr or r.stdout).strip()
+        raise RuntimeError(msg.splitlines()[-1] if msg else "gh failed")
     return r.stdout.strip() if "--jq" in args else json.loads(r.stdout)
 
 
@@ -82,7 +79,7 @@ def version_key(v):
 
 
 def release_tags(api, line, since):
-    """Tags v<line>.N with N at or after `since` (a version string), oldest first; [] and a note on failure."""
+    """Tags v<line>.N with N at or after `since` (a version string), oldest first. Raises on an API error."""
     refs = api([f"repos/{REPO}/git/matching-refs/tags/v{line}."])
     tags = [r["ref"].removeprefix("refs/tags/") for r in refs]
     tags = [t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t) and version_key(t) >= version_key(since)]
@@ -134,7 +131,7 @@ def collect(root, patch_files=None):
     """{PR: [patch names]}, {PR: shas of those headers}, {tracker: [patch names]}, {patch: date added}, {carried PRs}."""
     root = Path(root)
     base = root / PATCH_DIR
-    files = patch_files or sorted(p for g in ("patches/*.patch", "patches/umbrella/*.patch", "*.patch") for p in base.glob(g))
+    files = patch_files or sorted(p for g in PATCH_GLOBS for p in base.glob(g))
     prs, shas, trackers, dates, carry = {}, {}, {}, {}, set()
     for f in files:
         text = f.read_text()

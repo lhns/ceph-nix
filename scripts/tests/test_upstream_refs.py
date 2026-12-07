@@ -29,6 +29,11 @@ class Parse(unittest.TestCase):
         prs, trackers, _ = ur.references(PATCH_B)
         self.assertEqual((prs, trackers), (["101", "103"], ["6001"]))
 
+    def test_tracker_url_with_a_backport_issue(self):
+        # the header style of 0004 and 0005: the backport's tracker issue after the main one
+        _, trackers, _ = ur.references("# Upstream: ceph/ceph#1. Trackers: https://tracker.ceph.com/issues/81171, backport /81200.")
+        self.assertEqual(trackers, ["81171", "81200"])
+
     def test_carried_is_the_upstream_field(self):
         self.assertEqual(ur.carried(PATCH_A), {"100", "101"})
         self.assertEqual(ur.carried(PATCH_B), set())

@@ -29,7 +29,7 @@ The Tentacle tables follow (the patches carried from upstream, then our own); th
 | `0003-cephadm-crash-dir-owner` | ceph/ceph#66559 (in 21.2.0, no Tentacle backport); tracker 69590 | other daemons leave the crash directory with the wrong owner |
 | `0004-cephadm-rotate-osd-mds-keys-only-if-insecure` | ceph/ceph#71810, Tentacle backport #72755 (merged after 20.2.5); trackers 81171, 81200 | an upgrade rotates every OSD/MDS key; now only daemons named in the `AUTH_INSECURE_SERVICE_KEY_TYPE` health detail. One guard of ours (`.get('checks', {})`), marked in the header |
 | `0005-mds-rogue-reference-to-purging-inode` | ceph/ceph#73152, Tentacle backport #73861 (merged after 20.2.5); trackers 80206, 82843 | MDS abort `rogue reference to purging inode`: a partial dirfrag fetch advanced `snap_purged_thru`, a later full fetch loaded a stale snap dentry of a purging inode (hit in production during the 20.2.5 upgrade) |
-| `0018-mds-dont-cow-unreferenced-old-inode` | ceph/ceph#72447 commit 6719313b4717, **open** RFC against main (one approval, no backport); tracker 67102. Tentacle: a port (20.2.5 lacks #62682) | every snapshot create/delete cowed an old_inode on each ancestor's next update, referenced or not; / and ~mdsN are pruned only on store, which a busy MDS never does (production root 122k entries, ~59 MB per journal event). Test: `tests/cephadm.sh` (old_inodes of / after snapshot churn, snapshots of / and a subdirectory read back; ~mds0 is printed but covered by source reading only: its realm is empty, so after the patch it never cows, and it stayed at 0 unpatched) |
+| `0018-mds-dont-cow-unreferenced-old-inode` | ceph/ceph#72447 commit 6719313b4717, **open** RFC against main (one approval, no backport); trackers 67102, 76455. Tentacle: a port (20.2.5 lacks #62682) | every snapshot create/delete cowed an old_inode on each ancestor's next update, referenced or not; / and ~mdsN are pruned only on store, which a busy MDS never does (production root 122k entries, ~59 MB per journal event). Test: `tests/cephadm.sh` (old_inodes of / after snapshot churn, snapshots of / and a subdirectory read back; ~mds0 is printed but covered by source reading only: its realm is empty, so after the patch it never cows, and it stayed at 0 unpatched) |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
 test of ours in each of 0006-0011 and 0014-0017 (run by `cephadm-pytest`; the header says how it fails without the patch).
@@ -77,10 +77,13 @@ Rules:
   names the PR, commits, trackers, why we carry it, conflicts and when to drop it. Prefer a merged Tentacle backport;
   an open one only for a fix that matters in production, noted in the header.
 - Each patch must apply to the exact tarball the track builds (`patch -p1`, no fuzz, no rejects).
-- Tests: the upstream unit tests are part of the patches where upstream has them (0004 has none; 0005's is a teuthology test, not run here). CI builds with
-  `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run. The `cephadm-pytest` job (ceph-nix #42) runs the
-  cephadm and mgr cephadm unit tests on the patched source, which covers 0002, 0003, 0004, 0006-0011 and 0015-0017 (the mgr suite also runs `tests/test_crash.py` for 0010), and 0014 through its two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by the ceph-host VM test) are not run by it. The functional tests
-  (`tests/cephadm.sh`, VM tests) deploy with the patched cephadm and run OSDs with the patched code.
+- Tests: the upstream unit tests are part of the patches where upstream has them (0004 brings none; 0005's is a
+  teuthology test, not run here). CI builds with `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run.
+  The `cephadm-pytest` job (ceph-nix #42) runs the cephadm and mgr cephadm unit tests on the patched source: the tests
+  of 0002, 0003, 0006-0011 and 0015-0017, the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
+  0014's two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by
+  the ceph-host VM test) are not run by it. The functional tests (`tests/cephadm.sh`, VM tests) deploy with the patched
+  cephadm and run OSDs with the patched code.
 - Header: every numbered patch starts with a `#` header that names its upstream (`Upstream:`) or says `Own patch`, why
   it is carried (`Why:`), how it is tested or why not (`Test:`), and `Drop when:`. The `patch-tracking` check (ADR 0018)
   fails on a missing upstream, test or drop condition and warns on a missing `Why:` (four older headers have none;
@@ -92,8 +95,13 @@ Rules:
   contains a fix is a patch to drop, an open PR whose commits changed is a patch to regenerate.
 - Dropping: when a Ceph bump (`cephSource`) brings a 20.2.x release that contains a fix, remove its patch in the same
   change; a patch that no longer applies fails the build, which is the reminder.
-- Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` and Umbrella's a new `v21.2.0-<n>` (ADR 0013).
-- Umbrella carries the patches marked in the table above (`umbrellaBackports` in `default.nix`, each track's list explicit). Where 21.2.0 moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied instead of the Tentacle file; the fix is the same. Checked against the 21.2.0 sources: each patch applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is not in these lists; 0005, 0009, 0010, 0012, 0013 and 0014 are on both tracks too (Tentacle through `tentacleBackports`, Umbrella through `umbrellaBackports` or `deviceLightPatches`).
+- Release identity: patches change the `ceph-src` store path, so the next release is a new `v20.2.5-<n>` and
+  Umbrella's a new `v21.2.0-<n>` (ADR 0013).
+- Umbrella carries the patches marked in the table above (`umbrellaBackports` in `default.nix`, each track's list
+  explicit). Where 21.2.0 moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied
+  instead of the Tentacle file; the fix is the same. Checked against the 21.2.0 sources: each patch applies with
+  `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
+  not in these lists; 0005, 0009, 0010, 0012 and 0013-0017 are the same file on both tracks.
 
 ## Consequences
 

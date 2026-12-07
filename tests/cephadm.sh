@@ -581,12 +581,10 @@ wait_for 180 "all blinkers gone" no_blinker
 wait_for 120 "no container service" services_are 0 || { tbx ceph orch ls container; exit 1; }
 light off --all
 
-# the mgr's own dispatch (ssh to the host, rendered template), when a device the mgr knows has a location. Its disk is
-# one of the cluster's loop devices: give that one a by-id link too.
-# not an NVMe disk: it has no activity LED, so device-light refuses it (checked below)
-# The mgr only knows disks with a device id: here the runner's NVMe disk, which has no activity LED, so device-light
-# refuses it (checked first). The dispatch itself (mgr -> ssh -> cephadm shell -> rendered template -> blinker) is
-# tested with that devid and a command that names the loop device's by-id link instead of the NVMe disk.
+# The mgr's own dispatch (ssh to the host, rendered template), for a device the mgr knows with a location. The mgr
+# only knows disks with a device id: here the runner's NVMe disk, which has no activity LED, so device-light refuses it
+# (checked first). The dispatch itself (mgr -> ssh -> cephadm shell -> rendered template -> blinker) is tested with
+# that devid and a command that names the loop device's by-id link instead of the NVMe disk.
 devid=$(tbx ceph device ls -f json | jq -r '[.[] | select((.location | length) > 0)][0].devid // empty')
 nvme=$(tbx ceph device ls -f json | jq -r '[.[].location[]? | select(.dev | startswith("nvme"))][0].dev // empty')
 if [ -n "$nvme" ]; then
@@ -607,7 +605,7 @@ dispatch_failed() { # dispatch_failed on|off: the mgr's error, then the same com
 if [ -n "$devid" ]; then
 	# the mgr reads the global key first and the per-host one only when that is unset (template.py), so replace the global
 	tbx ceph config-key set mgr/cephadm/blink_device_light_cmd "/usr/libexec/ceph-nix/device-light {{ 'on' if on else 'off' }} {{ ident_fault }} '$idlink'"
-	# the orchestrator prints the blink command's result, or None when it raised (the error is only in the mgr log)
+	# the orchestrator prints the blink command's result (a failure is an error with its stderr: patch 0014, E1 below)
 	echo "ceph device light on $devid"
 	out=$(tbx ceph device light on "$devid")
 	echo "$out"
