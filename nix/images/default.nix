@@ -19,6 +19,8 @@ let
     let
       python = ceph.pythonEnv.python;
       cephadm = pkgs.callPackage ../pkgs/cephadm.nix { inherit ceph; };
+      # CLI tools for hosts (ceph, rados, rbd, osdmaptool, crushtool, mount.ceph): the same Ceph build, a small closure
+      ceph-client = pkgs.callPackage ../pkgs/ceph-client.nix { inherit ceph; };
       # not in the image: CI runs it from outside, bind-mounted (tests/cpu.sh)
       smoke = pkgs.callPackage ../pkgs/ceph-smoke.nix { inherit ceph; };
       nfs-ganesha = import ../pkgs/nfs-ganesha.nix {
@@ -38,6 +40,7 @@ let
     {
       inherit
         cephadm
+        ceph-client
         smoke
         ledmon
         libstoragemgmt
@@ -75,6 +78,7 @@ let
   # the attributes of a track under its suffix
   named = suffix: t: {
     "cephadm-${suffix}" = t.cephadm;
+    "ceph-client-${suffix}" = t.ceph-client;
     "ceph-smoke-${suffix}" = t.smoke;
     "ledmon-${suffix}" = t.ledmon;
     "libstoragemgmt-${suffix}" = t.libstoragemgmt;

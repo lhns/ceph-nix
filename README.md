@@ -52,6 +52,11 @@ Not verified:
 `/etc/systemd/system` overlay, the FHS paths cephadm needs, SSH for the orchestrator and the Ceph firewall ports.
 Compose it with your own base (it does not bring networking, a bootloader or users).
 
+`client.enable` (default true) also puts the CLI tools on the host: `ceph`, `rados`, `rbd`, `osdmaptool`, `crushtool`,
+`monmaptool` and `mount.ceph` (for `fileSystems` of type `ceph` too), from `packages.x86_64-linux.ceph-client-tentacle` or
+`-umbrella`. That is the image's Ceph build (no second build), without the daemons, the mgr and their python. Keyrings
+and `/etc/ceph` are yours. The test is `nix build .#test-ceph-client`.
+
 ```nix
 {
   imports = [ ceph-nix.nixosModules.ceph-host ];
@@ -60,6 +65,7 @@ Compose it with your own base (it does not bring networking, a bootloader or use
     orchestratorKeys = [ "ssh-ed25519 AAAA... cluster" ]; # allowed to log in as root
     image = "ghcr.io/lhns/ceph-nix:...";      # required: pin by digest, same Ceph release as the host's cephadm
     cephadmPackage = ceph-nix.packages.x86_64-linux.cephadm-tentacle.host; # required: cephadm-umbrella.host for Umbrella
+    client.package = ceph-nix.packages.x86_64-linux.ceph-client-tentacle; # required: ceph-client-umbrella for Umbrella
     # clientKernelModules = true;           # rbd/ceph kernel modules, for hosts that map or mount
   };
 }

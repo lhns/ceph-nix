@@ -128,6 +128,7 @@ let
       enable = true;
       inherit image;
       cephadmPackage = cephadm.host;
+      client.package = packages."ceph-client-${track}";
       orchestratorKeys = [ keys.snakeOilPublicKey ];
     };
     virtualisation.containers.registries.insecure = [ registry ];
