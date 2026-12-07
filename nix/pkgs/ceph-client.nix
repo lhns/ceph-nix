@@ -11,7 +11,8 @@ runCommand "ceph-client-${ceph.version}"
     # the whole point: a small closure; `out` would pull in the mgr, the OSD and their python
     disallowedReferences = [ ceph.out ];
     passthru = { inherit (ceph) version; };
-    meta = ceph.meta // {
+    # ceph's outputsToInstall names outputs this package lacks
+    meta = removeAttrs ceph.meta [ "outputsToInstall" ] // {
       description = "Ceph command line tools and mount.ceph, from the image's Ceph build";
     };
   }
