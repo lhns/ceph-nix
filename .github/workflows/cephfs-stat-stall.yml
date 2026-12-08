@@ -1,0 +1,71 @@
+# Measurement run of nix/tests/cephfs-stat-stall.nix; its $out (results.json, MDS log) is uploaded as an artifact.
+# `patched` runs the same test against another ref's Ceph (e.g. a branch carrying ceph/ceph#73192), built here.
+name: cephfs-stat-stall
+on:
+  workflow_dispatch:
+  push:
+    branches: [test/cephfs-stat-stall]
+    paths:
+      - nix/tests/cephfs-stat-stall.nix
+      - nix/tests/cephfs-stat-stall/**
+      - .github/workflows/cephfs-stat-stall.yml
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: unpatched
+            ceph_ref: ""
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+          df -h /
+      - name: KVM for NixOS VM tests
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm && sudo udevadm settle
+          [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm
+          test -w /dev/kvm
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        with:
+          extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
+      - if: matrix.ceph_ref == ''
+        uses: ./.github/actions/ceph-build
+        with:
+          track: tentacle
+          save: false
+      - name: run the test
+        env:
+          CEPH_REF: ${{ matrix.ceph_ref }}
+        run: |
+          if [ -z "$CEPH_REF" ]; then
+            nix build -L -o result .#test-cephfs-stat-stall
+          else
+            # the other ref's Ceph (built here if no cache has it), this branch's test
+            nix build -L -o result --impure --expr "
+              let
+                here = builtins.getFlake (toString ./.);
+                other = builtins.getFlake \"$CEPH_REF\";
+              in
+              import ./nix/tests/cephfs-stat-stall.nix {
+                pkgs = here.inputs.nixpkgs.legacyPackages.x86_64-linux;
+                self = here;
+                ceph = other.packages.x86_64-linux.ceph-tentacle;
+              }"
+          fi
+          cp -rL result out
+          python3 -c 'import json,sys; [print(p["tag"], json.dumps(p["summary"]), json.dumps(p["perf_delta"])) for p in json.load(open("out/results.json"))["phases"]]' | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cephfs-stat-stall-${{ matrix.variant }}
+          path: out
+          retention-days: 14

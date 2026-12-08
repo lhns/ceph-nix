@@ -50,6 +50,8 @@
             ;
         };
         test-ceph-cpu = import ./nix/tests/ceph-cpu.nix { inherit pkgs self; };
+        # Measurement of the cross-client stat stall on the MDS tick (.github/workflows/cephfs-stat-stall.yml).
+        test-cephfs-stat-stall = import ./nix/tests/cephfs-stat-stall.nix { inherit pkgs self; };
         # The host's CLI tools (client.enable), per track; needs the Ceph build like the others, but boots one small VM.
         test-ceph-client = import ./nix/tests/ceph-client.nix { inherit pkgs self; };
         test-ceph-client-umbrella = import ./nix/tests/ceph-client.nix {
