@@ -1,10 +1,10 @@
 # Measurement of the cross-client CephFS stat stall (tracker 82218/83641, ceph/ceph#73192 and #74245): a writer leaves
 # dirty pages, another kernel client stats the file, and the MDS answers only after its next tick flushes the journal.
-# One server VM (mon, one OSD on a file, one MDS, no cephx, no mgr) and two client VMs with kernel 6.12, the
+# One server VM (mon, one memstore OSD, one MDS, no cephx, no mgr) and two client VMs with kernel 6.12, the
 # production writer's kernel, and default dirty writeback (3000/500). Workloads per mds_tick_interval (5, 1, 10):
 # #74245's write-and-rename reproducer and the production age case (20 x 1 MB, 10 s idle, stat each). The test reports
 # latencies and MDS counters in $out/results.json and keeps the MDS log (debug_mds 10); it fails only when
-# stallThreshold is set and the worst stat of the rename workload at the default tick reaches it.
+# stallThreshold is set and the worst stat at the default tick (5 s) reaches it.
 {
   pkgs,
   self,
@@ -77,11 +77,10 @@ pkgs.testers.runNixOSTest {
       osd_crush_chooseleaf_type = 0
       log_file = /var/log/ceph/$cluster-$name.log
 
+      # in memory: the VM disk's flushes stalled a bluestore kv_commit for 5.9 s in the first run
       [osd]
-      osd_objectstore = bluestore
-      bluestore_block_create = true
-      bluestore_block_size = 4294967296
-      osd_memory_target = 939524096
+      osd_objectstore = memstore
+      memstore_device_bytes = 1073741824
 
       [mds]
       debug_mds = 10

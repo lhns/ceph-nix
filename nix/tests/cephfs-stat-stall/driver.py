@@ -1,5 +1,5 @@
 # Test script of cephfs-stat-stall.nix (NixOS test driver; `P` holds the parameters from Nix).
-# A one-node cluster (mon, OSD on a file, one MDS, no cephx) and two kernel clients on their own VMs. The writer leaves
+# A one-node cluster (mon, memstore OSD, one MDS, no cephx) and two kernel clients on their own VMs. The writer leaves
 # dirty pages behind, the reader stats the files; per workload: each stat's latency and the MDS counter deltas.
 # The MDS runs with debug_mds/debug_journaler 10; its log is in $out/server-logs.
 import json
@@ -43,6 +43,10 @@ def summary(durs):
 def mount_clients():
     for m in (writer, reader):
         m.succeed("mkdir -p /mnt/cephfs", f"mount -t ceph {SRV}:6789:/ /mnt/cephfs -o name=admin")
+    # A new mount's bdi has almost no share of the background dirty threshold, so the flusher writes its pages back
+    # within ~5 s (seen in the first run: Dirty 0 kB after 10 s). Production's long-lived mount keeps them for up to
+    # dirty_expire (30 s); a guaranteed share restores that without touching the expire/writeback sysctls.
+    writer.succeed("for b in /sys/class/bdi/ceph-*; do echo 50 > $b/min_ratio; done")
 
 
 def umount_clients():
@@ -101,11 +105,21 @@ def age(d):
     """Production benchmark's age case: 20 x 1 MB in 2 s, 10 s idle, then readdir and stat every file."""
     writer.succeed(f"mkdir -p {d}")
     reader.succeed(f"ls {d}")
+    unit = "dirty-" + os.path.basename(d)
+    writer.succeed(f"systemd-run --unit={unit} python3 {LOAD} sample-dirty /tmp/{unit}.txt 30")
     writes = json.loads(writer.succeed(f"python3 {LOAD} write {d} 20 1048576 30 2"))
     time.sleep(10)
     dirty = writer.succeed("grep -E '^(Dirty|Writeback):' /proc/meminfo")
+    caps = writer.succeed("cat /sys/kernel/debug/ceph/*/caps 2>&1 || true")
     stats = json.loads(reader.succeed(f"python3 {LOAD} listat {d}"))
-    return {"stats": stats, "writes": writes, "writer_meminfo_before_stats": dirty}
+    writer.succeed(f"systemctl stop {unit} || true")
+    return {
+        "stats": stats,
+        "writes": writes,
+        "writer_meminfo_before_stats": dirty,
+        "writer_caps_before_stats": caps,
+        "writer_dirty_samples": writer.succeed(f"cat /tmp/{unit}.txt"),
+    }
 
 
 start_all()
@@ -156,8 +170,7 @@ try:
         run(f"age-t{tick}", tick, age)
         umount_clients()
 
-    rename_default = next(p for p in results["phases"] if p["tag"] == f"rename-t{P['ticks'][0]}")
-    results["verdict_input"] = {"rename_default_tick_max": rename_default["summary"]["max"]}
+    results["worst_at_default_tick"] = max(p["summary"]["max"] for p in results["phases"] if p["tick"] == P["ticks"][0])
 finally:
     for m in (server, writer, reader):
         m.execute("dmesg > /tmp/dmesg.txt; journalctl -b --no-pager > /tmp/journal.txt")
@@ -169,5 +182,5 @@ finally:
         json.dump(results, f, indent=1)
 
 if P["stallThreshold"] is not None:
-    worst = results["verdict_input"]["rename_default_tick_max"]
-    assert worst < P["stallThreshold"], f"rename workload: worst stat {worst:.3f} s >= {P['stallThreshold']} s"
+    worst = results["worst_at_default_tick"]
+    assert worst < P["stallThreshold"], f"worst stat at the default tick {worst:.3f} s >= {P['stallThreshold']} s"

@@ -3,6 +3,7 @@
 load.py stat PATH...                      stat each path, timed
 load.py listat DIR                        readdir, then stat every entry (f0, f1, ... in order), timed
 load.py write DIR N SIZE CHUNKS SPAN      N files of SIZE bytes in CHUNKS writes each, spread over SPAN seconds
+load.py sample-dirty OUT SECONDS          Dirty/Writeback of /proc/meminfo every 0.25 s into OUT (JSON lines)
 """
 
 import json
@@ -44,6 +45,16 @@ def main():
             os.close(fd)
             res.append({"i": i, "t": time.time(), "dur": time.monotonic() - t0})
             time.sleep(max(0.0, span / n - (time.monotonic() - t0)))
+    elif cmd == "sample-dirty":
+        end = time.monotonic() + float(sys.argv[3])
+        with open(sys.argv[2], "w") as out:
+            while time.monotonic() < end:
+                m = dict(line.split(":", 1) for line in open("/proc/meminfo"))
+                kb = {k: int(m[k].split()[0]) for k in ("Dirty", "Writeback")}
+                out.write(json.dumps({"t": time.time(), **kb}) + "\n")
+                out.flush()
+                time.sleep(0.25)
+        return
     else:
         sys.exit("unknown command " + cmd)
     print(json.dumps(res))
