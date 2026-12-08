@@ -71,7 +71,7 @@ Audit of 2026-11: `ceph.spec.in` at each image's `CEPH_SHA1` (Tentacle v20.2.4 `
 - Source patches (ADR 0015; Umbrella carries 0001, 0005-0012 and 0018 as marked there): the purged-snaps scrub rewrite
   (ceph/ceph#72544), the cephadm OSD redeploy/reconfig `ok-to-stop` check (#71640), the cephadm crash directory owner
   (#66559), the OSD/MDS key rotation only for insecure keys (#71810), the MDS abort on a stale snap dentry of a purging
-  inode (#73152), the MDS cow of old_inodes no snapshot references (open #72447, 0018), and seven patches of our own
+  inode (#73152), the MDS cow of old_inodes no snapshot references (open #72447, 0018), the MDS log flush when a file update blocks other requests or clients (open #73192, 0019), and seven patches of our own
   (0006-0012: mgmt-gateway nginx temp paths, ports and dashboard upstreams, the OSD stop timeout during key rotation,
   `crash post` input check, the NFS RGW key at fence, ceph-exporter skipping every socket whose name contains `mgr`
   instead of only mgr daemons'). Behaviour that upstream's images lack; not visible to the file-tree, python and
