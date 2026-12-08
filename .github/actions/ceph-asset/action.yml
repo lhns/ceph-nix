@@ -44,10 +44,11 @@ runs:
         HASH: ${{ steps.key.outputs.hash }}
         DIR: ${{ steps.key.outputs.dir }}
         MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+        BASE: ${{ steps.key.outputs.base }}
         OUT: ${{ inputs.out }}
       run: |
         if [ -z "$MATCHED" ]; then
-          echo "::error::no Actions cache entry ${{ steps.key.outputs.base }}* for the release (evicted after 7 days unused?); re-run ceph.yml for this commit so it saves one, then release again. Ceph is not rebuilt here."
+          echo "::error::no Actions cache entry $BASE* for the release (evicted after 7 days unused?); re-run ceph.yml for this commit so it saves one, then release again. Ceph is not rebuilt here."
           exit 1
         fi
         echo "restored $MATCHED"

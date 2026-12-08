@@ -37,6 +37,9 @@ nixpkgs to the revision in this repo's `flake.lock` and makes the input follow i
   for a pin without an asset.
 - Releases before the first one with assets (up to `v20.2.5-6`, `v21.2.0-6`) have none and never will: Ceph does not
   build bit for bit reproducibly (0013), so an old release's paths cannot be re-exported.
-- A rebuilt-from-source Ceph and the asset differ in bytes but not in store path (the cache keeps more than one entry
-  per derivation, and the asset comes from the newest, not necessarily the one the image was built from).
+- The asset comes from the newest cache entry for the derivation, which is not necessarily the build the released image
+  contains: Ceph is not bit-reproducible (0013), so two builds of one derivation differ in bytes, not in store path.
+  That does not matter for ceph-hosts: it needs the same derivation and output paths, and takes only `cephadm` and
+  `ceph-client` from the closure; its daemons run from the container image. A consumer that needs the image's exact
+  Ceph bytes must take them from the image.
 - The release depends on the cache entry being alive when it runs (7 days after its last use, 0010).

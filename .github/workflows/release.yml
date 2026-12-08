@@ -394,7 +394,7 @@ jobs:
           assets=()
           [ ! -d release-assets ] || assets=(release-assets/*)
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            # a repair run: the release was created by a run that failed before its assets were up
+            # a racing or repeated run of the same release: make sure the assets are there
             [ ${#assets[@]} -eq 0 ] || gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
             echo "release $tag already exists"; exit 0
           fi
