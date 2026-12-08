@@ -20,6 +20,9 @@ jobs:
         include:
           - variant: unpatched
             ceph_ref: ""
+          # feat/mds-flush-unstable-lock: patch 0019 (ceph/ceph#73192); Ceph is built from source in this job (~2 h)
+          - variant: patched-0019
+            ceph_ref: github:lhns/ceph-nix/acfbdeb306ec9bcda46ac7b2e6dc54d13715caf2
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
