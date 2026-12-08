@@ -3,8 +3,9 @@
 # One server VM (mon, one memstore OSD, one MDS, no cephx, no mgr) and two client VMs with kernel 6.12, the
 # production writer's kernel, and default dirty writeback (3000/500). Workloads per mds_tick_interval (5, 1, 10):
 # #74245's write-and-rename reproducer and the production age case (20 x 1 MB, 10 s idle, stat each). The test reports
-# latencies and MDS counters in $out/results.json and keeps the MDS log (debug_mds 10); it fails only when
-# stallThreshold is set and the worst stat at the default tick (5 s) reaches it.
+# latencies and MDS counters in $out/results.json and keeps the MDS log (debug_mds 10). It fails when the writer
+# lacks dirty pages or Fb caps before the age stats (no vacuous pass), or when the worst age stat at the default tick
+# (5 s) reaches stallThreshold. Unpatched Ceph stalls 5.00 s there, with patch 0019 0.04 s (run 48097856362).
 {
   pkgs,
   self,
@@ -13,7 +14,7 @@
   # the Ceph package under test; default: the track's package of this flake
   ceph ? self.packages.x86_64-linux."ceph-${track}",
   # seconds, or null to measure only
-  stallThreshold ? null,
+  stallThreshold ? 1.0,
   rounds ? 30,
 }:
 let

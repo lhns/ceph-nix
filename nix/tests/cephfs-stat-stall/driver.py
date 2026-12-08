@@ -4,12 +4,16 @@
 # The MDS runs with debug_mds/debug_journaler 10; its log is in $out/server-logs.
 import json
 import os
+import re
 import statistics
 import time
 
 SRV = P["ips"]["server"]
 LOAD = P["load"]
 results = {"params": P, "phases": []}
+# of the age workload's 20 MB in 20 files
+MIN_DIRTY_KB = 10240
+MIN_FB_CAPS = 10
 
 
 def perf():
@@ -111,6 +115,12 @@ def age(d):
     time.sleep(10)
     dirty = writer.succeed("grep -E '^(Dirty|Writeback):' /proc/meminfo")
     caps = writer.succeed("cat /sys/kernel/debug/ceph/*/caps 2>&1 || true")
+    # Precondition: the writer still holds dirty pages and Fb (buffer) caps; otherwise the stats cannot stall and a
+    # pass would prove nothing.
+    dirty_kb = int(re.search(r"^Dirty:\s+(\d+) kB", dirty, re.M).group(1))
+    fb_caps = len(re.findall(r"^0x\S+\s+\d+\s+\S*F[sxcrwbal]*b", caps, re.M))
+    assert dirty_kb >= MIN_DIRTY_KB, f"writer has only {dirty_kb} kB dirty before the stats: {dirty!r}"
+    assert fb_caps >= MIN_FB_CAPS, f"writer holds Fb on {fb_caps} files before the stats: {caps!r}"
     stats = json.loads(reader.succeed(f"python3 {LOAD} listat {d}"))
     writer.succeed(f"systemctl stop {unit} || true")
     return {
@@ -170,7 +180,9 @@ try:
         run(f"age-t{tick}", tick, age)
         umount_clients()
 
-    results["worst_at_default_tick"] = max(p["summary"]["max"] for p in results["phases"] if p["tick"] == P["ticks"][0])
+    results["worst_age_at_default_tick"] = next(
+        p["summary"]["max"] for p in results["phases"] if p["tag"] == f"age-t{P['ticks'][0]}"
+    )
 finally:
     for m in (server, writer, reader):
         m.execute("dmesg > /tmp/dmesg.txt; journalctl -b --no-pager > /tmp/journal.txt")
@@ -182,5 +194,5 @@ finally:
         json.dump(results, f, indent=1)
 
 if P["stallThreshold"] is not None:
-    worst = results["worst_at_default_tick"]
-    assert worst < P["stallThreshold"], f"worst stat at the default tick {worst:.3f} s >= {P['stallThreshold']} s"
+    worst = results["worst_age_at_default_tick"]
+    assert worst < P["stallThreshold"], f"worst age stat at the default tick {worst:.3f} s >= {P['stallThreshold']} s"
