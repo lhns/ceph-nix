@@ -1,11 +1,9 @@
-# Measurement of the cross-client CephFS stat stall (tracker 82218/83641, ceph/ceph#73192 and #74245): a writer leaves
-# dirty pages, another kernel client stats the file, and the MDS answers only after its next tick flushes the journal.
-# One server VM (mon, one memstore OSD, one MDS, no cephx, no mgr) and two client VMs with kernel 6.12, the
-# production writer's kernel, and default dirty writeback (3000/500). Workloads per mds_tick_interval (5, 1, 10):
-# #74245's write-and-rename reproducer and the production age case (20 x 1 MB, 10 s idle, stat each). The test reports
-# latencies and MDS counters in $out/results.json and keeps the MDS log (debug_mds 10). It fails when the writer
-# lacks dirty pages or Fb caps before the age stats (no vacuous pass), or when the worst age stat at the default tick
-# (5 s) reaches stallThreshold. Unpatched Ceph stalls 5.00 s there, with patch 0019 0.04 s (run 48097856362).
+# The cross-client CephFS stat stall (tracker 82218/83641, ceph/ceph#73192 and #74245, patch 0019): a writer leaves
+# dirty pages, another kernel client stats the files, and an unpatched MDS answers only after its next tick flushes the
+# journal. One server VM (mon, one memstore OSD, one MDS, no cephx, no mgr) and two client VMs with kernel 6.12, the
+# production writer's kernel, and default dirty writeback. Fails when the writer lacks dirty pages or Fb caps before the
+# stats (no vacuous pass), or when the worst stat reaches stallThreshold. Unpatched Ceph stalls 5.00 s, with patch 0019
+# 0.04 s.
 {
   pkgs,
   self,
@@ -15,7 +13,6 @@
   ceph ? self.packages.x86_64-linux."ceph-${track}",
   # seconds, or null to measure only
   stallThreshold ? 1.0,
-  rounds ? 30,
 }:
 let
   inherit (pkgs) lib;
@@ -25,15 +22,10 @@ let
     reader = "192.168.1.12";
   };
   params = {
-    inherit ips rounds stallThreshold;
+    inherit ips stallThreshold;
     fsid = "066ae264-2a5d-4729-8001-6ad265f50b03";
     osdUuid = "55ba2294-3e24-478f-bee0-9dca4c231dd9";
     load = "${./cephfs-stat-stall/load.py}";
-    ticks = [
-      5
-      1
-      10
-    ];
   };
   net = ip: {
     networking.interfaces.eth1.ipv4.addresses = lib.mkForce [
@@ -82,10 +74,6 @@ pkgs.testers.runNixOSTest {
       [osd]
       osd_objectstore = memstore
       memstore_device_bytes = 1073741824
-
-      [mds]
-      debug_mds = 10
-      debug_journaler = 10
     '';
   };
   nodes.writer = client ips.writer;
