@@ -54,6 +54,7 @@ complete releases.
 - A failed run leaves a draft (or just the pushed image). Plan treats only a published release as existing, looked up
   through the releases list (`draft == false`), so the next run repairs it: publish finds the draft, uploads the assets
   again (`--clobber`) and publishes. The image push and the notes are not redone.
+  gh finds a draft by its tag; two drafts for one tag make that ambiguous, so publish fails until one is deleted.
 - Readers see only published releases: drafts are hidden from tokens without push access and from `releases/tags`
   lookups, such as ceph-hosts' asset lookup, and the git tag does not exist yet. The ghcr tag is pushed before the
   release, as before; the tag-based patch list of the next release falls back to "no change list" if the previous one

@@ -226,9 +226,9 @@ jobs:
           repair=false
           if [ "$changed" = false ]; then
             # an earlier run pushed the image and failed before the release was published: finish that one. A draft
-            # (assets not all uploaded, no git tag yet) does not count as a release; gh would show it, the list API
-            # says draft.
-            if ! found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            # (assets not all uploaded, no git tag yet) does not count as a release. One array per page, hence the
+            # per-item filter.
+            if ! found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
               --jq ".[] | select(.tag_name == \"$newest\" and .draft == false) | .id" 2>err.log); then
               cat err.log; echo "::error::cannot look up the release $newest"; exit 1
             fi
@@ -397,19 +397,20 @@ jobs:
           [ ! -d release-assets ] || assets=(release-assets/*)
           # The release is created as a draft, gets all assets, then is published (which creates the git tag at
           # SOURCE_SHA). A run that dies in between leaves a draft: plan sees no published release and repairs it, and
-          # this step completes the draft. A published release is final, assets and all.
-          rel=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq ".[] | select(.tag_name == \"$tag\") | \"\(.id) \(.draft)\"")
-          read -r _ draft <<<"$rel"
-          if [ "${draft:-}" = false ]; then
-            # a racing or repeated run of the same release: make sure the assets are there
-            [ ${#assets[@]} -eq 0 ] || gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
-            echo "release $tag already exists"; exit 0
+          # this step completes the draft. gh finds a draft by its tag (GraphQL), but picks one of several, so more
+          # than one is an error. The list API is paginated: one array per page, hence the per-item jq filter.
+          states=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$tag\") | .draft")
+          published=$(grep -cx false <<<"$states" || true)
+          drafts=$(grep -cx true <<<"$states" || true)
+          if [ "$published" -eq 0 ] && [ "$drafts" -gt 1 ]; then
+            echo "::error::$drafts draft releases for $tag; delete the extra ones"; exit 1
           fi
-          if [ -n "${draft:-}" ]; then
-            echo "completing the draft release $tag of an earlier run"
+          if [ "$published" -gt 0 ] || [ "$drafts" -eq 1 ]; then
+            # a racing or repeated run, or the draft of a failed one: make sure the assets are there
             [ ${#assets[@]} -eq 0 ] || gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
           fi
+          if [ "$published" -gt 0 ]; then echo "release $tag already exists"; exit 0; fi
           {
             echo "Ceph $ver, track \`$package\`, built from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$SOURCE_SHA"
             echo
@@ -431,7 +432,7 @@ jobs:
             echo
             cat patches.md
           } > notes.md
-          if [ -z "${draft:-}" ]; then
+          if [ "$drafts" -eq 0 ]; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$SOURCE_SHA" --title "$tag" --notes-file notes.md "${assets[@]}"
           fi
           # publishing creates the git tag at SOURCE_SHA unless it exists
