@@ -188,6 +188,7 @@ jobs:
           cfg=$(tar -xOf image.tar manifest.json | jq -r '.[0].Config')
           tar -xOf image.tar "$cfg" > config.json
       - name: plan
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE: ${{ matrix.package }}
@@ -250,6 +251,7 @@ jobs:
             echo "nixpkgs=$(lock nixpkgs)"
           } | tee plan.env
           printf '%s' "$companions" > companions.txt
+          echo "changed=$changed" >>"$GITHUB_OUTPUT"
           {
             echo "### $PACKAGE"
             if [ "$changed" = true ]; then
@@ -267,7 +269,9 @@ jobs:
         with:
           ref: ${{ needs.gate.outputs.head }}
           path: tools
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            .github/actions/ceph-asset
       - name: source patches
         env:
           TRACK: ${{ matrix.track }}
@@ -295,6 +299,13 @@ jobs:
           fi
           python3 tools/scripts/ceph_patches.py notes --root . --lists patches.json --track "$TRACK" "${args[@]}" | tee patches.md
           { echo; cat patches.md; } >>"$GITHUB_STEP_SUMMARY"
+      # The Ceph build as release assets (ADR 0019), taken from the Actions cache entry of the ceph run: never a build.
+      # The action comes from main's head like the scripts; it runs in the checkout of the image's commit.
+      - name: Ceph store export
+        if: env.CAN_PUBLISH == 'true' && steps.plan.outputs.changed == 'true'
+        uses: ./tools/.github/actions/ceph-asset
+        with:
+          track: ${{ matrix.track }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.CAN_PUBLISH == 'true'
         with:
@@ -303,6 +314,9 @@ jobs:
             plan.env
             companions.txt
             patches.md
+            release-assets
+          if-no-files-found: warn
+          compression-level: 0 # the assets are zstd already
           retention-days: 1
 
   publish:
@@ -377,7 +391,11 @@ jobs:
           else
             cat err.log; echo "::error::cannot look up $REGISTRY_IMAGE:$tag"; exit 1
           fi
+          assets=()
+          [ ! -d release-assets ] || assets=(release-assets/*)
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # a racing or repeated run of the same release: make sure the assets are there
+            [ ${#assets[@]} -eq 0 ] || gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
             echo "release $tag already exists"; exit 0
           fi
           {
@@ -393,6 +411,7 @@ jobs:
             echo "- image identity (config without the revision label and layer digests; decides a new release): \`$identity\`"
             echo "- nixpkgs: \`$nixpkgs\`"
             echo "- previous release of this Ceph version: $newest"
+            echo "- Ceph build for ceph-hosts and others: \`ceph-store-*.json\` (manifest) and \`ceph-store-*.nar.zst*\` (ADR 0019)"
             echo
             echo "Companion versions (flake packages):"
             echo
@@ -401,7 +420,7 @@ jobs:
             cat patches.md
           } > notes.md
           # creates the git tag at SOURCE_SHA unless it exists
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "$tag" --notes-file notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "$tag" --notes-file notes.md "${assets[@]}"
           {
             echo "### Published $tag"
             echo "\`$REGISTRY_IMAGE@$manifest\`"

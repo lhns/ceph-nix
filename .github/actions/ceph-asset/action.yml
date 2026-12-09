@@ -1,0 +1,97 @@
+name: ceph-asset
+description: >-
+  Packs the Ceph build of a track as release assets (ADR 0019): the store paths of ceph-<track> that cache.nixos.org
+  does not serve, as one nix-store --export stream (zstd), and a manifest. Takes them from the Actions cache entry the
+  ceph workflow saved (ADR 0011), so Ceph is never built here; fails if there is none. Run after Nix is installed, in a
+  checkout of the commit the image was built from.
+inputs:
+  track:
+    description: tentacle or umbrella
+    required: true
+  out:
+    description: directory (relative to the workspace) for the assets
+    default: release-assets
+runs:
+  using: composite
+  steps:
+    - name: derivation and cache key
+      id: key
+      shell: bash # with pipefail
+      env:
+        TRACK: ${{ inputs.track }}
+      run: |
+        drv=$(nix path-info --derivation ".#ceph-$TRACK")
+        hash=${drv#/nix/store/}
+        hash=${hash%%-*}
+        echo "drv=$drv" | tee -a "$GITHUB_OUTPUT"
+        echo "hash=$hash" | tee -a "$GITHUB_OUTPUT"
+        # the entries of the ceph-build action: ceph-<track>-<hash>-<run>-<attempt>; the prefix is unambiguous
+        echo "base=ceph-$TRACK-$hash" | tee -a "$GITHUB_OUTPUT"
+        echo "dir=$RUNNER_TEMP/ceph-$TRACK-cache" | tee -a "$GITHUB_OUTPUT"
+    - name: restore the Nix cache of Ceph
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.dir }}
+        # never saved: only the restore key matches
+        key: ${{ steps.key.outputs.base }}-release-assets
+        restore-keys: ${{ steps.key.outputs.base }}
+    - name: check the entry and write the assets
+      shell: bash # with pipefail
+      env:
+        TRACK: ${{ inputs.track }}
+        DRV: ${{ steps.key.outputs.drv }}
+        HASH: ${{ steps.key.outputs.hash }}
+        DIR: ${{ steps.key.outputs.dir }}
+        MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+        BASE: ${{ steps.key.outputs.base }}
+        OUT: ${{ inputs.out }}
+      run: |
+        if [ -z "$MATCHED" ]; then
+          echo "::error::no Actions cache entry $BASE* for the release (evicted after 7 days unused?); re-run ceph.yml for this commit so it saves one, then release again. Ceph is not rebuilt here."
+          exit 1
+        fi
+        echo "restored $MATCHED"
+        ls -l "$DIR"
+        zstd -t "$DIR/keep.nar.zst"
+        # Prove the entry is enough: import it the way a consumer will and let Nix say nothing is left to build.
+        xargs -a "$DIR/subst.txt" nix-store --realise >/dev/null
+        zstd -dc "$DIR/keep.nar.zst" | nix-store --import >/dev/null
+        nix build --dry-run ".#ceph-$TRACK^*" 2>&1 | tee "$RUNNER_TEMP/asset-dry.log"
+        if grep -q 'will be built' "$RUNNER_TEMP/asset-dry.log"; then
+          echo "::error::the cache entry $MATCHED does not hold all of ceph-$TRACK; re-run ceph.yml so it saves a complete one"
+          exit 1
+        fi
+        outs=$(nix build --no-link --print-out-paths ".#ceph-$TRACK^*")
+        version=$(nix eval --raw ".#ceph-$TRACK.version")
+
+        mkdir -p "$OUT"
+        name=ceph-store-$TRACK-$HASH
+        # GitHub's limit is 2 GiB per release asset; split below it (the manifest lists the parts, in order)
+        max=$((1900 * 1024 * 1024))
+        size=$(stat -c %s "$DIR/keep.nar.zst")
+        if [ "$size" -le "$max" ]; then
+          cp "$DIR/keep.nar.zst" "$OUT/$name.nar.zst"
+        else
+          split -d -a 2 -b "$max" "$DIR/keep.nar.zst" "$OUT/$name.nar.zst.part-"
+        fi
+        for f in "$OUT/$name".nar.zst*; do
+          jq -n --arg n "$(basename "$f")" --argjson s "$(stat -c %s "$f")" --arg h "$(sha256sum "$f" | cut -d' ' -f1)" \
+            '{name: $n, size: $s, sha256: $h}'
+        done | jq -s . >"$RUNNER_TEMP/files.json"
+        # store paths: the outputs, the paths in the stream, the paths cache.nixos.org serves (to be substituted first)
+        jq -n --arg track "$TRACK" --arg version "$version" --arg drv "$DRV" --arg hash "$HASH" \
+          --arg run "$GITHUB_RUN_ID" \
+          --arg outs "$outs" --rawfile keep "$DIR/keep.txt" --rawfile subst "$DIR/subst.txt" \
+          --slurpfile files "$RUNNER_TEMP/files.json" \
+          '{schema: 1, track: $track, version: $version, drv: $drv, drvHash: $hash, run: $run,
+            format: "nix-store --export | zstd; parts concatenated in order",
+            outputs: ($outs | split("\n") | map(select(. != ""))),
+            keep: ($keep | split("\n") | map(select(. != ""))),
+            substitute: ($subst | split("\n") | map(select(. != ""))),
+            files: $files[0]}' >"$OUT/$name.json"
+        {
+          echo "### Ceph $TRACK $version release assets (derivation hash \`$HASH\`, from \`$MATCHED\`)"
+          echo
+          ls -l "$OUT" | sed 's/^/    /'
+        } | tee -a "$GITHUB_STEP_SUMMARY"
