@@ -43,3 +43,18 @@ nixpkgs to the revision in this repo's `flake.lock` and makes the input follow i
   `ceph-client` from the closure; its daemons run from the container image. A consumer that needs the image's exact
   Ceph bytes must take them from the image.
 - The release depends on the cache entry being alive when it runs (7 days after its last use, 0010).
+
+## Amendment: draft first, publish last
+
+A release whose asset upload failed after `gh release create` counted as existing on the next run, so the assets were
+never attached. The publish step now creates the release as a draft, uploads all assets, then publishes it
+(`gh release edit --draft=false`). Publishing creates the git tag at the image's commit, so the tag exists only for
+complete releases.
+
+- A failed run leaves a draft (or just the pushed image). Plan treats only a published release as existing, looked up
+  through the releases list (`draft == false`), so the next run repairs it: publish finds the draft, uploads the assets
+  again (`--clobber`) and publishes. The image push and the notes are not redone.
+- Readers see only published releases: drafts are hidden from tokens without push access and from `releases/tags`
+  lookups, such as ceph-hosts' asset lookup, and the git tag does not exist yet. The ghcr tag is pushed before the
+  release, as before; the tag-based patch list of the next release falls back to "no change list" if the previous one
+  is still a draft.

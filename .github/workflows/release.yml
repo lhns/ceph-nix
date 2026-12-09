@@ -225,18 +225,20 @@ jobs:
           tag="v$ver-$n"
           repair=false
           if [ "$changed" = false ]; then
-            # an earlier run pushed the image and failed before the git tag and the release: finish that one
-            if err=$(gh release view "$newest" --repo "$GITHUB_REPOSITORY" 2>&1 >/dev/null); then
-              :
-            elif grep -qi 'not found' <<<"$err"; then
+            # an earlier run pushed the image and failed before the release was published: finish that one. A draft
+            # (assets not all uploaded, no git tag yet) does not count as a release; gh would show it, the list API
+            # says draft.
+            if ! found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+              --jq ".[] | select(.tag_name == \"$newest\" and .draft == false) | .id" 2>err.log); then
+              cat err.log; echo "::error::cannot look up the release $newest"; exit 1
+            fi
+            if [ -z "$found" ]; then
               pushed=$(skopeo inspect --raw "docker://$REGISTRY_IMAGE:$newest" | jq -r '.config.digest')
               if [ "$pushed" = "$config_digest" ]; then
                 changed=true; repair=true; tag=$newest
               else
                 echo "::warning::$newest has no GitHub release and was built from another commit; not repaired"
               fi
-            else
-              echo "$err"; echo "::error::cannot look up the release $newest"; exit 1
             fi
           fi
 
@@ -256,7 +258,7 @@ jobs:
             echo "### $PACKAGE"
             if [ "$changed" = true ]; then
               verb="would publish"; [ "$CAN_PUBLISH" = true ] && verb="publishing"
-              [ "$repair" = true ] && verb="$verb (finishing the git tag and release of the pushed image)"
+              [ "$repair" = true ] && verb="$verb (finishing the release of the pushed image)"
               echo "$verb \`$tag\`, config digest \`$config_digest\`, identity \`$ident_new\`, newest existing: \`$newest\`"
             else
               echo "nothing to publish: identical to \`$newest\` (identity \`$ident_new\`, config digest \`$config_digest\`)"
@@ -393,10 +395,20 @@ jobs:
           fi
           assets=()
           [ ! -d release-assets ] || assets=(release-assets/*)
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # The release is created as a draft, gets all assets, then is published (which creates the git tag at
+          # SOURCE_SHA). A run that dies in between leaves a draft: plan sees no published release and repairs it, and
+          # this step completes the draft. A published release is final, assets and all.
+          rel=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$tag\") | \"\(.id) \(.draft)\"")
+          read -r _ draft <<<"$rel"
+          if [ "${draft:-}" = false ]; then
             # a racing or repeated run of the same release: make sure the assets are there
             [ ${#assets[@]} -eq 0 ] || gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
             echo "release $tag already exists"; exit 0
+          fi
+          if [ -n "${draft:-}" ]; then
+            echo "completing the draft release $tag of an earlier run"
+            [ ${#assets[@]} -eq 0 ] || gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
           fi
           {
             echo "Ceph $ver, track \`$package\`, built from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$SOURCE_SHA"
@@ -419,8 +431,11 @@ jobs:
             echo
             cat patches.md
           } > notes.md
-          # creates the git tag at SOURCE_SHA unless it exists
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "$tag" --notes-file notes.md "${assets[@]}"
+          if [ -z "${draft:-}" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$SOURCE_SHA" --title "$tag" --notes-file notes.md "${assets[@]}"
+          fi
+          # publishing creates the git tag at SOURCE_SHA unless it exists
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
           {
             echo "### Published $tag"
             echo "\`$REGISTRY_IMAGE@$manifest\`"
