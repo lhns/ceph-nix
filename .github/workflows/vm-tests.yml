@@ -1,6 +1,6 @@
 # Slow NixOS VM tests (outside `nix flake check`): the negative control (upstream's image fails on a CPU without
 # AVX2, ours runs) and the cephadm host module with our image on such a CPU, on two nodes (about 42 to 52 minutes), for both
-# Ceph tracks. Ceph comes from the ceph-build action (ADR 0011).
+# Ceph tracks, plus the CephFS stat stall test (tentacle only). Ceph comes from the ceph-build action (ADR 0011).
 name: vm-tests
 on:
   workflow_dispatch:
@@ -39,6 +39,9 @@ jobs:
           - test: test-ceph-client
             track: tentacle
           - test: test-ceph-host
+            track: tentacle
+          # about 15 minutes; fails if the MDS stalls a stat (patch 0019); one track suffices, the MDS code is shared
+          - test: test-cephfs-stat-stall
             track: tentacle
           - test: test-ceph-cpu-umbrella
             track: umbrella

@@ -11,7 +11,8 @@
 # waiter and nudges the log for a replica's rdlock request. Only flush timing changes: journal contents, wire format and
 # on-disk state are the same.
 # Seen in production: CephFS stat stalls of up to 5 s after another client's buffered write.
-# Test: none (C++ in the MDS, built without tests; the PR's are teuthology and not carried, ADR 0015).
+# Test: nix/tests/cephfs-stat-stall.nix (VM test, vm-tests workflow: worst stat 5.00 s unpatched, 0.04 s patched); the PR's
+# own are teuthology and not carried (ADR 0015).
 # Drop when: #73192 or the equivalent of #74245 is merged and in a 20.2.x release we pick up; re-check the other then.
 # Conflicts: applies to v20.2.5 with offsets only.
 
