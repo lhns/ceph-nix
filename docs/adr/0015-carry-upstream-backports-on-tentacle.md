@@ -14,9 +14,9 @@ Both tracks apply patches to the Ceph source (`ceph-src`, added to nixpkgs' patc
 cephadm module and the cephadm of the image and of the host package: `nix/pkgs/cephadm.nix` is built from the same
 `ceph` output). The files are in `nix/pkgs/ceph/patches/`, the lists in `nix/pkgs/ceph/default.nix`:
 
-- Tentacle: `tentacleBackports` (0001-0005, 0018-0021, the upstream fixes; 0006-0012 own), `deviceLightPatches` (0013,
+- Tentacle: `tentacleBackports` (0001-0005, 0018-0023, the upstream fixes; 0006-0012 and 0024 own), `deviceLightPatches` (0013,
   0014) and `cephadmUpgradeFixes` (0015-0017).
-- Umbrella: `umbrellaBackports` (0001, 0005-0012 and 0018, what 21.2.0 still lacks, with the variants in
+- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018, 0022 and 0024, what 21.2.0 still lacks, with the variants in
   `patches/umbrella/`), then the same `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
 - Both: `blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first.
 
@@ -33,9 +33,11 @@ The Tentacle tables follow (the patches carried from upstream, then our own); th
 | `0019-mds-flush-log-when-file-update-blocks-others` | ceph/ceph#73192 commits 7f6464e82f82 and 4c5912d2b1e5 (PR head 4c5912d2b1e5), **open** against main (no backport); tracker 82218, also covers 83641 (#74245's case) | a file update (cap release with dirty=0 and max_size to 0, a buffered write's size update) held the filelock wrlock and an auth pin until the MDS tick's journal flush, so another client's `stat`/open, a freeze or a replica's rdlock request waited up to 5 s; now the log is flushed when a wrlocked lock is unstable with waiters, the inode is freezing, or the client still wants held-back caps. Test: the VM test `nix/tests/cephfs-stat-stall.nix` (`test-cephfs-stat-stall`, in vm-tests; the PR's are teuthology and not carried, the second commit is left out): one client leaves 20 MB dirty, another stats the files after 10 s idle. At the default 5 s tick the worst stat took 5.00 s unpatched and 0.037 s patched (sum 23.8 s vs 0.63 s; journal flushes 19 vs 64), run 48097856362; the test fails at 1.0 s or more. Drop when #73192 or the equivalent of #74245 is in a release we pick up |
 | `0020-osd-scrub-restore-failed-target-before-requeue` | ceph/ceph#73698 commit c023110b001d (PR head c023110b001d), **open** against main (no backport; changes requested by ronen-fr on the first head, since addressed by the author, no re-review); tracker 79134 | a scrub whose replica reservation is rejected was requeued at 2106-02-07: the 30 s retry delay was added to a target that start_scrub_session() had already reset to `utime_t::max()`, so the PG was not scrubbed again at that level until an operator command, config change or primary change. Now the saved target is merged back before the penalized requeue. Test: none carried (the PR's commit 1 is a standalone shell test, `osd-scrub-test.sh`; the build runs no OSD tests). Drop when #73698 is in a release we pick up |
 | `0021-osd-scrub-send-real-reservation-nonce-in-grant` | ceph/ceph commit 230962e87818 (#70150, merged to main 2026-08-06), tentacle backport tracker 79103 (no backport PR found); tracker 78202 | the replica built the reservation grant after zeroing `pending_reservation_nonce`, so it always carried nonce 0, exempt from the primary's staleness check; a late grant could be accepted and over-subscribe the replica's slots. One line, the commit unchanged. Test: none (the PR has none). Drop when the tentacle backport is in a release we pick up |
+| `0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip` | ceph/ceph#70137 commit 33eacfc6e29f (merged to main 2026-10-19), Tentacle backport #73006 (open, commit 0d9ec5fbaabe, unchanged); trackers 77782, 82008 | `get_dashboard_endpoints()` built the mgmt-gateway `dashboard_servers` upstream from `get_fqdn()`: on a host whose resolver does not send single-label names to DNS (NixOS, systemd-resolved) nginx fails with `host not found in upstream "ceph-mgr-03:8443"`. Now `dd.ip` or the inventory address, like the other upstream pools (the backport also takes the dashboard's `server_addr` when it is set to a real address). Test: the backport's `test_dashboard_endpoints_use_inventory_ips` in `tests/test_services.py` |
+| `0023-cephadm-prometheus-sd-mgr-target-by-ip` | ceph/ceph#67339 commit 737f30f12c4764 (merged to main 2026-04-09, in 21.2.0), no Tentacle backport PR found; tracker 74658. A port: 20.2.5 has the file at `cephadm/service_discovery.py` (`services/` later) | `prometheus_sd_config()` returned the active mgr as `get_fqdn(host):port`; a Prometheus host that cannot resolve short names had the `ceph` target down (`lookup ceph-mgr-03 on 127.0.0.53:53: no such host`). Now the mgr's `dd.ip` or inventory address. Tests: the commit's two in `tests/test_service_discovery.py` |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
-test of ours in each of 0006-0011 and 0014-0017 (run by `cephadm-pytest`; the header says how it fails without the patch).
+test of ours in each of 0006-0011, 0014-0017 and 0024 (run by `cephadm-pytest`; the header says how it fails without the patch).
 0012's test is C++ and not built (`WITH_TESTS=false`); 0013 has none (the ceph-host VM test checks it):
 
 | Patch | Upstream | Why |
@@ -52,6 +54,7 @@ test of ours in each of 0006-0011 and 0014-0017 (run by `cephadm-pytest`; the he
 | `0015-cephadm-redact-keys-in-deploy-log` | none found (2026-12) | `cephadm deploy-from` logged the whole deploy config at debug level, so the daemon keyring with its cephx key went to `/var/log/ceph/cephadm.log` on every deploy; `key = ...` and secret-named fields are now `<redacted>` |
 | `0016-cephadm-upgrade-limit-within-batch` | none; ceph/ceph#74751 (open, tracker 77093) fixes only the count lost across an mgr respawn | `upgrade start --limit 1` redeployed a whole `ok-to-stop` batch (9 OSDs, "limited to 1 daemons (-8 remaining)"): the limit was checked before the redeploy loop, not within it. The list is cut at the first daemon over the limit; redeploy-only entries do not count |
 | `0017-cephadm-rotate-mgr-mon-keys-only-if-insecure` | none found; the OSD/MDS equivalent is 0004 (#71810) | every `upgrade start` rotated the mgr keys and the shared mon key and restarted all mgrs and mons once the mons were on the target image (its done-list lives in the upgrade state). Now only entities named by `AUTH_INSECURE_SERVICE_KEY_TYPE` (`mgr.<id>`, `mon.`) are rotated and redeployed; the cipher step is unchanged |
+| `0024-cephadm-monitoring-peers-and-urls-by-ip` | none found (2026-12); upstream main still uses `get_fqdn()` for the alertmanager peers and the Loki URLs. ceph/ceph#74220 (open) changes the prometheus SD URLs in `prometheus.yml`, not these | the monitoring stack named peers by `get_fqdn()`: the alertmanager cluster peers (`--cluster.peer`, an argument in `unit.run`), the Grafana Loki datasource, promtail's Loki client and the stored/recomputed dashboard API URLs of Grafana, Alertmanager and Prometheus, plus the snmp-gateway URLs, now use `dd.ip` or the inventory address (IPv6 bracketed by `build_url`). Each store/compare pair of the dashboard URLs is changed on both sides. Not changed: `domain` and every `host_fqdn(s)` for certificates, `get_dashboard_urls()`, `get_fqdn()` itself. Test: `tests/test_monitoring_ip_addrs.py` plus the updated expectations of the existing tests |
 | `blkdev-stacked-devices` | none; not filed upstream (owner decision, ADR 0014); dm-only logic from ceph/ceph#25672 | `get_raw_devices()` followed `slaves` only through `dm-*`, so an OSD on Open-CAS, md or bcache reported no `device_ids` and was missing from `ceph device ls` and the SMART scrape. Unnumbered, applied first on both tracks (`common.nix`); its own ADR carries the details |
 
 Umbrella (21.2.0), per patch:
@@ -76,6 +79,9 @@ Umbrella (21.2.0), per patch:
 | 0019 | no | not carried yet: the PR is against main and the patch has not been checked against 21.2.0 |
 | 0020 | no | not carried yet: the PR is against main and the patch has not been checked against 21.2.0 |
 | 0021 | no | not carried yet: the commit is on main and the patch has not been checked against 21.2.0 |
+| 0022 | yes, variant | #73004 (Umbrella backport, open) applies to 21.2.0 code; the test import differs there (the test lives in `tests/services/test_mgmt_gateway.py`, which has no `cephadmservice` import), so the import line is added by hand |
+| 0023 | no | in 21.2.0 (#67339; the code is `services/service_discovery.py`) |
+| 0024 | yes, variant | the same call sites; 21.2.0 has one more Loki site (the Alloy service's Loki client) and keeps its monitoring tests in `tests/services/test_monitoring.py` |
 
 Rules:
 
@@ -86,7 +92,7 @@ Rules:
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 brings none; 0005's is a
   teuthology test, not run here). CI builds with `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run.
   The `cephadm-pytest` job (ceph-nix #42) runs the cephadm and mgr cephadm unit tests on the patched source: the tests
-  of 0002, 0003, 0006-0011 and 0015-0017, the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
+  of 0002, 0003, 0006-0011, 0015-0017 and 0022-0024, the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
   0014's two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by
   the ceph-host VM test) are not run by it. The functional tests (`tests/cephadm.sh`, VM tests) deploy with the patched
   cephadm and run OSDs with the patched code.
