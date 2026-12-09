@@ -13,12 +13,12 @@
 # (upstream changed it differently in 62b9144ec5), `CephadmOrchestrator.get_fqdn()`.
 # Test: tests/test_monitoring_ip_addrs.py (new; the host's inventory address differs from its name and FQDN; fails
 # without the patch): alertmanager peers, promtail client and Grafana Loki URL (IPv4/IPv6), the dashboard URL pairs.
-# The expected Grafana datasource URL in tests/test_services.py (`http://host_fqdn:9095`) is now the IP. cephadm-pytest.
+# The expected URLs in tests/test_services.py (Grafana datasource) and tests/test_cephadm.py (dashboard API URLs) are now the IP. cephadm-pytest.
 # Takes effect on `ceph orch reconfig grafana|promtail` and `ceph orch redeploy alertmanager` (the peers are arguments
 # of unit.run, which a reconfig does not rewrite).
 # Drop when: upstream main and a release we pick up name these by IP.
 
-From 71d44986071dcf6b88049dff5c56d1d8eddd01c6 Mon Sep 17 00:00:00 2001
+From a402fc9a7c928800123b0b3a18a62e7585767f84 Mon Sep 17 00:00:00 2001
 From: ceph-nix <ceph-nix@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 19:30:34 +0100
 Subject: [PATCH] mgr/cephadm: name monitoring peers and URLs by IP, not
@@ -33,9 +33,10 @@ URLs of Grafana, Alertmanager and Prometheus (both halves of each pair).
 Certificate and domain uses of get_fqdn() are unchanged.
 ---
  src/pybind/mgr/cephadm/services/monitoring.py | 22 ++---
+ src/pybind/mgr/cephadm/tests/test_cephadm.py  |  6 +-
  .../cephadm/tests/test_monitoring_ip_addrs.py | 94 +++++++++++++++++++
  src/pybind/mgr/cephadm/tests/test_services.py |  2 +-
- 3 files changed, 106 insertions(+), 12 deletions(-)
+ 4 files changed, 109 insertions(+), 15 deletions(-)
  create mode 100644 src/pybind/mgr/cephadm/tests/test_monitoring_ip_addrs.py
 
 diff --git a/src/pybind/mgr/cephadm/services/monitoring.py b/src/pybind/mgr/cephadm/services/monitoring.py
@@ -141,6 +142,35 @@ index f040218b..2ac8a72a 100644
  
          context = {
              'client_hostname': loki_host,
+diff --git a/src/pybind/mgr/cephadm/tests/test_cephadm.py b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+index 07bb1bc6..1312482c 100644
+--- a/src/pybind/mgr/cephadm/tests/test_cephadm.py
++++ b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+@@ -1036,21 +1036,21 @@ class TestCephadm(object):
+                 with mock.patch("cephadm.module.CephadmOrchestrator.mon_command") as _mon_cmd:
+                     CephadmServe(cephadm_module)._check_daemons()
+                     _mon_cmd.assert_any_call(
+-                        {'prefix': 'dashboard set-grafana-api-url', 'value': 'https://host_fqdn:3000'},
++                        {'prefix': 'dashboard set-grafana-api-url', 'value': 'https://[1::4]:3000'},
+                         None)
+         with with_host(cephadm_module, 'test'):
+             with with_service(cephadm_module, ServiceSpec(service_type='prometheus'), CephadmOrchestrator.apply_prometheus, 'test'):
+                 with mock.patch("cephadm.module.CephadmOrchestrator.mon_command") as _mon_cmd:
+                     CephadmServe(cephadm_module)._check_daemons()
+                     _mon_cmd.assert_any_call(
+-                        {'prefix': 'dashboard set-prometheus-api-host', 'value': 'http://host_fqdn:9095'},
++                        {'prefix': 'dashboard set-prometheus-api-host', 'value': 'http://[1::4]:9095'},
+                         None)
+         with with_host(cephadm_module, 'test'):
+             with with_service(cephadm_module, ServiceSpec(service_type='alertmanager'), CephadmOrchestrator.apply_alertmanager, 'test'):
+                 with mock.patch("cephadm.module.CephadmOrchestrator.mon_command") as _mon_cmd:
+                     CephadmServe(cephadm_module)._check_daemons()
+                     _mon_cmd.assert_any_call(
+-                        {'prefix': 'dashboard set-alertmanager-api-host', 'value': 'http://host_fqdn:9093'},
++                        {'prefix': 'dashboard set-alertmanager-api-host', 'value': 'http://[1::4]:9093'},
+                         None)
+ 
+     @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
 diff --git a/src/pybind/mgr/cephadm/tests/test_monitoring_ip_addrs.py b/src/pybind/mgr/cephadm/tests/test_monitoring_ip_addrs.py
 new file mode 100644
 index 00000000..a9b266fe
