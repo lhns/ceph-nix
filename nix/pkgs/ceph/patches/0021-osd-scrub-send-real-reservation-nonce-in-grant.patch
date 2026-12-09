@@ -1,0 +1,40 @@
+# osd/scrub: the replica sends its reservation grant with nonce 0, which the primary never treats as stale.
+# Upstream: ceph/ceph commit 230962e8781882a72f824b6b71fc2ea279ab1165 (PR #70150, merged to main 2026-08-06; the PR has
+# needs-tentacle-backport and needs-umbrella-backport labels, no tentacle backport PR found), unchanged.
+# Trackers: https://tracker.ceph.com/issues/78202 (backport tracker 79103).
+# Why: ReplicaActive::react(ReserverGranted) built the GRANT after pending_reservation_nonce was zeroed, so every grant
+# carried nonce 0, exempt from the primary's staleness check. A late grant for an abandoned request could then be
+# accepted and the primary could hold more replica slots than osd_max_scrubs allows. Now the grant carries the nonce
+# of the reservation.
+# Seen in production: part of the scrub reservation stall analysis (analyses/scrub-reservation-stall-2026-12-08).
+# Test: none (C++ in the OSD, built without tests; the PR carries none).
+# Drop when: the tentacle backport (tracker 79103) is in a 20.2.x release we pick up.
+# Conflicts: applies to v20.2.5 cleanly.
+
+From 230962e8781882a72f824b6b71fc2ea279ab1165 Mon Sep 17 00:00:00 2001
+From: Sun Yuechi <sunyuechi@iscas.ac.cn>
+Date: Thu, 25 Jun 2026 21:39:12 +0800
+Subject: [PATCH] osd/scrubber: send real reservation nonce in scrub grant
+
+The GRANT was built after pending_reservation_nonce was zeroed, so it
+always carried nonce 0, exempt from the primary's staleness check.
+
+Fixes: https://tracker.ceph.com/issues/78202
+Signed-off-by: Sun Yuechi <sunyuechi@iscas.ac.cn>
+---
+ src/osd/scrubber/scrub_machine.cc | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/osd/scrubber/scrub_machine.cc b/src/osd/scrubber/scrub_machine.cc
+index 9f9c50d7289e..81d5b7507fa3 100644
+--- a/src/osd/scrubber/scrub_machine.cc
++++ b/src/osd/scrubber/scrub_machine.cc
+@@ -902,7 +902,7 @@ sc::result ReplicaActive::react(const ReserverGranted& ev)
+   // notify the primary
+   auto grant_msg = make_message<MOSDScrubReserve>(
+       spg_t(pg_id.pgid, m_pg->get_primary().shard), reservation.request_epoch,
+-      MOSDScrubReserve::GRANT, m_pg->pg_whoami, pending_reservation_nonce);
++      MOSDScrubReserve::GRANT, m_pg->pg_whoami, reservation.nonce);
+   m_pg->send_cluster_message(
+       m_pg->get_primary().osd, grant_msg, reservation.request_epoch, false);
+   return discard_event();

@@ -27,9 +27,9 @@ let
   };
 
   # Fixes that Tentacle carries until a 20.2.x release has them (ADR 0015): upstream fixes that 20.2.5 lacks
-  # (0001-0005; 0018, a port of an open PR; 0019, an open PR) and patches of our own (0006-0012). Added to nixpkgs' ceph-src patches, so
-  # they reach the whole build: the OSD, the mgr's cephadm module and the cephadm of image and host
-  # (nix/pkgs/cephadm.nix reads it from the ceph output).
+  # (0001-0005; 0018, a port of an open PR; 0019-0020, open PRs; 0021, a commit on main) and patches of our own
+  # (0006-0012). Added to nixpkgs' ceph-src patches, so they reach the whole build: the OSD, the mgr's cephadm module
+  # and the cephadm of image and host (nix/pkgs/cephadm.nix reads it from the ceph output).
   tentacleBackports = [
     ./patches/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/0002-cephadm-osd-redeploy-ok-to-stop.patch
@@ -45,6 +45,8 @@ let
     ./patches/0012-exporter-skip-only-mgr-daemon-sockets.patch
     ./patches/0018-mds-dont-cow-unreferenced-old-inode.patch
     ./patches/0019-mds-flush-log-when-file-update-blocks-others.patch
+    ./patches/0020-osd-scrub-restore-failed-target-before-requeue.patch
+    ./patches/0021-osd-scrub-send-real-reservation-nonce-in-grant.patch
   ];
 
   # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
