@@ -68,17 +68,19 @@ Audit of 2026-11: `ceph.spec.in` at each image's `CEPH_SHA1` (Tentacle v20.2.4 `
   reports a failed blink) and, for cephadm (ADR 0015), 0015 (no cephx key in `cephadm.log`), 0016 (`upgrade start
   --limit` within an `ok-to-stop` batch) and 0017 (mgr/mon keys rotated only while insecure);
   `/usr/libexec/ceph-nix/device-light` and `blink-disk` are files of ours (README, "Disk locate LED").
-- Source patches (ADR 0015; Umbrella carries 0001, 0005-0012, 0018, 0022 and 0024 as marked there): the purged-snaps scrub rewrite
+- Source patches (ADR 0015; Umbrella carries 0001, 0005-0012, 0018, 0022 and 0024 as marked there): the purged-snaps
+  scrub rewrite
   (ceph/ceph#72544), the cephadm OSD redeploy/reconfig `ok-to-stop` check (#71640), the cephadm crash directory owner
   (#66559), the OSD/MDS key rotation only for insecure keys (#71810), the MDS abort on a stale snap dentry of a purging
   inode (#73152), the MDS cow of old_inodes no snapshot references (open #72447, 0018), the MDS log flush when a file
   update blocks other requests or clients (open #73192, 0019), the scrub requeue after a rejected replica reservation
-  (open #73698, 0020), the real nonce in the replica's reservation grant (230962e87818, 0021), the mgmt-gateway dashboard upstreams by
-  inventory IP (#70137, open backports, 0022) and the Prometheus SD mgr target by IP (#67339, 0023), and eight patches of
+  (open #73698, 0020), the real nonce in the replica's reservation grant (230962e87818, 0021), the mgmt-gateway
+  dashboard upstreams by inventory IP (#70137, open backports, 0022) and the Prometheus SD mgr target by IP (#67339,
+  0023), and eight patches of
   our own (0006-0012: mgmt-gateway nginx temp paths, ports and dashboard upstreams, the OSD stop timeout during key rotation,
   `crash post` input check, the NFS RGW key at fence, ceph-exporter skipping every socket whose name contains `mgr`
-  instead of only mgr daemons'; 0024: the monitoring peers and URLs by IP). Behaviour that upstream's images lack; not visible to the file-tree, python and
-  linkage checks. Dropped with the release that has them. Each release body lists the patches its image has and what
+  instead of only mgr daemons'; 0024: the monitoring peers and URLs by IP). Behaviour that upstream's images lack; not
+  visible to the file-tree, python and linkage checks. Dropped with the release that has them. Each release body lists the patches its image has and what
   changed since the previous release (ADR 0018).
 - `WITH_TESTS=false`, `WITH_CATCH2=false` (Umbrella clones Catch2 at configure time): the spec builds the tests into
   the separate ceph-test package, which the image does not install. Accepted.
