@@ -1,0 +1,108 @@
+# mgr/cephadm: the mgmt-gateway dashboard upstreams use the inventory IP of each mgr, not get_fqdn().
+# Upstream: ceph/ceph#70137 (main, commit 33eacfc6e29f, merged 2026-10-19), Umbrella backport ceph/ceph#73004 (open;
+# one commit 95fa40da31cd). Trackers: https://tracker.ceph.com/issues/77782, backport /82006.
+# Why: `get_dashboard_endpoints()` built the nginx `dashboard_servers` pool from `get_fqdn()`, a single-label host name
+# on our clusters. On a NixOS host (systemd-resolved sends no single-label name to unicast DNS) nginx fails with
+# `host not found in upstream "ceph-mgr-03:8443"`. Now `dd.ip` or `inventory.get_addr()`, like the other pools. The
+# backport also takes the dashboard's `server_addr` option of the mgr when it is a real address (not `::`/`0.0.0.0`).
+# TLS: the dashboard locations have `proxy_ssl_verify off`, so an IP in the server line loses no verification.
+# Umbrella variant: #73004's commit with one hand edit: its test import hunk does not apply to 21.2.0 (the test file
+# has no cephadmservice import), so `get_dashboard_endpoints` is imported on its own line. The test is in
+# tests/services/test_mgmt_gateway.py (cephadm-pytest job, ADR 0015). Applies after 0006-0008.
+# Takes effect on `ceph orch reconfig mgmt-gateway` after the mgrs run the new image.
+# Drop when: a 21.2.x release contains #73004.
+
+From 294d841af0397ccd43d43160aa826f0398d1fd7d Mon Sep 17 00:00:00 2001
+From: Redouane Kachach <rkachach@ibm.com>
+Date: Mon, 19 Oct 2026 10:03:09 +0200
+Subject: [PATCH] mgr/cephadm: use inventory IPs for mgmt-gateway dashboard
+ upstreams
+
+mgmt-gateway nginx proxies to backends via upstream pools. Grafana, Prometheus, and similar pools already used daemon/inventory IPs (dd.ip / inventory.get_addr). The dashboard pool (dashboard_servers) was built with get_fqdn() instead, so nginx could fail to reach mgr dashboard when the hostname resolves off the Ceph network while inventory still has a reachable IP.
+
+backport tracker: https://tracker.ceph.com/issues/82006
+parent tracker: https://tracker.ceph.com/issues/77782
+Signed-off-by: Yael Azulay yazulay@redhat.com
+
+Reviewed-by: Redouane Kachach <rkachach@ibm.com>
+(cherry picked from commit 33eacfc6e29f44558bab68c5a9c8a584043e7fc0)
+
+Conflicts:
+	src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py
+- umbrella already imports CephadmDaemonDeploySpec; keep that import and
+  add get_dashboard_endpoints on the same line
+	src/pybind/mgr/cephadm/services/cephadmservice.py
+- umbrella still calls get_fqdn() and has no _get_dashboard_server_addr();
+  inline the server_addr check and fall back to dd.ip / inventory.get_addr
+
+Ported to 21.2.0 (ceph-nix): the test import hunk does not apply there (the file has no cephadmservice import), so the import is
+added after the service_registry import; the other hunks are unchanged (offsets only).
+---
+ .../mgr/cephadm/services/cephadmservice.py    | 12 ++++++++---
+ .../tests/services/test_mgmt_gateway.py       | 20 +++++++++++++++++++
+ 2 files changed, 29 insertions(+), 3 deletions(-)
+
+diff --git a/src/pybind/mgr/cephadm/services/cephadmservice.py b/src/pybind/mgr/cephadm/services/cephadmservice.py
+index 844f673c..44497e8b 100644
+--- a/src/pybind/mgr/cephadm/services/cephadmservice.py
++++ b/src/pybind/mgr/cephadm/services/cephadmservice.py
+@@ -114,9 +114,15 @@ def get_dashboard_endpoints(svc: 'CephadmService') -> Tuple[List[str], Optional[
+             if not port:
+                 continue
+             assert dd.hostname is not None
+-            # fqdn may already be a name or numeric address; ensure IPv6
+-            # literals are bracketed.
+-            addr = svc.mgr.get_fqdn(dd.hostname)
++            assert dd.daemon_id is not None
++            server_addr = svc.mgr._ceph_get_module_option('dashboard', 'server_addr', dd.daemon_id)
++            if server_addr and str(server_addr) not in ('::', '0.0.0.0'):
++                addr = str(server_addr)
++            else:
++                # Use daemon/inventory IPs (same as other mgmt-gateway upstreams),
++                # not FQDNs, so nginx can reach the dashboard on the Ceph network
++                # when DNS resolves elsewhere. IPv6 literals are bracketed.
++                addr = dd.ip if dd.ip else svc.mgr.inventory.get_addr(dd.hostname)
+             dashboard_endpoints.append(f'{wrap_ipv6(addr)}:{port}')
+ 
+     return dashboard_endpoints, protocol
+diff --git a/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py b/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py
+index fa46c8cd..bbac84b3 100644
+--- a/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py
++++ b/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py
+@@ -12,6 +12,7 @@ from ceph.deployment.service_spec import (
+     OAuth2ProxySpec
+ )
+ from cephadm.services.service_registry import service_registry
++from cephadm.services.cephadmservice import get_dashboard_endpoints
+ from cephadm.tests.fixtures import with_host, with_service, async_side_effect
+ from cephadm.tlsobject_types import TLSCredentials
+ 
+@@ -56,6 +57,25 @@ class TestMgmtGateway:
+         cephadm_module.cache.get_daemons_by_service = lambda name: foo_daemons if name == 'foo' else []
+         assert svc.get_service_endpoints('foo') == ['[fe80::2]:8080']
+ 
++    def test_dashboard_endpoints_use_inventory_ips(self, cephadm_module: CephadmOrchestrator):
++        # nginx dashboard upstreams must use daemon/inventory IPs, not FQDNs,
++        # so mgmt-gateway can reach the dashboard when DNS points elsewhere.
++        svc = service_registry.get_service('mgmt-gateway')
++        mgr_daemons = [
++            DaemonDescription(daemon_type='mgr', daemon_id='a', hostname='h1', ip='10.0.0.1'),
++            DaemonDescription(daemon_type='mgr', daemon_id='b', hostname='h2', ip='fe80::1'),
++            DaemonDescription(daemon_type='mgr', daemon_id='c', hostname='h3'),
++        ]
++        cephadm_module.cache.get_daemons_by_service = lambda name: mgr_daemons if name == 'mgr' else []
++        cephadm_module.inventory.get_addr = lambda hostname: '10.0.0.3' if hostname == 'h3' else hostname
++        cephadm_module.get = lambda key: {
++            'services': {'dashboard': 'https://active.example:8443/'}
++        } if key == 'mgr_map' else {}
++
++        endpoints, scheme = get_dashboard_endpoints(svc)
++        assert scheme == 'https'
++        assert endpoints == ['10.0.0.1:8443', '[fe80::1]:8443', '10.0.0.3:8443']
++
+     @patch("cephadm.serve.CephadmServe._run_cephadm")
+     @patch("cephadm.services.mgmt_gateway.MgmtGatewayService.get_service_endpoints")
+     @patch("cephadm.services.mgmt_gateway.MgmtGatewayService.get_service_discovery_endpoints")
+-- 
+2.45.1.windows.1
+

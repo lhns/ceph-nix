@@ -1,0 +1,313 @@
+# mgr/cephadm: monitoring peers and URLs use the daemon/inventory IP, not get_fqdn().
+# Own patch; none found upstream (main still uses get_fqdn() for the alertmanager peers and the Loki URLs;
+# ceph/ceph#74220, open, changes the prometheus SD URLs in prometheus.yml, not these).
+# Why: on a NixOS host (systemd-resolved sends no single-label name to unicast DNS) a peer named by its short host name
+# does not resolve. Policy: cluster-internal service configs use inventory IPs. Every generated cert carries the host's
+# inventory IP as SAN, and nginx checks the prometheus/alertmanager upstreams against the upstream group name, so
+# the change loses no TLS verification.
+# Change (src/pybind/mgr/cephadm/services/monitoring.py): the alertmanager cluster peers; the Grafana Loki datasource
+# and `generate_prom_services`; the promtail Loki client; the snmp-gateway URLs; and the config_dashboard and
+# reset_config/pre_remove pairs of Grafana, Alertmanager and Prometheus (each pair compares a stored URL with a
+# recomputed one, so both halves change). IPv6 is bracketed by `build_url`, and by `wrap_ipv6` for the promtail host
+# (the template adds no brackets). Not changed: `domain` and every host_fqdn/host_fqdns for certs, `get_dashboard_urls()`
+# (upstream changed it differently in 62b9144ec5), `CephadmOrchestrator.get_fqdn()`.
+# Umbrella variant: also the Alloy Loki client (a second Loki site in 21.2.0); the Grafana expectation is in
+# tests/services/test_monitoring.py.
+# Test: tests/test_monitoring_ip_addrs.py (new; the host's inventory address differs from its name and FQDN; fails
+# without the patch): alertmanager peers, promtail client and Grafana Loki URL (IPv4/IPv6), the dashboard URL pairs.
+# The expected URLs in tests/services/test_monitoring.py (Grafana datasource) and tests/test_cephadm.py (dashboard API URLs) are now the IP. cephadm-pytest.
+# Takes effect on `ceph orch reconfig grafana|promtail` and `ceph orch redeploy alertmanager` (the peers are arguments
+# of unit.run, which a reconfig does not rewrite).
+# Drop when: upstream main and a release we pick up name these by IP.
+
+From 300726b6a7216469bf3c91c3997e75c045a5ceb3 Mon Sep 17 00:00:00 2001
+From: ceph-nix <ceph-nix@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 19:31:38 +0100
+Subject: [PATCH] mgr/cephadm: name monitoring peers and URLs by IP, not
+ get_fqdn()
+
+get_fqdn() returns a single-label host name when the inventory has no
+FQDN, which a resolver such as systemd-resolved does not send to DNS.
+Use dd.ip or the inventory address (IPv6 bracketed) for the alertmanager
+cluster peers, the Grafana Loki datasource, the promtail/alloy Loki
+client, the snmp-gateway URLs and the stored/recomputed dashboard API
+URLs of Grafana, Alertmanager and Prometheus (both halves of each pair).
+Certificate and domain uses of get_fqdn() are unchanged.
+---
+ src/pybind/mgr/cephadm/services/monitoring.py |  24 ++--
+ .../cephadm/tests/services/test_monitoring.py |   2 +-
+ src/pybind/mgr/cephadm/tests/test_cephadm.py  |   6 +-
+ .../cephadm/tests/test_monitoring_ip_addrs.py | 107 ++++++++++++++++++
+ 4 files changed, 123 insertions(+), 16 deletions(-)
+ create mode 100644 src/pybind/mgr/cephadm/tests/test_monitoring_ip_addrs.py
+
+diff --git a/src/pybind/mgr/cephadm/services/monitoring.py b/src/pybind/mgr/cephadm/services/monitoring.py
+index 63380a6e..ffa65b42 100644
+--- a/src/pybind/mgr/cephadm/services/monitoring.py
++++ b/src/pybind/mgr/cephadm/services/monitoring.py
+@@ -133,7 +133,7 @@ class GrafanaService(CephadmService):
+         prom_services = []  # type: List[str]
+         for dd in self.mgr.cache.get_daemons_by_service('prometheus'):
+             assert dd.hostname is not None
+-            addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
++            addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
+             port = dd.ports[0] if dd.ports else 9095
+             protocol = 'https' if security_enabled else 'http'
+             prom_services.append(build_url(scheme=protocol, host=addr, port=port))
+@@ -145,7 +145,7 @@ class GrafanaService(CephadmService):
+         for i, dd in enumerate(daemons):
+             assert dd.hostname is not None
+             if i == 0:
+-                addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
++                addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
+                 return build_url(scheme='http', host=addr, port=3100)
+ 
+         return ''
+@@ -213,7 +213,7 @@ class GrafanaService(CephadmService):
+         # TODO: signed cert
+         dd = self.get_active_daemon(daemon_descrs)
+         assert dd.hostname is not None
+-        addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
++        addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
+         port = dd.ports[0] if dd.ports else self.DEFAULT_SERVICE_PORT
+         spec = cast(GrafanaSpec, self.mgr.spec_store[dd.service_name()].spec)
+ 
+@@ -246,7 +246,7 @@ class GrafanaService(CephadmService):
+             return
+         try:
+             current_api_host = self.mgr.check_mon_command({"prefix": "dashboard get-grafana-api-url"}).stdout.strip()
+-            daemon_addr = daemon.ip if daemon.ip else self.mgr.get_fqdn(daemon.hostname)
++            daemon_addr = daemon.ip if daemon.ip else self.mgr.inventory.get_addr(daemon.hostname)
+             daemon_port = daemon.ports[0] if daemon.ports else self.DEFAULT_SERVICE_PORT
+             service_url = build_url(scheme='https', host=daemon_addr, port=daemon_port)
+ 
+@@ -343,7 +343,7 @@ class AlertmanagerService(CephadmService):
+         for dd in self.mgr.cache.get_daemons_by_service('snmp-gateway'):
+             assert dd.hostname is not None
+             assert dd.ports
+-            addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
++            addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
+             snmp_gateway_urls.append(build_url(scheme='http', host=addr,
+                                      port=dd.ports[0], path='/alerts'))
+ 
+@@ -360,7 +360,7 @@ class AlertmanagerService(CephadmService):
+         port = 9094
+         for dd in self.mgr.cache.get_daemons_by_service('alertmanager'):
+             assert dd.hostname is not None
+-            addr = self.mgr.get_fqdn(dd.hostname)
++            addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
+             peers.append(build_url(host=addr, port=port).lstrip('/'))
+ 
+         ip_to_bind_to = ''
+@@ -413,7 +413,7 @@ class AlertmanagerService(CephadmService):
+     def config_dashboard(self, daemon_descrs: List[DaemonDescription]) -> None:
+         dd = self.get_active_daemon(daemon_descrs)
+         assert dd.hostname is not None
+-        addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
++        addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
+         port = dd.ports[0] if dd.ports else self.DEFAULT_SERVICE_PORT
+         security_enabled, mgmt_gw_enabled, _ = self.mgr._get_security_config()
+         protocol = 'https' if security_enabled else 'http'
+@@ -447,7 +447,7 @@ class AlertmanagerService(CephadmService):
+             return
+         try:
+             current_api_host = self.mgr.check_mon_command({"prefix": "dashboard get-alertmanager-api-host"}).stdout.strip()
+-            daemon_addr = daemon.ip if daemon.ip else self.mgr.get_fqdn(daemon.hostname)
++            daemon_addr = daemon.ip if daemon.ip else self.mgr.inventory.get_addr(daemon.hostname)
+             daemon_port = daemon.ports[0] if daemon.ports else self.DEFAULT_SERVICE_PORT
+             service_url = build_url(scheme='http', host=daemon_addr, port=daemon_port)
+ 
+@@ -707,7 +707,7 @@ class PrometheusService(CephadmService):
+     def config_dashboard(self, daemon_descrs: List[DaemonDescription]) -> None:
+         dd = self.get_active_daemon(daemon_descrs)
+         assert dd.hostname is not None
+-        addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
++        addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
+         port = dd.ports[0] if dd.ports else self.DEFAULT_SERVICE_PORT
+         security_enabled, mgmt_gw_enabled, _ = self.mgr._get_security_config()
+         protocol = 'https' if security_enabled else 'http'
+@@ -743,7 +743,7 @@ class PrometheusService(CephadmService):
+             return
+         try:
+             current_api_host = self.mgr.check_mon_command({"prefix": "dashboard get-prometheus-api-host"}).stdout.strip()
+-            daemon_addr = daemon.ip if daemon.ip else self.mgr.get_fqdn(daemon.hostname)
++            daemon_addr = daemon.ip if daemon.ip else self.mgr.inventory.get_addr(daemon.hostname)
+             daemon_port = daemon.ports[0] if daemon.ports else self.DEFAULT_SERVICE_PORT
+             service_url = build_url(scheme="http", host=daemon_addr, port=daemon_port)
+ 
+@@ -916,7 +916,7 @@ class AlloyService(CephadmService):
+         for i, dd in enumerate(daemons):
+             assert dd.hostname is not None
+             if i == 0:
+-                loki_host = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
++                loki_host = wrap_ipv6(dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname))
+ 
+         context = {
+             'client_hostname': loki_host,
+@@ -949,7 +949,7 @@ class PromtailService(CephadmService):
+         for i, dd in enumerate(daemons):
+             assert dd.hostname is not None
+             if i == 0:
+-                loki_host = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
++                loki_host = wrap_ipv6(dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname))
+ 
+         context = {
+             'client_hostname': loki_host,
+diff --git a/src/pybind/mgr/cephadm/tests/services/test_monitoring.py b/src/pybind/mgr/cephadm/tests/services/test_monitoring.py
+index 57a9d8a3..95fdb411 100644
+--- a/src/pybind/mgr/cephadm/tests/services/test_monitoring.py
++++ b/src/pybind/mgr/cephadm/tests/services/test_monitoring.py
+@@ -1617,7 +1617,7 @@ class TestMonitoring:
+                             type: 'prometheus'
+                             access: 'proxy'
+                             orgId: 1
+-                            url: 'http://host_fqdn:9095'
++                            url: 'http://[1::4]:9095'
+                             basicAuth: false
+                             isDefault: true
+                             editable: false
+diff --git a/src/pybind/mgr/cephadm/tests/test_cephadm.py b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+index 94f8bdb6..7956de6b 100644
+--- a/src/pybind/mgr/cephadm/tests/test_cephadm.py
++++ b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+@@ -1039,21 +1039,21 @@ class TestCephadm(object):
+                 with mock.patch("cephadm.module.CephadmOrchestrator.mon_command") as _mon_cmd:
+                     CephadmServe(cephadm_module)._check_daemons()
+                     _mon_cmd.assert_any_call(
+-                        {'prefix': 'dashboard set-grafana-api-url', 'value': 'https://host_fqdn:3000'},
++                        {'prefix': 'dashboard set-grafana-api-url', 'value': 'https://[1::4]:3000'},
+                         None)
+         with with_host(cephadm_module, 'test'):
+             with with_service(cephadm_module, ServiceSpec(service_type='prometheus'), CephadmOrchestrator.apply_prometheus, 'test'):
+                 with mock.patch("cephadm.module.CephadmOrchestrator.mon_command") as _mon_cmd:
+                     CephadmServe(cephadm_module)._check_daemons()
+                     _mon_cmd.assert_any_call(
+-                        {'prefix': 'dashboard set-prometheus-api-host', 'value': 'http://host_fqdn:9095'},
++                        {'prefix': 'dashboard set-prometheus-api-host', 'value': 'http://[1::4]:9095'},
+                         None)
+         with with_host(cephadm_module, 'test'):
+             with with_service(cephadm_module, ServiceSpec(service_type='alertmanager'), CephadmOrchestrator.apply_alertmanager, 'test'):
+                 with mock.patch("cephadm.module.CephadmOrchestrator.mon_command") as _mon_cmd:
+                     CephadmServe(cephadm_module)._check_daemons()
+                     _mon_cmd.assert_any_call(
+-                        {'prefix': 'dashboard set-alertmanager-api-host', 'value': 'http://host_fqdn:9093'},
++                        {'prefix': 'dashboard set-alertmanager-api-host', 'value': 'http://[1::4]:9093'},
+                         None)
+ 
+     @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
+diff --git a/src/pybind/mgr/cephadm/tests/test_monitoring_ip_addrs.py b/src/pybind/mgr/cephadm/tests/test_monitoring_ip_addrs.py
+new file mode 100644
+index 00000000..b61c7db9
+--- /dev/null
++++ b/src/pybind/mgr/cephadm/tests/test_monitoring_ip_addrs.py
+@@ -0,0 +1,107 @@
++# ceph-nix patch 0024: cluster-internal monitoring configs name peers by the daemon/inventory IP, not get_fqdn().
++# The test host has an inventory address that differs from its name and from its (fake) FQDN, so a config that
++# still used get_fqdn() would contain 'test.fqdn.test'.
++from unittest.mock import patch
++
++import pytest
++
++from cephadm.module import CephadmOrchestrator
++from cephadm.services.cephadmservice import CephadmDaemonDeploySpec
++from cephadm.services.service_registry import service_registry
++from cephadm.tests.fixtures import with_host, with_service, async_side_effect
++from ceph.deployment.service_spec import AlertManagerSpec, GrafanaSpec, MonitoringSpec, PrometheusSpec, ServiceSpec
++from orchestrator._interface import DaemonDescription
++
++ADDR = '10.9.8.7'
++FQDN = 'test.fqdn.test'
++
++
++@pytest.fixture
++def fqdn_differs(cephadm_module: CephadmOrchestrator):
++    with patch.object(CephadmOrchestrator, 'get_fqdn', lambda self, host: FQDN):
++        yield cephadm_module
++
++
++def _spec(cephadm_module: CephadmOrchestrator, daemon_type: str) -> CephadmDaemonDeploySpec:
++    dd = cephadm_module.cache.get_daemons_by_service(daemon_type)[0]
++    return CephadmDaemonDeploySpec.from_daemon_description(dd)
++
++
++@patch("cephadm.serve.CephadmServe._run_cephadm")
++def test_alertmanager_peers_use_inventory_ip(_run_cephadm, fqdn_differs):
++    m = fqdn_differs
++    _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++    with with_host(m, 'test', addr=ADDR):
++        with with_service(m, AlertManagerSpec('alertmanager')):
++            config, _ = service_registry.get_service('alertmanager').generate_config(_spec(m, 'alertmanager'))
++            assert config['peers'] == [f'{ADDR}:9094']
++            assert FQDN not in config['files']['alertmanager.yml']
++
++
++@patch("cephadm.serve.CephadmServe._run_cephadm")
++def test_alertmanager_peers_ipv6_inventory_addr(_run_cephadm, fqdn_differs):
++    m = fqdn_differs
++    _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++    with with_host(m, 'test', addr='1::4'):
++        with with_service(m, AlertManagerSpec('alertmanager')):
++            config, _ = service_registry.get_service('alertmanager').generate_config(_spec(m, 'alertmanager'))
++            assert config['peers'] == ['[1::4]:9094']
++
++
++@pytest.mark.parametrize('addr, host', [(ADDR, ADDR), ('1::4', '[1::4]')])
++@patch("cephadm.serve.CephadmServe._run_cephadm")
++def test_promtail_client_and_grafana_loki_use_inventory_ip(_run_cephadm, fqdn_differs, addr, host):
++    m = fqdn_differs
++    _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++    with with_host(m, 'test', addr=addr):
++        with with_service(m, ServiceSpec('mgr')), \
++                with_service(m, MonitoringSpec('loki')), \
++                with_service(m, MonitoringSpec('promtail')):
++            config, _ = service_registry.get_service('promtail').generate_config(_spec(m, 'promtail'))
++            assert f'- url: http://{host}:3100/loki/api/v1/push' in config['files']['promtail.yml']
++            assert FQDN not in config['files']['promtail.yml']
++            assert service_registry.get_service('grafana').get_loki_host() == f'http://{host}:3100'
++
++
++@patch("cephadm.serve.CephadmServe._run_cephadm")
++def test_alloy_loki_client_uses_inventory_ip(_run_cephadm, fqdn_differs):
++    m = fqdn_differs
++    _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++    with with_host(m, 'test', addr=ADDR):
++        with with_service(m, ServiceSpec('mgr')), \
++                with_service(m, MonitoringSpec('loki')), \
++                with_service(m, MonitoringSpec('alloy')):
++            config, _ = service_registry.get_service('alloy').generate_config(_spec(m, 'alloy'))
++            assert f'url = "http://{ADDR}:3100/loki/api/v1/push"' in config['files']['config.alloy']
++            assert FQDN not in config['files']['config.alloy']
++
++
++@pytest.mark.parametrize('spec, get_prefix, reset_prefix', [
++    (GrafanaSpec(), 'dashboard get-grafana-api-url', 'dashboard reset-grafana-api-url'),
++    (AlertManagerSpec('alertmanager'), 'dashboard get-alertmanager-api-host', 'dashboard reset-alertmanager-api-host'),
++    (PrometheusSpec('prometheus'), 'dashboard get-prometheus-api-host', 'dashboard reset-prometheus-api-host'),
++])
++@patch("cephadm.serve.CephadmServe._run_cephadm")
++def test_dashboard_api_url_pair_uses_inventory_ip(_run_cephadm, fqdn_differs, spec, get_prefix, reset_prefix):
++    # config_dashboard stores a URL and pre_remove/reset_config recompute it to find out whether the daemon being
++    # removed is the one the dashboard points at: both halves must use the same (inventory) address.
++    m = fqdn_differs
++    _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++    with with_host(m, 'test', addr=ADDR):
++        with with_service(m, ServiceSpec('mgr')), with_service(m, spec):
++            dd = m.cache.get_daemons_by_service(spec.service_type)[0]
++            svc = service_registry.get_service(spec.service_type)
++
++            stored = []
++            with patch.object(svc, '_set_value_on_dashboard',
++                              lambda *args: stored.append(args[3]) if args[1] == get_prefix else None):
++                svc.config_dashboard([dd])
++            assert len(stored) == 1
++            assert f'//{ADDR}:' in stored[0] and FQDN not in stored[0]
++
++            with patch.object(m, 'check_mon_command') as mon, \
++                    patch.object(m.cache, 'get_daemons_by_service', return_value=[dd]):
++                mon.return_value.stdout = stored[0]
++                (svc.reset_config if spec.service_type == 'grafana' else svc.pre_remove)(dd)
++            prefixes = [c.args[0]['prefix'] for c in mon.call_args_list]
++            assert reset_prefix in prefixes
+-- 
+2.45.1.windows.1
+

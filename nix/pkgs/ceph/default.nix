@@ -27,9 +27,10 @@ let
   };
 
   # Fixes that Tentacle carries until a 20.2.x release has them (ADR 0015): upstream fixes that 20.2.5 lacks
-  # (0001-0005; 0018, a port of an open PR; 0019-0020, open PRs; 0021, a commit on main) and patches of our own
-  # (0006-0012). Added to nixpkgs' ceph-src patches, so they reach the whole build: the OSD, the mgr's cephadm module
-  # and the cephadm of image and host (nix/pkgs/cephadm.nix reads it from the ceph output).
+  # (0001-0005; 0018, a port of an open PR; 0019-0020, open PRs; 0021, a commit on main; 0022, an open backport; 0023, a
+  # port of a commit on main) and patches of our own (0006-0012, 0024). Added to nixpkgs' ceph-src patches, so they
+  # reach the whole build: the OSD, the mgr's cephadm module and the cephadm of image and host (nix/pkgs/cephadm.nix
+  # reads it from the ceph output).
   tentacleBackports = [
     ./patches/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/0002-cephadm-osd-redeploy-ok-to-stop.patch
@@ -47,12 +48,17 @@ let
     ./patches/0019-mds-flush-log-when-file-update-blocks-others.patch
     ./patches/0020-osd-scrub-restore-failed-target-before-requeue.patch
     ./patches/0021-osd-scrub-send-real-reservation-nonce-in-grant.patch
+    ./patches/0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip.patch
+    ./patches/0023-cephadm-prometheus-sd-mgr-target-by-ip.patch
+    ./patches/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
   ];
 
   # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
   # are variants whose test hunks follow 21.2.0's split of the cephadm tests (tests/services/; 0007 also starts from
   # 21.2.0's default port 443); 0001 is upstream's Umbrella backport (Tentacle's file is the Tentacle backport, with
-  # other context) and 0018 the upstream commit unchanged (Tentacle's is the port).
+  # other context) and 0018 the upstream commit unchanged (Tentacle's is the port). 0022 is the open Umbrella backport
+  # (ported: the test import differs in 21.2.0) and 0024's variant follows 21.2.0's code (a second Loki site) and tests;
+  # 0023 is in 21.2.0 and not carried.
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/0005-mds-rogue-reference-to-purging-inode.patch
@@ -64,6 +70,8 @@ let
     ./patches/umbrella/0011-cephadm-nfs-fence-removes-rgw-key.patch
     ./patches/0012-exporter-skip-only-mgr-daemon-sockets.patch
     ./patches/umbrella/0018-mds-dont-cow-unreferenced-old-inode.patch
+    ./patches/umbrella/0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip.patch
+    ./patches/umbrella/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
   ];
 
   # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a
