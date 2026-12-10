@@ -68,7 +68,7 @@ Audit of 2026-11: `ceph.spec.in` at each image's `CEPH_SHA1` (Tentacle v20.2.4 `
   reports a failed blink) and, for cephadm (ADR 0015), 0015 (no cephx key in `cephadm.log`), 0016 (`upgrade start
   --limit` within an `ok-to-stop` batch) and 0017 (mgr/mon keys rotated only while insecure);
   `/usr/libexec/ceph-nix/device-light` and `blink-disk` are files of ours (README, "Disk locate LED").
-- Source patches (ADR 0015; Umbrella carries 0001, 0005-0012, 0018, 0022 and 0024 as marked there): the purged-snaps
+- Source patches (ADR 0015; Umbrella carries 0001, 0005-0012, 0018-0022 and 0024 as marked there): the purged-snaps
   scrub rewrite
   (ceph/ceph#72544), the cephadm OSD redeploy/reconfig `ok-to-stop` check (#71640), the cephadm crash directory owner
   (#66559), the OSD/MDS key rotation only for insecure keys (#71810), the MDS abort on a stale snap dentry of a purging
