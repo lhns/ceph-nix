@@ -22,8 +22,10 @@ Buffered writeback also reaches OCF as one 4 KiB request per page, which costs l
 ## Decision
 
 - One Open-CAS cache per NVMe, shared by the DB and data cores of many HDD OSDs; PLP NVMe preferred. The DB LV stays
-  on the HDD, so disks stay movable between hosts. A single-NVMe host keeps its split of an NVMe OSD LV plus a cache
-  LV.
+  on the HDD, so disks stay movable between hosts. Exception: the OSDs built without a DB LV (osd.8, 18, 21, 27, 30)
+  keep their DB on a host-local virtual disk, also on NVMe, behind a core in class 3 `pt`; a DB on the HDD would have
+  meant repartitioning it. These disks are not movable between hosts like the others. A single-NVMe host keeps its
+  split of an NVMe OSD LV plus a cache LV.
 - The mode is chosen per io class, not per cache: DB cores class 1 `wb`; data cores class 0 `pt` on every cache since
   2026-12-09, and the SSD data cores (class 4, node-05) `pt` too; colocated data cores (class 2) default to `wt`
   with a small allocation. A missing or wrong class entry then costs speed, never data. Pass-through reads run at
