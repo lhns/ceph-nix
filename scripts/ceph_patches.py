@@ -20,9 +20,9 @@ from pathlib import Path
 
 PATCH_DIR = "nix/pkgs/ceph"
 ADR = "docs/adr/0015-carry-upstream-backports-on-tentacle.md"
-ADR_BLKDEV = "docs/adr/0014-carry-the-blkdev-stacked-devices-patch.md"
-# Patch files: numbered ones (and the umbrella variants) and the unnumbered ones next to default.nix
-PATCH_GLOBS = ["patches/*.patch", "patches/umbrella/*.patch", "*.patch"]
+PATCH_GLOBS = ["patches/*.patch", "patches/umbrella/*.patch"]
+# Plain commit-message patches without a `#` header; ADR 0014 carries what the header would say
+HEADERLESS = {"nix/pkgs/ceph/patches/0025-blkdev-stacked-devices.patch"}
 NUMBERED = re.compile(r"^(\d{4})-[^/]+\.patch$")
 SUMMARY_STOP = re.compile(r"^(Upstream:|Own patch|Why:|Test:|Change:|Drop when:|Conflicts:|Umbrella variant|Applies )")
 
@@ -134,7 +134,7 @@ def check(root, lists):
                 seen[num] = p
 
     for p in on_disk:
-        if number(p) and (root / p).is_file():
+        if p not in HEADERLESS and (root / p).is_file():
             e, w = check_headers(p, (root / p).read_text())
             errors += e
             warnings += w
@@ -144,17 +144,11 @@ def check(root, lists):
         return errors + [f"{ADR} is missing"], warnings
     adr = adr_path.read_text()
     rows_t, rows_u = adr_rows(adr)
-    adr14 = root / ADR_BLKDEV
-    adr14_text = adr14.read_text() if adr14.is_file() else ""
     for track, paths in lists.items():
         for p in paths:
             num = number(p)
             if not num:
-                # unnumbered patches (blkdev) have no table row; ADR 0015 names them and their own ADR carries them
-                if name_of(p) not in adr:
-                    errors.append(f"{p}: not mentioned in ADR 0015")
-                if Path(p).name not in adr14_text:
-                    errors.append(f"{p}: not named in {ADR_BLKDEV}")
+                errors.append(f"{p}: file name has no four-digit number")
                 continue
             if track == "umbrella":
                 if num not in rows_u:

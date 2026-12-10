@@ -46,3 +46,8 @@ library only, with unit tests in `scripts/tests/`.
   tag only when the merge commit itself is in it, not through its backport.
 - The scripts and the new workflow are in `paths-ignore` of `ceph.yml` and `vm-tests.yml` (and the release gate's
   pathspecs), so changing them builds nothing.
+
+## Amendment (2026-12): no unnumbered patches
+The blkdev patch is now `0025-blkdev-stacked-devices.patch` (ADR 0014 amendment). The check no longer has a case for
+unnumbered patches, so it needs a row in ADR 0015's tables like the others, and a file name without a four-digit number
+is an error. It stays exempt from the `#` header check (`HEADERLESS` in `scripts/ceph_patches.py`).

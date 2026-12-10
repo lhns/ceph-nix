@@ -18,7 +18,8 @@ cephadm module and the cephadm of the image and of the host package: `nix/pkgs/c
   0014) and `cephadmUpgradeFixes` (0015-0017).
 - Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018, 0022 and 0024, what 21.2.0 still lacks, with the variants in
   `patches/umbrella/`), then the same `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
-- Both: `blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first.
+- Both: `0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the files;
+  the lists define the order.
 
 The Tentacle tables follow (the patches carried from upstream, then our own); the Umbrella table is further down.
 
@@ -55,7 +56,7 @@ test of ours in each of 0006-0011, 0014-0017 and 0024 (run by `cephadm-pytest`; 
 | `0016-cephadm-upgrade-limit-within-batch` | none; ceph/ceph#74751 (open, tracker 77093) fixes only the count lost across an mgr respawn | `upgrade start --limit 1` redeployed a whole `ok-to-stop` batch (9 OSDs, "limited to 1 daemons (-8 remaining)"): the limit was checked before the redeploy loop, not within it. The list is cut at the first daemon over the limit; redeploy-only entries do not count |
 | `0017-cephadm-rotate-mgr-mon-keys-only-if-insecure` | none found; the OSD/MDS equivalent is 0004 (#71810) | every `upgrade start` rotated the mgr keys and the shared mon key and restarted all mgrs and mons once the mons were on the target image (its done-list lives in the upgrade state). Now only entities named by `AUTH_INSECURE_SERVICE_KEY_TYPE` (`mgr.<id>`, `mon.`) are rotated and redeployed; the cipher step is unchanged |
 | `0024-cephadm-monitoring-peers-and-urls-by-ip` | none found (2026-12); upstream main still uses `get_fqdn()` for the alertmanager peers and the Loki URLs. ceph/ceph#74220 (open) changes the prometheus SD URLs in `prometheus.yml`, not these | the monitoring stack named peers by `get_fqdn()`: the alertmanager cluster peers (`--cluster.peer`, an argument in `unit.run`), the Grafana Loki datasource, promtail's Loki client and the stored/recomputed dashboard API URLs of Grafana, Alertmanager and Prometheus, plus the snmp-gateway URLs, now use `dd.ip` or the inventory address (IPv6 bracketed by `build_url`). Each store/compare pair of the dashboard URLs is changed on both sides. Not changed: `domain` and every `host_fqdn(s)` for certificates, `get_dashboard_urls()`, `get_fqdn()` itself. Test: `tests/test_monitoring_ip_addrs.py` plus the updated expectations of the existing tests |
-| `blkdev-stacked-devices` | none; not filed upstream (owner decision, ADR 0014); dm-only logic from ceph/ceph#25672 | `get_raw_devices()` followed `slaves` only through `dm-*`, so an OSD on Open-CAS, md or bcache reported no `device_ids` and was missing from `ceph device ls` and the SMART scrape. Unnumbered, applied first on both tracks (`common.nix`); its own ADR carries the details |
+| `0025-blkdev-stacked-devices` | none; not filed upstream (owner decision, ADR 0014); dm-only logic from ceph/ceph#25672 | `get_raw_devices()` followed `slaves` only through `dm-*`, so an OSD on Open-CAS, md or bcache reported no `device_ids` and was missing from `ceph device ls` and the SMART scrape. Applied first on both tracks (`common.nix`); a plain commit-message patch without a `#` header, its own ADR carries the details |
 
 Umbrella (21.2.0), per patch:
 
@@ -82,6 +83,7 @@ Umbrella (21.2.0), per patch:
 | 0022 | yes, variant | #73004 (Umbrella backport, open) applies to 21.2.0 code; the test import differs there (the test lives in `tests/services/test_mgmt_gateway.py`, which has no `cephadmservice` import), so the import line is added by hand |
 | 0023 | no | in 21.2.0 (#67339; the code is `services/service_discovery.py`) |
 | 0024 | yes, variant | the same call sites; 21.2.0 has one more Loki site (the Alloy service's Loki client) and keeps its monitoring tests in `tests/services/test_monitoring.py` |
+| 0025 | yes | applies unchanged to both tracks (ADR 0014); applied first from `common.nix` |
 
 Rules:
 

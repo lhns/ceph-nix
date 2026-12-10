@@ -36,3 +36,10 @@ same `slaves` logic but are untested.
   `device_failure_prediction_mode none`, so nothing is marked out from the metrics. If prediction is ever enabled
   with `diskprediction_local`, set `mgr/devicehealth/self_heal false` first: otherwise a predicted failure of a
   shared disk (an Open-CAS core, a cache SSD, an md member) can mark out every OSD on it.
+
+## Amendment (2026-12): numbered
+The patch moved to `nix/pkgs/ceph/patches/0025-blkdev-stacked-devices.patch`, numbered like the others (owner's wish).
+Content, application point and order are unchanged: `common.nix` still applies it to both tracks, first, before the
+per-track lists of `default.nix`; the number only names the file, the lists define the order. ADR 0015 lists it as 0025
+and `scripts/ceph_patches.py` (ADR 0018) treats it as a numbered patch, exempt from the `#` header check. The rename
+changed the source derivation's store path name, so Ceph was rebuilt once on both tracks.
