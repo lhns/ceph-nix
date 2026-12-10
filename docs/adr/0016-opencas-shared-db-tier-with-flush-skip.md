@@ -25,12 +25,11 @@ Buffered writeback also reaches OCF as one 4 KiB request per page, which costs l
   on the HDD, so disks stay movable between hosts. A single-NVMe host keeps its split of an NVMe OSD LV plus a cache
   LV.
 - The mode is chosen per io class, not per cache: DB cores class 1 `wb`; data cores class 0 `pt` on every cache since
-  2026-12-09, and the SSD data cores (class 4, node-05) `pt` too; colocated data cores (class 2) `wt` with a small
-  allocation. A missing or wrong class entry then costs speed, never data. Pass-through reads run at 1.0-1.4x the HDD
-  on most cores (`opencas-wt-read-miss-2026-12-09.md`, "P1 rollout").
-- Worn consumer NVMe: the DB class stays `wb`, the data class is `pt` until the drive is swapped (node-04 cache 2, a
-  980 PRO at 255 % rated wear). The per-cache switch that makes class 1 `wt`
-  (`opencas_ioclass_wt_caches` in ansible-lhns) exists but is set on no cache.
+  2026-12-09, and the SSD data cores (class 4, node-05) `pt` too; colocated data cores (class 2) default to `wt`
+  with a small allocation. A missing or wrong class entry then costs speed, never data. Pass-through reads run at
+  1.0-1.4x the HDD on most cores (`opencas-wt-read-miss-2026-12-09.md`, "P1 rollout").
+- A worn consumer NVMe gets no special DB mode: class 1 stays `wb` (node-04 cache 2, a 980 PRO at 255 % rated wear,
+  to be swapped). The per-cache switch to class 1 `wt` (`opencas_ioclass_wt_caches`, ansible-lhns) is set on none.
 - 64 KiB cache lines on every cache (since 2026-11-19), for RAM: 71.5 B per line, about 0.11 % of the cache size
   (`opencas-lock-granularity-2026-12-10.md`). They are what made write-through reads slow; `pt` sidesteps that.
 - The CephFS data pools (archive, userdata, appdata, appdata-fast) have `compression_min_blob_size` 65536 since
@@ -38,7 +37,8 @@ Buffered writeback also reaches OCF as one 4 KiB request per page, which costs l
 - We run the fork `lhns/open-cas-linux`, now `v26.03.3+mode.7` on every node. It adds flush-skip: a core flush is not
   forwarded to the HDD when no write has completed on that core since the last core flush. The counters are RAM-only
   and the on-disk format is unchanged; skipping is a per-cache runtime switch. Mode.6 coalesces contiguous bios before
-  OCF; mode.7 fixes the `wbt_wait` deadlock that caused (`opencas-wbt-hang-2026-12-04.md`).
+  OCF; mode.7 flushes the queue thread's plug before a reschedule, which fixes a deadlock of that plug with `wbt_wait`
+  (`opencas-wbt-hang-2026-12-04.md`).
 - Hosts get Open-CAS from [opencas-nix](https://github.com/lhns/opencas-nix), a separate repository (ADR 0012). Nix owns
   the generated `opencas.conf` and the io-class files, and a switch never stops or restarts the units that load or
   stop caches. Mode, line size, cores and new caches change only by a manual command or a reboot.
@@ -46,9 +46,9 @@ Buffered writeback also reaches OCF as one 4 KiB request per page, which costs l
 
 Not decided: read caching on the data cores. It could return through the shared read-miss lock prototype
 (`opencas-shared-read-lock-2026-12-10.md`: lab only, a hit-vs-failing-backfill data bug found and fixed in round 3,
-not merged or tagged) or through 4 KiB lines, at ten times the metadata RAM. Per-class read promotion ("e3",
-`opencas-read-promotion-patch-2026-12-09.md`) and combining waiting misses (`opencas-waiter-combine-2026-12-09.md`)
-are parked.
+not merged or tagged) or through 4 KiB lines (metadata 1.0 % of the cache instead of 0.11 %). Per-class read
+promotion ("e3", `opencas-read-promotion-patch-2026-12-09.md`) and combining waiting misses
+(`opencas-waiter-combine-2026-12-09.md`) are parked.
 
 ## Consequences
 
@@ -66,4 +66,4 @@ are parked.
 - A cache that does not load at boot leaves the raw HDD LVs visible with the same LVM headers. The hosts need a LVM
   filter that rejects the core HDDs, and OSDs must never be started on them.
 
-The analyses named here are in the ops repository's `analyses/` directory.
+The analyses named are in the ops repository's `analyses/`.
