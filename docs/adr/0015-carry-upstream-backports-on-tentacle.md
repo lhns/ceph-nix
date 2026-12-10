@@ -12,14 +12,17 @@ patches, so each one is a deviation from it (ADR 0002).
 
 Both tracks apply patches to the Ceph source (`ceph-src`, added to nixpkgs' patches, so they reach the OSD, the mgr's
 cephadm module and the cephadm of the image and of the host package: `nix/pkgs/cephadm.nix` is built from the same
-`ceph` output). The files are in `nix/pkgs/ceph/patches/`, the lists in `nix/pkgs/ceph/default.nix`:
+`ceph` output). The lists are in `nix/pkgs/ceph/default.nix`, the files in `nix/pkgs/ceph/patches/`, whose folder
+says where a file applies: `common/` unchanged on both tracks, `tentacle/` and `umbrella/` on that track only. An
+Umbrella variant keeps its Tentacle file's name; moving a file between folders keeps its name, so it does not change
+the build (the store path of a patch is its content and base name).
 
 - Tentacle: `tentacleBackports` (0001-0005, 0018-0023, the upstream fixes; 0006-0012 and 0024 own), `deviceLightPatches` (0013,
   0014) and `cephadmUpgradeFixes` (0015-0017).
 - Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018, 0022 and 0024, what 21.2.0 still lacks, with the variants in
   `patches/umbrella/`), then the same `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
-- Both: `0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the files;
-  the lists define the order.
+- Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
+  files; the lists define the order.
 
 The Tentacle tables follow (the patches carried from upstream, then our own); the Umbrella table is further down.
 
@@ -113,9 +116,9 @@ Rules:
   Umbrella's a new `v21.2.0-<n>` (ADR 0013).
 - Umbrella carries the patches marked in the table above (`umbrellaBackports` in `default.nix`, each track's list
   explicit). Where 21.2.0 moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied
-  instead of the Tentacle file; the fix is the same. Checked against the 21.2.0 sources: each patch applies with
-  `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
-  not in these lists; 0005, 0009, 0010, 0012 and 0013-0017 are the same file on both tracks.
+  instead of the file in `patches/tentacle/`; the fix is the same. Checked against the 21.2.0 sources: each patch
+  applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
+  not in these lists; 0005, 0009, 0010, 0012 and 0013-0017 are the same file on both tracks (`patches/common/`).
 
 ## Consequences
 

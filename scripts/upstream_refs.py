@@ -116,9 +116,10 @@ def pr_info(api, num, shas, is_carried=True):
 
 
 def added_date(root, path):
+    # --follow: a patch moved to another folder (ADR 0015) keeps the date it was first added
     try:
         r = subprocess.run(
-            ["git", "-C", str(root), "log", "--diff-filter=A", "--format=%aI", "--", str(path)],
+            ["git", "-C", str(root), "log", "--follow", "--diff-filter=A", "--format=%aI", "--", str(path)],
             capture_output=True, text=True,
         )
     except OSError:  # no git: no date, no UPDATED flag

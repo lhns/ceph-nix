@@ -20,9 +20,12 @@ from pathlib import Path
 
 PATCH_DIR = "nix/pkgs/ceph"
 ADR = "docs/adr/0015-carry-upstream-backports-on-tentacle.md"
-PATCH_GLOBS = ["patches/*.patch", "patches/umbrella/*.patch"]
+# Every patch file, wherever it is: placement() reports one outside the folders below
+PATCH_GLOBS = ["patches/**/*.patch"]
+# The folder of a patch says where it applies: common/ on every track, otherwise the track named by the folder
+COMMON = "common"
 # Plain commit-message patches without a `#` header; ADR 0014 carries what the header would say
-HEADERLESS = {"nix/pkgs/ceph/patches/0025-blkdev-stacked-devices.patch"}
+HEADERLESS = {"nix/pkgs/ceph/patches/common/0025-blkdev-stacked-devices.patch"}
 NUMBERED = re.compile(r"^(\d{4})-[^/]+\.patch$")
 SUMMARY_STOP = re.compile(r"^(Upstream:|Own patch|Why:|Test:|Change:|Drop when:|Conflicts:|Umbrella variant|Applies )")
 
@@ -109,6 +112,21 @@ def check_headers(path, text):
     return errors, warnings
 
 
+def placement(path, lists):
+    """Errors of one patch file whose folder does not match the tracks that apply it."""
+    folder = Path(path).parent.name
+    by = sorted(t for t, paths in lists.items() if path in paths)
+    if not by:
+        return []  # reported as not applied
+    if folder == COMMON:
+        missing = sorted(set(lists) - set(by))
+        return [f"{path}: in {COMMON}/ but not applied by {', '.join(missing)}"] if missing else []
+    if folder not in lists:
+        return [f"{path}: not in {COMMON}/ or a track's folder ({', '.join(sorted(lists))})"]
+    others = [t for t in by if t != folder]
+    return [f"{path}: in {folder}/ but also applied by {', '.join(others)}"] if others else []
+
+
 def check(root, lists):
     """(errors, warnings) of the repository at root."""
     root = Path(root)
@@ -120,6 +138,7 @@ def check(root, lists):
     for p in on_disk:
         if p not in applied:
             errors.append(f"{p}: patch file is not applied by any track")
+        errors += placement(p, lists)
     for track, paths in lists.items():
         if not paths:
             errors.append(f"track {track}: no own patches evaluated (wrong list?)")
