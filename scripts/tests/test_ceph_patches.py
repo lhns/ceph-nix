@@ -25,12 +25,13 @@ ADR = """# 15. Test
 | --- | --- | --- |
 | `0001-first` | ceph/ceph#1 | w |
 | `0002-second` | none | w |
-| `blkdev-stacked-devices` | none | w |
+| `0025-blkdev-stacked-devices` | none | w |
 
 | Patch | Umbrella | Why |
 |---|---|---|
 | 0001 | yes, variant | w |
 | 0002 | no | in 21 |
+| 0025 | yes | w |
 """
 
 
@@ -46,9 +47,8 @@ def tree(root, **over):
         f"{BASE}/patches/0001-first.patch": HEADER_OK,
         f"{BASE}/patches/umbrella/0001-first.patch": HEADER_OK,
         f"{BASE}/patches/0002-second.patch": HEADER_OK.replace("Upstream: ceph/ceph#1 (merged)", "Own patch, not upstream"),
-        f"{BASE}/blkdev-stacked-devices.patch": "common/blkdev: follow slaves\n\nbody\n",
+        f"{BASE}/patches/0025-blkdev-stacked-devices.patch": "common/blkdev: follow slaves\n\nbody\n",
         "docs/adr/0015-carry-upstream-backports-on-tentacle.md": ADR,
-        "docs/adr/0014-carry-the-blkdev-stacked-devices-patch.md": "`blkdev-stacked-devices.patch`\n",
     }
     files.update({k.replace("__", "/"): v for k, v in over.items()})
     for rel, text in files.items():
@@ -61,11 +61,11 @@ def lists(**over):
     d = {
         "tentacle": [
             "/nix/store/n-nixpkgs/pkgs/ceph/s3select.patch",  # nixpkgs' own patch: ignored
-            store + "blkdev-stacked-devices.patch",
+            store + "patches/0025-blkdev-stacked-devices.patch",
             store + "patches/0001-first.patch",
             store + "patches/0002-second.patch",
         ],
-        "umbrella": [store + "blkdev-stacked-devices.patch", store + "patches/umbrella/0001-first.patch"],
+        "umbrella": [store + "patches/0025-blkdev-stacked-devices.patch", store + "patches/umbrella/0001-first.patch"],
     }
     d.update(over)
     return {k: cp.repo_paths(v) for k, v in d.items()}
@@ -94,7 +94,7 @@ class Check(unittest.TestCase):
 
     def test_listed_but_missing(self):
         store = "/nix/store/h-source/" + BASE + "/"
-        lst = lists(umbrella=[store + "blkdev-stacked-devices.patch", store + "patches/umbrella/0009-gone.patch"])
+        lst = lists(umbrella=[store + "patches/0025-blkdev-stacked-devices.patch", store + "patches/umbrella/0009-gone.patch"])
         errors, _ = self.run_check(lst=lst)
         self.assertTrue(any("0009-gone.patch is listed but does not exist" in e for e in errors), errors)
 
@@ -116,20 +116,24 @@ class Check(unittest.TestCase):
     def test_umbrella_table_must_agree(self):
         store = "/nix/store/h-source/" + BASE + "/"
         # applied on umbrella but the table says no
-        lst = lists(umbrella=[store + "blkdev-stacked-devices.patch", store + "patches/umbrella/0001-first.patch", store + "patches/0002-second.patch"])
+        lst = lists(umbrella=[store + "patches/0025-blkdev-stacked-devices.patch", store + "patches/umbrella/0001-first.patch", store + "patches/0002-second.patch"])
         errors, _ = self.run_check(lst=lst)
         self.assertTrue(any("0002" in e and "says 'no'" in e for e in errors), errors)
         # the table says yes but it is not applied
-        lst = lists(umbrella=[store + "blkdev-stacked-devices.patch"])
+        lst = lists(umbrella=[store + "patches/0025-blkdev-stacked-devices.patch"])
         errors, _ = self.run_check(lst=lst)
         self.assertIn("ADR 0015's Umbrella table says 'yes' for 0001 but umbrella does not apply it", errors)
 
-    def test_blkdev_must_be_in_the_adrs(self):
-        errors, _ = self.run_check({"docs__adr__0014-carry-the-blkdev-stacked-devices-patch.md": "nothing\n"})
-        self.assertTrue(any("not named in docs/adr/0014" in e for e in errors), errors)
-        adr = ADR.replace("| `blkdev-stacked-devices` | none | w |\n", "")
+    def test_blkdev_is_a_numbered_patch_without_header(self):
+        adr = ADR.replace("| `0025-blkdev-stacked-devices` | none | w |\n", "")
         errors, _ = self.run_check({"docs__adr__0015-carry-upstream-backports-on-tentacle.md": adr})
-        self.assertTrue(any("not mentioned in ADR 0015" in e for e in errors), errors)
+        self.assertIn("tentacle: patch 0025 has no row in ADR 0015's tables", errors)
+
+    def test_unnumbered_file_name(self):
+        store = "/nix/store/h-source/" + BASE + "/"
+        lst = lists(tentacle=[store + "patches/stray.patch"])
+        errors, _ = self.run_check({f"{BASE}__patches__stray.patch": HEADER_OK}, lst=lst)
+        self.assertIn(f"{BASE}/patches/stray.patch: file name has no four-digit number", errors)
 
     def test_duplicate_number(self):
         store = "/nix/store/h-source/" + BASE + "/"
@@ -194,7 +198,7 @@ class Notes(unittest.TestCase):
             md,
             "### Source patches\n\n"
             "Applied to the Ceph source, in apply order (3; ADR 0015, 0014):\n\n"
-            "1. `blkdev-stacked-devices`: common/blkdev: follow slaves\n"
+            "1. `0025-blkdev-stacked-devices`: common/blkdev: follow slaves\n"
             "2. `0001-first`: Fix a thing in cephadm.\n"
             "3. `0002-second`: Fix a thing in cephadm.\n\n"
             "#### Changes since v20.2.5-3\n\n"
@@ -228,7 +232,7 @@ class Notes(unittest.TestCase):
                 rc = cp.main(["notes", "--root", d, "--lists", f"{d}/lists.json", "--track", "umbrella",
                               "--prev-root", d, "--prev-lists", f"{d}/lists.json", "--prev-name", "v21.2.0-1"])
             self.assertEqual(rc, 0)
-            self.assertIn("1. `blkdev-stacked-devices`", out.getvalue())
+            self.assertIn("1. `0025-blkdev-stacked-devices`", out.getvalue())
             self.assertIn("No patch added, removed or changed.", out.getvalue())
 
 

@@ -15,9 +15,10 @@
   forceCstdint ? false,
 }:
 final: prev: {
-  # Source patch for both tracks (ADR 0014): device ids of OSDs on stacked devices other than dm.
+  # Source patch for both tracks (ADR 0014): device ids of OSDs on stacked devices other than dm. Applied
+  # first, before the per-track lists in default.nix; its number is only a name, the lists define the order.
   ceph-src = prev.ceph-src.overrideAttrs (old: {
-    patches = old.patches ++ [ ./blkdev-stacked-devices.patch ];
+    patches = old.patches ++ [ ./patches/0025-blkdev-stacked-devices.patch ];
   });
 
   ceph =
