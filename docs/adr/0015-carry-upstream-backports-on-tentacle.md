@@ -66,9 +66,9 @@ Umbrella (21.2.0), per patch:
 | Patch | Umbrella | Why |
 |---|---|---|
 | 0001 | yes, upstream backport | #72544 is not in 21.2.0, whose `Scrubber::run()` has the same per-mapping-key `omap_iterate` over purged_snaps. Upstream's Umbrella backport #74289 (commit 0893ea4b, unchanged in `patches/umbrella/`) applies; its code hunks equal main's commit, Tentacle's file differs in `assert` vs `ceph_assert` context only |
-| 0002 | no | in 21.2.0 (the `ok-to-stop` check in `serve.py`, the label keyring change in `cephadm`) |
+| 0002 | no | in 21.2.0 (Umbrella backport #72032: the `ok-to-stop` check in `serve.py`, the label keyring change in `cephadm`) |
 | 0003 | no | in 21.2.0 (#66559) |
-| 0004 | no | in 21.2.0 (#71810); only our `.get('checks', {})` guard is missing, not carried |
+| 0004 | no | in 21.2.0 (#71810, Umbrella backport #72240); only our `.get('checks', {})` guard is missing, not carried |
 | 0005 | yes | applies, not in 21.2.0 |
 | 0006, 0008, 0011 | yes, variants | the bugs are in 21.2.0's templates and `fence()`; the tests live in `tests/services/test_mgmt_gateway.py` and `test_nfs.py` |
 | 0007 | yes, variant | 21.2.0 opens only the external port (default 443, also without ssl where nginx listens on 80). Same `get_port_start()` as Tentacle; the variant updates 21.2.0's own expectations in `tests/services/test_mgmt_gateway.py` (`tcp_ports`/`ports` of the render tests and of the default-port test) to `[external, 29443]` |
