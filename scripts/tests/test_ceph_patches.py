@@ -44,10 +44,10 @@ def write(root, rel, text):
 def tree(root, **over):
     """A consistent repository; over replaces files by repo path (None deletes)."""
     files = {
-        f"{BASE}/patches/0001-first.patch": HEADER_OK,
+        f"{BASE}/patches/tentacle/0001-first.patch": HEADER_OK,
         f"{BASE}/patches/umbrella/0001-first.patch": HEADER_OK,
-        f"{BASE}/patches/0002-second.patch": HEADER_OK.replace("Upstream: ceph/ceph#1 (merged)", "Own patch, not upstream"),
-        f"{BASE}/patches/0025-blkdev-stacked-devices.patch": "common/blkdev: follow slaves\n\nbody\n",
+        f"{BASE}/patches/tentacle/0002-second.patch": HEADER_OK.replace("Upstream: ceph/ceph#1 (merged)", "Own patch, not upstream"),
+        f"{BASE}/patches/common/0025-blkdev-stacked-devices.patch": "common/blkdev: follow slaves\n\nbody\n",
         "docs/adr/0015-carry-upstream-backports-on-tentacle.md": ADR,
     }
     files.update({k.replace("__", "/"): v for k, v in over.items()})
@@ -61,11 +61,11 @@ def lists(**over):
     d = {
         "tentacle": [
             "/nix/store/n-nixpkgs/pkgs/ceph/s3select.patch",  # nixpkgs' own patch: ignored
-            store + "patches/0025-blkdev-stacked-devices.patch",
-            store + "patches/0001-first.patch",
-            store + "patches/0002-second.patch",
+            store + "patches/common/0025-blkdev-stacked-devices.patch",
+            store + "patches/tentacle/0001-first.patch",
+            store + "patches/tentacle/0002-second.patch",
         ],
-        "umbrella": [store + "patches/0025-blkdev-stacked-devices.patch", store + "patches/umbrella/0001-first.patch"],
+        "umbrella": [store + "patches/common/0025-blkdev-stacked-devices.patch", store + "patches/umbrella/0001-first.patch"],
     }
     d.update(over)
     return {k: cp.repo_paths(v) for k, v in d.items()}
@@ -89,12 +89,12 @@ class Check(unittest.TestCase):
         )
 
     def test_unapplied_file(self):
-        errors, _ = self.run_check({f"{BASE}__patches__0003-new.patch": HEADER_OK})
-        self.assertIn(f"{BASE}/patches/0003-new.patch: patch file is not applied by any track", errors)
+        errors, _ = self.run_check({f"{BASE}__patches__tentacle__0003-new.patch": HEADER_OK})
+        self.assertIn(f"{BASE}/patches/tentacle/0003-new.patch: patch file is not applied by any track", errors)
 
     def test_listed_but_missing(self):
         store = "/nix/store/h-source/" + BASE + "/"
-        lst = lists(umbrella=[store + "patches/0025-blkdev-stacked-devices.patch", store + "patches/umbrella/0009-gone.patch"])
+        lst = lists(umbrella=[store + "patches/common/0025-blkdev-stacked-devices.patch", store + "patches/umbrella/0009-gone.patch"])
         errors, _ = self.run_check(lst=lst)
         self.assertTrue(any("0009-gone.patch is listed but does not exist" in e for e in errors), errors)
 
@@ -116,11 +116,11 @@ class Check(unittest.TestCase):
     def test_umbrella_table_must_agree(self):
         store = "/nix/store/h-source/" + BASE + "/"
         # applied on umbrella but the table says no
-        lst = lists(umbrella=[store + "patches/0025-blkdev-stacked-devices.patch", store + "patches/umbrella/0001-first.patch", store + "patches/0002-second.patch"])
+        lst = lists(umbrella=[store + "patches/common/0025-blkdev-stacked-devices.patch", store + "patches/umbrella/0001-first.patch", store + "patches/tentacle/0002-second.patch"])
         errors, _ = self.run_check(lst=lst)
         self.assertTrue(any("0002" in e and "says 'no'" in e for e in errors), errors)
         # the table says yes but it is not applied
-        lst = lists(umbrella=[store + "patches/0025-blkdev-stacked-devices.patch"])
+        lst = lists(umbrella=[store + "patches/common/0025-blkdev-stacked-devices.patch"])
         errors, _ = self.run_check(lst=lst)
         self.assertIn("ADR 0015's Umbrella table says 'yes' for 0001 but umbrella does not apply it", errors)
 
@@ -131,15 +131,31 @@ class Check(unittest.TestCase):
 
     def test_unnumbered_file_name(self):
         store = "/nix/store/h-source/" + BASE + "/"
-        lst = lists(tentacle=[store + "patches/stray.patch"])
-        errors, _ = self.run_check({f"{BASE}__patches__stray.patch": HEADER_OK}, lst=lst)
-        self.assertIn(f"{BASE}/patches/stray.patch: file name has no four-digit number", errors)
+        lst = lists(tentacle=[store + "patches/tentacle/stray.patch"])
+        errors, _ = self.run_check({f"{BASE}__patches__tentacle__stray.patch": HEADER_OK}, lst=lst)
+        self.assertIn(f"{BASE}/patches/tentacle/stray.patch: file name has no four-digit number", errors)
 
     def test_duplicate_number(self):
         store = "/nix/store/h-source/" + BASE + "/"
-        lst = lists(umbrella=[store + "patches/umbrella/0001-first.patch", store + "patches/0001-first.patch"])
+        lst = lists(umbrella=[store + "patches/umbrella/0001-first.patch", store + "patches/tentacle/0001-first.patch"])
         errors, _ = self.run_check(lst=lst)
         self.assertTrue(any("applied twice" in e for e in errors), errors)
+
+    def test_folder_says_where_it_applies(self):
+        store = "/nix/store/h-source/" + BASE + "/"
+        blkdev = store + "patches/common/0025-blkdev-stacked-devices.patch"
+        # a common/ file one track does not apply
+        errors, _ = self.run_check(lst=lists(umbrella=[store + "patches/umbrella/0001-first.patch"]))
+        self.assertIn(f"{BASE}/patches/common/0025-blkdev-stacked-devices.patch: in common/ but not applied by umbrella",
+                      errors)
+        # a tentacle/ file that umbrella applies too
+        lst = lists(umbrella=[blkdev, store + "patches/umbrella/0001-first.patch", store + "patches/tentacle/0002-second.patch"])
+        errors, _ = self.run_check(lst=lst)
+        self.assertIn(f"{BASE}/patches/tentacle/0002-second.patch: in tentacle/ but also applied by umbrella", errors)
+        # a file outside the folders
+        lst = lists(tentacle=[blkdev, store + "patches/tentacle/0001-first.patch", store + "patches/0002-second.patch"])
+        errors, _ = self.run_check({f"{BASE}__patches__0002-second.patch": HEADER_OK, f"{BASE}__patches__tentacle__0002-second.patch": None}, lst=lst)
+        self.assertIn(f"{BASE}/patches/0002-second.patch: not in common/ or a track's folder (tentacle, umbrella)", errors)
 
     def test_header_fields(self):
         for drop, needle in [
@@ -148,12 +164,12 @@ class Check(unittest.TestCase):
             ("Drop when: a release has it.\n", "no `Drop when:`"),
         ]:
             text = "".join(f"# {l}\n" for l in HEADER_OK.splitlines() if l.startswith("#") and l[2:] + "\n" != drop)
-            errors, _ = self.run_check({f"{BASE}__patches__0001-first.patch": text})
+            errors, _ = self.run_check({f"{BASE}__patches__tentacle__0001-first.patch": text})
             self.assertTrue(any(needle in e for e in errors), (needle, errors))
 
     def test_missing_why_only_warns(self):
         text = HEADER_OK.replace("# Why: because\n", "")
-        errors, warnings = self.run_check({f"{BASE}__patches__0001-first.patch": text})
+        errors, warnings = self.run_check({f"{BASE}__patches__tentacle__0001-first.patch": text})
         self.assertEqual(errors, [])
         self.assertEqual(len(warnings), 1)
         self.assertIn("no `Why:` label", warnings[0])
@@ -171,7 +187,7 @@ class Check(unittest.TestCase):
             data = {t: [store + p for p in ps] for t, ps in lists().items()}
             write(d, "lists.json", json.dumps(data))
             self.assertEqual(cp.main(["check", "--root", d, "--lists", f"{d}/lists.json"]), 0)
-            (Path(d) / BASE / "patches/0001-first.patch").unlink()
+            (Path(d) / BASE / "patches/tentacle/0001-first.patch").unlink()
             self.assertEqual(cp.main(["check", "--root", d, "--lists", f"{d}/lists.json"]), 1)
 
 
@@ -188,11 +204,11 @@ class Notes(unittest.TestCase):
             tree(new)
             tree(old)
             # old release: no 0002, an old blkdev; 0001 differs; 0009 was applied and is gone now
-            (Path(old) / BASE / "patches/0002-second.patch").unlink()
-            write(old, f"{BASE}/patches/0001-first.patch", HEADER_OK + "old line\n")
-            write(old, f"{BASE}/patches/0009-gone.patch", HEADER_OK)
+            (Path(old) / BASE / "patches/tentacle/0002-second.patch").unlink()
+            write(old, f"{BASE}/patches/tentacle/0001-first.patch", HEADER_OK + "old line\n")
+            write(old, f"{BASE}/patches/tentacle/0009-gone.patch", HEADER_OK)
             cur = lists()["tentacle"]
-            prev = [p for p in cur if "0002" not in p] + [f"{BASE}/patches/0009-gone.patch"]
+            prev = [p for p in cur if "0002" not in p] + [f"{BASE}/patches/tentacle/0009-gone.patch"]
             md = cp.notes(new, cur, (old, prev), "v20.2.5-3")
         self.assertEqual(
             md,
