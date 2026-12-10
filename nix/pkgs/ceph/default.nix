@@ -48,9 +48,9 @@ let
     ./patches/tentacle/0011-cephadm-nfs-fence-removes-rgw-key.patch
     ./patches/common/0012-exporter-skip-only-mgr-daemon-sockets.patch
     ./patches/tentacle/0018-mds-dont-cow-unreferenced-old-inode.patch
-    ./patches/tentacle/0019-mds-flush-log-when-file-update-blocks-others.patch
-    ./patches/tentacle/0020-osd-scrub-restore-failed-target-before-requeue.patch
-    ./patches/tentacle/0021-osd-scrub-send-real-reservation-nonce-in-grant.patch
+    ./patches/common/0019-mds-flush-log-when-file-update-blocks-others.patch
+    ./patches/common/0020-osd-scrub-restore-failed-target-before-requeue.patch
+    ./patches/common/0021-osd-scrub-send-real-reservation-nonce-in-grant.patch
     ./patches/tentacle/0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip.patch
     ./patches/tentacle/0023-cephadm-prometheus-sd-mgr-target-by-ip.patch
     ./patches/tentacle/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
@@ -61,7 +61,7 @@ let
   # 21.2.0's default port 443); 0001 is upstream's Umbrella backport (Tentacle's file is the Tentacle backport, with
   # other context) and 0018 the upstream commit unchanged (Tentacle's is the port). 0022 is the open Umbrella backport
   # (ported: the test import differs in 21.2.0) and 0024's variant follows 21.2.0's code (a second Loki site) and tests;
-  # 0023 is in 21.2.0 and not carried.
+  # 0019-0021 are the same files as Tentacle's (same code in 21.2.0); 0002-0004 and 0023 are in 21.2.0.
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/common/0005-mds-rogue-reference-to-purging-inode.patch
@@ -73,6 +73,9 @@ let
     ./patches/umbrella/0011-cephadm-nfs-fence-removes-rgw-key.patch
     ./patches/common/0012-exporter-skip-only-mgr-daemon-sockets.patch
     ./patches/umbrella/0018-mds-dont-cow-unreferenced-old-inode.patch
+    ./patches/common/0019-mds-flush-log-when-file-update-blocks-others.patch
+    ./patches/common/0020-osd-scrub-restore-failed-target-before-requeue.patch
+    ./patches/common/0021-osd-scrub-send-real-reservation-nonce-in-grant.patch
     ./patches/umbrella/0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip.patch
     ./patches/umbrella/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
   ];
