@@ -288,9 +288,11 @@ in
           cp -a "$(readlink -f /etc/systemd/system)/." "$lower/" || exit 1
           rm /etc/systemd/system || exit 1
           mkdir /etc/systemd/system || exit 1
-          if ! mount -t overlay overlay             -o lowerdir="$lower",upperdir=${upper},workdir=${unitsState}/work /etc/systemd/system; then
+          if ! mount -t overlay overlay \
+            -o lowerdir="$lower",upperdir=${upper},workdir=${unitsState}/work /etc/systemd/system; then
             # Leave systemd the generation's units, not an empty directory.
             rmdir /etc/systemd/system
+            rm -rf "$lower"
             ln -s /etc/static/systemd/system /etc/systemd/system
             echo "ceph-host: cannot mount the unit overlay on /etc/systemd/system" >&2
             exit 1
