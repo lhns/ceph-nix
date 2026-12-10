@@ -19,7 +19,7 @@ the build (the store path of a patch is its content and base name).
 
 - Tentacle: `tentacleBackports` (0001-0005, 0018-0023, the upstream fixes; 0006-0012 and 0024 own), `deviceLightPatches` (0013,
   0014) and `cephadmUpgradeFixes` (0015-0017).
-- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018, 0022 and 0024, what 21.2.0 still lacks, with the variants in
+- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022 and 0024, what 21.2.0 still lacks, with the variants in
   `patches/umbrella/`), then the same `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
@@ -36,7 +36,7 @@ The Tentacle tables follow (the patches carried from upstream, then our own); th
 | `0018-mds-dont-cow-unreferenced-old-inode` | ceph/ceph#72447 commit 6719313b4717, **open** RFC against main (one approval, no backport); trackers 67102, 76455. Tentacle: a port (20.2.5 lacks #62682) | every snapshot create/delete cowed an old_inode on each ancestor's next update, referenced or not; / and ~mdsN are pruned only on store, which a busy MDS never does (production root 122k entries, ~59 MB per journal event). Test: `tests/cephadm.sh` (old_inodes of / after snapshot churn, snapshots of / and a subdirectory read back; ~mds0 is printed but covered by source reading only: its realm is empty, so after the patch it never cows, and it stayed at 0 unpatched) |
 | `0019-mds-flush-log-when-file-update-blocks-others` | ceph/ceph#73192 commits 7f6464e82f82 and 4c5912d2b1e5 (PR head 4c5912d2b1e5), **open** against main (no backport); tracker 82218, also covers 83641 (#74245's case) | a file update (cap release with dirty=0 and max_size to 0, a buffered write's size update) held the filelock wrlock and an auth pin until the MDS tick's journal flush, so another client's `stat`/open, a freeze or a replica's rdlock request waited up to 5 s; now the log is flushed when a wrlocked lock is unstable with waiters, the inode is freezing, or the client still wants held-back caps. Test: the VM test `nix/tests/cephfs-stat-stall.nix` (`test-cephfs-stat-stall`, in vm-tests; the PR's are teuthology and not carried, the second commit is left out): one client leaves 20 MB dirty, another stats the files after 10 s idle. At the default 5 s tick the worst stat took 5.00 s unpatched and 0.037 s patched (sum 23.8 s vs 0.63 s; journal flushes 19 vs 64), run 48097856362; the test fails at 1.0 s or more. Drop when #73192 or the equivalent of #74245 is in a release we pick up |
 | `0020-osd-scrub-restore-failed-target-before-requeue` | ceph/ceph#73698 commit c023110b001d (PR head c023110b001d), **open** against main (no backport; changes requested by ronen-fr on the first head, since addressed by the author, no re-review); tracker 79134 | a scrub whose replica reservation is rejected was requeued at 2106-02-07: the 30 s retry delay was added to a target that start_scrub_session() had already reset to `utime_t::max()`, so the PG was not scrubbed again at that level until an operator command, config change or primary change. Now the saved target is merged back before the penalized requeue. Test: none carried (the PR's commit 1 is a standalone shell test, `osd-scrub-test.sh`; the build runs no OSD tests). Drop when #73698 is in a release we pick up |
-| `0021-osd-scrub-send-real-reservation-nonce-in-grant` | ceph/ceph commit 230962e87818 (#70150, merged to main 2026-08-06), tentacle backport tracker 79103 (no backport PR found); tracker 78202 | the replica built the reservation grant after zeroing `pending_reservation_nonce`, so it always carried nonce 0, exempt from the primary's staleness check; a late grant could be accepted and over-subscribe the replica's slots. One line, the commit unchanged. Test: none (the PR has none). Drop when the tentacle backport is in a release we pick up |
+| `0021-osd-scrub-send-real-reservation-nonce-in-grant` | ceph/ceph commit 230962e87818 (#70150, merged to main 2026-08-06), tentacle backport tracker 79103 (no backport PR found); tracker 78202 | the replica built the reservation grant after zeroing `pending_reservation_nonce`, so it always carried nonce 0, exempt from the primary's staleness check; a late grant could be accepted and over-subscribe the replica's slots. One line, the commit unchanged. Test: none (the PR has none). Drop when a backport is in a release of the track we pick up |
 | `0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip` | ceph/ceph#70137 commit 33eacfc6e29f (merged to main 2026-10-19), Tentacle backport #73006 (open, commit 0d9ec5fbaabe, unchanged); trackers 77782, 82008 | `get_dashboard_endpoints()` built the mgmt-gateway `dashboard_servers` upstream from `get_fqdn()`: on a host whose resolver does not send single-label names to DNS (NixOS, systemd-resolved) nginx fails with `host not found in upstream "ceph-mgr-03:8443"`. Now `dd.ip` or the inventory address, like the other upstream pools (the backport also takes the dashboard's `server_addr` when it is set to a real address). Test: the backport's `test_dashboard_endpoints_use_inventory_ips` in `tests/test_services.py` |
 | `0023-cephadm-prometheus-sd-mgr-target-by-ip` | ceph/ceph#67339 commit 737f30f12c4764 (merged to main 2026-04-09, in 21.2.0), no Tentacle backport PR found; tracker 74658. A port: 20.2.5 has the file at `cephadm/service_discovery.py` (`services/` later) | `prometheus_sd_config()` returned the active mgr as `get_fqdn(host):port`; a Prometheus host that cannot resolve short names had the `ceph` target down (`lookup ceph-mgr-03 on 127.0.0.53:53: no such host`). Now the mgr's `dd.ip` or inventory address. Tests: the commit's two in `tests/test_service_discovery.py` |
 
@@ -66,9 +66,9 @@ Umbrella (21.2.0), per patch:
 | Patch | Umbrella | Why |
 |---|---|---|
 | 0001 | yes, upstream backport | #72544 is not in 21.2.0, whose `Scrubber::run()` has the same per-mapping-key `omap_iterate` over purged_snaps. Upstream's Umbrella backport #74289 (commit 0893ea4b, unchanged in `patches/umbrella/`) applies; its code hunks equal main's commit, Tentacle's file differs in `assert` vs `ceph_assert` context only |
-| 0002 | no | in 21.2.0 (the `ok-to-stop` check in `serve.py`, the label keyring change in `cephadm`) |
+| 0002 | no | in 21.2.0 (Umbrella backport #72032: the `ok-to-stop` check in `serve.py`, the label keyring change in `cephadm`) |
 | 0003 | no | in 21.2.0 (#66559) |
-| 0004 | no | in 21.2.0 (#71810); only our `.get('checks', {})` guard is missing, not carried |
+| 0004 | no | in 21.2.0 (#71810, Umbrella backport #72240); only our `.get('checks', {})` guard is missing, not carried |
 | 0005 | yes | applies, not in 21.2.0 |
 | 0006, 0008, 0011 | yes, variants | the bugs are in 21.2.0's templates and `fence()`; the tests live in `tests/services/test_mgmt_gateway.py` and `test_nfs.py` |
 | 0007 | yes, variant | 21.2.0 opens only the external port (default 443, also without ssl where nginx listens on 80). Same `get_port_start()` as Tentacle; the variant updates 21.2.0's own expectations in `tests/services/test_mgmt_gateway.py` (`tcp_ports`/`ports` of the render tests and of the default-port test) to `[external, 29443]` |
@@ -80,9 +80,9 @@ Umbrella (21.2.0), per patch:
 | 0016 | yes | the cut is made at the start of `_upgrade_daemons`, which is the same in 21.2.0; `_to_upgrade` differs there (`ok-to-upgrade` batches) but is not touched, so the cap covers those batches too |
 | 0017 | yes | `_rotate_mgr_mon_auth_keys` is the same in 21.2.0 (offsets only); 21.2.0 has no `.get('checks', {})` guard, so the patch reads the health check with its own `or {}` |
 | 0018 | yes, upstream commit | 21.2.0 has the same cow (#62682's option defaults to the old behaviour); the commit applies unchanged (offset only) in `patches/umbrella/`, Tentacle's file is the port |
-| 0019 | no | not carried yet: the PR is against main and the patch has not been checked against 21.2.0 |
-| 0020 | no | not carried yet: the PR is against main and the patch has not been checked against 21.2.0 |
-| 0021 | no | not carried yet: the commit is on main and the patch has not been checked against 21.2.0 |
+| 0019 | yes | #73192 is open (against main), not in 21.2.0; `_do_cap_update()`, `check_inode_max_size()` and `handle_reqrdlock()` are the same there. Applies unchanged (offsets only). The stat-stall VM test runs on Tentacle only |
+| 0020 | yes | #73698 is open (against main), not in 21.2.0, whose `flag_reservations_failure()` requeues the wiped target the same way. Applies unchanged (offset only) |
+| 0021 | yes | 230962e87818 is not in 21.2.0 (merged to main after the branch; no Umbrella backport PR found, 2026-12): the grant still sends the zeroed nonce. Applies unchanged (offset only) |
 | 0022 | yes, variant | #73004 (Umbrella backport, open) applies to 21.2.0 code; the test import differs there (the test lives in `tests/services/test_mgmt_gateway.py`, which has no `cephadmservice` import), so the import line is added by hand |
 | 0023 | no | in 21.2.0 (#67339; the code is `services/service_discovery.py`) |
 | 0024 | yes, variant | the same call sites; 21.2.0 has one more Loki site (the Alloy service's Loki client) and keeps its monitoring tests in `tests/services/test_monitoring.py` |
@@ -118,7 +118,8 @@ Rules:
   explicit). Where 21.2.0 moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied
   instead of the file in `patches/tentacle/`; the fix is the same. Checked against the 21.2.0 sources: each patch
   applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
-  not in these lists; 0005, 0009, 0010, 0012 and 0013-0017 are the same file on both tracks (`patches/common/`).
+  not in these lists; 0005, 0009, 0010, 0012, 0013-0017 and 0019-0021 are the same file on both tracks
+  (`patches/common/`).
 
 ## Consequences
 
