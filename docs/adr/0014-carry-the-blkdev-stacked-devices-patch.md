@@ -43,3 +43,4 @@ Content, application point and order are unchanged: `common.nix` still applies i
 per-track lists of `default.nix`; the number only names the file, the lists define the order. ADR 0015 lists it as 0025
 and `scripts/ceph_patches.py` (ADR 0018) treats it as a numbered patch, exempt from the `#` header check. The rename
 changed the source derivation's store path name, so Ceph was rebuilt once on both tracks.
+Since then in `patches/common/` (ADR 0018 amendment of the folder layout), same name, no rebuild.

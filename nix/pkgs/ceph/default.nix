@@ -26,31 +26,34 @@ let
     };
   };
 
+  # The folder of a patch file says where it applies (ADR 0015): patches/common/ on both tracks unchanged,
+  # patches/tentacle/ and patches/umbrella/ on that track only (an Umbrella variant keeps its Tentacle file's name).
+
   # Fixes that Tentacle carries until a 20.2.x release has them (ADR 0015): upstream fixes that 20.2.5 lacks
   # (0001-0005; 0018, a port of an open PR; 0019-0020, open PRs; 0021, a commit on main; 0022, an open backport; 0023, a
   # port of a commit on main) and patches of our own (0006-0012, 0024). Added to nixpkgs' ceph-src patches, so they
   # reach the whole build: the OSD, the mgr's cephadm module and the cephadm of image and host (nix/pkgs/cephadm.nix
   # reads it from the ceph output).
   tentacleBackports = [
-    ./patches/0001-osd-snapmapper-purged-snaps-scrub.patch
-    ./patches/0002-cephadm-osd-redeploy-ok-to-stop.patch
-    ./patches/0003-cephadm-crash-dir-owner.patch
-    ./patches/0004-cephadm-rotate-osd-mds-keys-only-if-insecure.patch
-    ./patches/0005-mds-rogue-reference-to-purging-inode.patch
-    ./patches/0006-cephadm-mgmt-gateway-nginx-temp-paths.patch
-    ./patches/0007-cephadm-mgmt-gateway-open-internal-port.patch
-    ./patches/0008-cephadm-mgmt-gateway-dashboard-upstream-retry.patch
-    ./patches/0009-cephadm-osd-key-rotation-stop-timeout.patch
-    ./patches/0010-mgr-crash-post-nonempty-input.patch
-    ./patches/0011-cephadm-nfs-fence-removes-rgw-key.patch
-    ./patches/0012-exporter-skip-only-mgr-daemon-sockets.patch
-    ./patches/0018-mds-dont-cow-unreferenced-old-inode.patch
-    ./patches/0019-mds-flush-log-when-file-update-blocks-others.patch
-    ./patches/0020-osd-scrub-restore-failed-target-before-requeue.patch
-    ./patches/0021-osd-scrub-send-real-reservation-nonce-in-grant.patch
-    ./patches/0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip.patch
-    ./patches/0023-cephadm-prometheus-sd-mgr-target-by-ip.patch
-    ./patches/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
+    ./patches/tentacle/0001-osd-snapmapper-purged-snaps-scrub.patch
+    ./patches/tentacle/0002-cephadm-osd-redeploy-ok-to-stop.patch
+    ./patches/tentacle/0003-cephadm-crash-dir-owner.patch
+    ./patches/tentacle/0004-cephadm-rotate-osd-mds-keys-only-if-insecure.patch
+    ./patches/common/0005-mds-rogue-reference-to-purging-inode.patch
+    ./patches/tentacle/0006-cephadm-mgmt-gateway-nginx-temp-paths.patch
+    ./patches/tentacle/0007-cephadm-mgmt-gateway-open-internal-port.patch
+    ./patches/tentacle/0008-cephadm-mgmt-gateway-dashboard-upstream-retry.patch
+    ./patches/common/0009-cephadm-osd-key-rotation-stop-timeout.patch
+    ./patches/common/0010-mgr-crash-post-nonempty-input.patch
+    ./patches/tentacle/0011-cephadm-nfs-fence-removes-rgw-key.patch
+    ./patches/common/0012-exporter-skip-only-mgr-daemon-sockets.patch
+    ./patches/tentacle/0018-mds-dont-cow-unreferenced-old-inode.patch
+    ./patches/tentacle/0019-mds-flush-log-when-file-update-blocks-others.patch
+    ./patches/tentacle/0020-osd-scrub-restore-failed-target-before-requeue.patch
+    ./patches/tentacle/0021-osd-scrub-send-real-reservation-nonce-in-grant.patch
+    ./patches/tentacle/0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip.patch
+    ./patches/tentacle/0023-cephadm-prometheus-sd-mgr-target-by-ip.patch
+    ./patches/tentacle/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
   ];
 
   # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
@@ -61,14 +64,14 @@ let
   # 0023 is in 21.2.0 and not carried.
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
-    ./patches/0005-mds-rogue-reference-to-purging-inode.patch
+    ./patches/common/0005-mds-rogue-reference-to-purging-inode.patch
     ./patches/umbrella/0006-cephadm-mgmt-gateway-nginx-temp-paths.patch
     ./patches/umbrella/0007-cephadm-mgmt-gateway-open-internal-port.patch
     ./patches/umbrella/0008-cephadm-mgmt-gateway-dashboard-upstream-retry.patch
-    ./patches/0009-cephadm-osd-key-rotation-stop-timeout.patch
-    ./patches/0010-mgr-crash-post-nonempty-input.patch
+    ./patches/common/0009-cephadm-osd-key-rotation-stop-timeout.patch
+    ./patches/common/0010-mgr-crash-post-nonempty-input.patch
     ./patches/umbrella/0011-cephadm-nfs-fence-removes-rgw-key.patch
-    ./patches/0012-exporter-skip-only-mgr-daemon-sockets.patch
+    ./patches/common/0012-exporter-skip-only-mgr-daemon-sockets.patch
     ./patches/umbrella/0018-mds-dont-cow-unreferenced-old-inode.patch
     ./patches/umbrella/0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip.patch
     ./patches/umbrella/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
@@ -78,16 +81,16 @@ let
   # failed blink. The same patch files apply to 20.2.5 and 21.2.0; the Python tests are part of them. (The patch that
   # reports the physical disks under stacked devices lives in common.nix, ADR 0014.)
   deviceLightPatches = [
-    ./patches/0013-mgr-device-path-by-devname.patch
-    ./patches/0014-mgr-device-light-errors.patch
+    ./patches/common/0013-mgr-device-path-by-devname.patch
+    ./patches/common/0014-mgr-device-light-errors.patch
   ];
 
   # Own cephadm fixes of both tracks (ADR 0015, 0015-0017): no key in cephadm.log, `upgrade start --limit` applies within
   # a batch, mgr/mon keys rotated only while insecure. The same files apply to 20.2.5 and 21.2.0; the tests are part of them.
   cephadmUpgradeFixes = [
-    ./patches/0015-cephadm-redact-keys-in-deploy-log.patch
-    ./patches/0016-cephadm-upgrade-limit-within-batch.patch
-    ./patches/0017-cephadm-rotate-mgr-mon-keys-only-if-insecure.patch
+    ./patches/common/0015-cephadm-redact-keys-in-deploy-log.patch
+    ./patches/common/0016-cephadm-upgrade-limit-within-batch.patch
+    ./patches/common/0017-cephadm-rotate-mgr-mon-keys-only-if-insecure.patch
   ];
 
   umbrellaScope = final: prev: {

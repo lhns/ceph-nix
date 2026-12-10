@@ -51,3 +51,10 @@ library only, with unit tests in `scripts/tests/`.
 The blkdev patch is now `0025-blkdev-stacked-devices.patch` (ADR 0014 amendment). The check no longer has a case for
 unnumbered patches, so it needs a row in ADR 0015's tables like the others, and a file name without a four-digit number
 is an error. It stays exempt from the `#` header check (`HEADERLESS` in `scripts/ceph_patches.py`).
+
+## Amendment (2026-12): the folder says where a patch applies
+The patch files moved into `patches/common/` (applied unchanged by both tracks), `patches/tentacle/` and
+`patches/umbrella/` (that track only), ADR 0015. The check reads every `.patch` under `patches/` and fails when a file
+in `common/` is not applied by every track, a file in a track's folder is applied by another track, or a file is outside
+these folders. File names did not change, so the move changed no store path and rebuilt nothing. The upstream re-check
+takes a patch's add date across the move (`git log --follow`).
