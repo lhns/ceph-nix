@@ -12,9 +12,8 @@
 # penalized requeue, clears m_active_target and requeues the sister target if it was skipped.
 # Seen in production: PGs with scrub reservations stalled on busy replicas (analyses/scrub-reservation-stall-2026-12-08).
 # Test: none (C++ in the OSD, built without tests; the PR's test is a standalone shell script, not carried, ADR 0015).
-# Drop when: #73698 is merged and in a release of the track (20.2.x, 21.2.x) we pick up. Both tracks, same file: not in
-# 21.2.0, whose flag_reservations_failure() is the same.
-# Conflicts: applies to v20.2.5 (-4 lines) and v21.2.0 (-1 line) with an offset only.
+# Drop when: #73698 is merged and in a 20.2.x release we pick up.
+# Conflicts: applies to v20.2.5 with an offset only (-4 lines); not built here.
 
 From c023110b001d9dd70493b026d8b5375f5f4b2e21 Mon Sep 17 00:00:00 2001
 From: Paul Reece <reecep@frib.msu.edu>

@@ -12,10 +12,9 @@
 # on-disk state are the same.
 # Seen in production: CephFS stat stalls of up to 5 s after another client's buffered write.
 # Test: nix/tests/cephfs-stat-stall.nix (VM test, vm-tests workflow: worst stat 5.00 s unpatched, 0.04 s patched); the PR's
-# own are teuthology and not carried (ADR 0015). Run on Tentacle only; 21.2.0's Locker code here is the same.
-# Drop when: #73192 or the equivalent of #74245 is merged and in a release of the track (20.2.x, 21.2.x) we pick up;
-# re-check the other then. Both tracks, same file: neither is in 21.2.0.
-# Conflicts: applies to v20.2.5 and v21.2.0 with offsets only.
+# own are teuthology and not carried (ADR 0015).
+# Drop when: #73192 or the equivalent of #74245 is merged and in a 20.2.x release we pick up; re-check the other then.
+# Conflicts: applies to v20.2.5 with offsets only.
 
 From 7f6464e82f82e70ae2c48e40fc925818475b57ac Mon Sep 17 00:00:00 2001
 From: Xiubo Li <xiubo.li@clyso.com>

@@ -8,9 +8,8 @@
 # of the reservation.
 # Seen in production: part of the scrub reservation stall analysis (analyses/scrub-reservation-stall-2026-12-08).
 # Test: none (C++ in the OSD, built without tests; the PR carries none).
-# Drop when: a backport is in a release of the track (20.2.x, 21.2.x) we pick up (tentacle: tracker 79103; umbrella: no
-# backport PR found, 2026-12). Both tracks, same file: not in 21.2.0, whose grant still sends the zeroed nonce.
-# Conflicts: applies to v20.2.5 cleanly, to v21.2.0 with an offset only (+8 lines).
+# Drop when: the tentacle backport (tracker 79103) is in a 20.2.x release we pick up.
+# Conflicts: applies to v20.2.5 cleanly.
 
 From 230962e8781882a72f824b6b71fc2ea279ab1165 Mon Sep 17 00:00:00 2001
 From: Sun Yuechi <sunyuechi@iscas.ac.cn>
