@@ -1,0 +1,61 @@
+# mgr: merge a pair only when both PGs' stats describe the current osdmap mapping (up, acting and their primaries).
+# Own patch. Tracker https://tracker.ceph.com/issues/44684 (closed by ceph/ceph pull request 34067 in 15.2.0, which fixed only
+# the case of an upmap on one PG of the pair). Not filed upstream yet (owner decision, 2026-12).
+# Why: adjust_pgs() runs every mgr_tick_period (2 s), the stats arrive every mgr_stats_period (5 s). When both PGs of the
+# next merge pair carry the same upmap, the mgr removes the upmaps and on its next tick merges on stats from before the
+# removal (still active+clean, acting sets equal). The pair then sits premerge+peered (inactive) for the whole
+# backfill: production 2026-11-25, over 3 h. This compares the two PGs' placement, not epochs (that pull request's dropped "super
+# fresh" check starved under osdmap churn), so unrelated epochs do not delay merges; a pair whose placement changed
+# waits for one stats period. Also: a pair participant without stats no longer reads pg_stat.end().
+# Part of the PG-merge race fix (ADR 0020), with 0027 and 0029, list mergeRaceFixes.
+# Test: the VM test nix/tests/pg-merge-race.nix, case 1 (identical pins on the next pairs, stats period 30 s,
+# nobackfill: unpatched, a pair goes premerge+remapped (unpatched run in ADR 0015); patched never, and pg_num reaches its target once
+# backfill may run) and case 2 (merges under ~2 osdmap epochs/s of snap churn and writes take at most 2x quiet + 60 s).
+# Drop when: upstream merges an equivalent and a release of the track has it.
+# Conflicts: applies after 0027 with `patch -p1 -F0` to v20.2.5 and v21.2.0 (adjust_pgs is the same code).
+
+diff --git a/src/mgr/DaemonServer.cc b/src/mgr/DaemonServer.cc
+--- a/src/mgr/DaemonServer.cc
++++ b/src/mgr/DaemonServer.cc
+@@ -3407,6 +3407,7 @@
+ 		         << (is_merge_source ? " (merge source)" : " (merge target)")
+ 		         << dendl;
+ 	        ok = false;
++	        continue;
+ 	      } else if ((q->second.state & (PG_STATE_ACTIVE | PG_STATE_CLEAN)) !=
+                                             (PG_STATE_ACTIVE | PG_STATE_CLEAN)) {
+ 	        dout(10) << "pool " << i.first
+@@ -3418,6 +3419,33 @@
+ 		         << ")" << dendl;
+ 	        ok = false;
+ 	      }
++	      // Stats arrive every mgr_stats_period and this runs every
++	      // mgr_tick_period, so they can describe a mapping that is gone, e.g.
++	      // the one before the upmaps removed above (#44684 with the same upmap
++	      // on both PGs).  Merge only on stats of the current mapping: placement,
++	      // not epochs, so unrelated osdmap churn does not starve merges.
++	      {
++	        std::vector<int> up, acting;
++	        int up_primary, acting_primary;
++	        osdmap.pg_to_up_acting_osds(merge_participant, &up, &up_primary,
++	                                    &acting, &acting_primary);
++	        const pg_stat_t& st = q->second;
++	        if (st.up != up || st.up_primary != up_primary ||
++	            st.acting != acting || st.acting_primary != acting_primary) {
++	          dout(10) << "pool " << i.first
++	                   << " pg_num_target " << p.get_pg_num_target()
++	                   << " pg_num " << p.get_pg_num()
++	                   << (is_merge_source ? " - merge source " : " - merge target ")
++	                   << merge_participant
++	                   << " stats (up " << st.up << " p" << st.up_primary
++	                   << " acting " << st.acting << " p" << st.acting_primary
++	                   << ") do not match osdmap e" << osdmap.get_epoch()
++	                   << " (up " << up << " p" << up_primary
++	                   << " acting " << acting << " p" << acting_primary
++	                   << "), waiting" << dendl;
++	          ok = false;
++	        }
++	      }
+ 	      if (is_merge_source) {
+ 		source_acting = q->second.acting;
+ 	      } else if (ok && q->second.acting != source_acting) {
