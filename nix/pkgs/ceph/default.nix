@@ -96,6 +96,16 @@ let
     ./patches/common/0017-cephadm-rotate-mgr-mon-keys-only-if-insecure.patch
   ];
 
+  # The PG-merge race fix of both tracks (ADR 0020), applied after the other lists: 0027 the upstream nopgchange skip in
+  # adjust_pgs (5c6e53d3bf, in no release), 0028 (mgr) merges only on stats of the current mapping, 0029 (OSD) backs off a
+  # premerge that would wait for backfill. One fix, carried and dropped together; the same files apply to 20.2.5 and
+  # 21.2.0.
+  mergeRaceFixes = [
+    ./patches/common/0027-mgr-skip-nopgchange-pools-in-adjust-pgs.patch
+    ./patches/common/0028-mgr-merge-only-on-stats-of-the-current-mapping.patch
+    ./patches/common/0029-osd-back-off-premerge-that-waits-for-backfill.patch
+  ];
+
   umbrellaScope = final: prev: {
     # 21.x installs the Cython bindings with `python -m pip install --no-build-isolation --no-deps`
     # (offline); 20.x used setup.py. The env is a callPackage of python-env.nix, so extend its withPackages.
@@ -123,7 +133,12 @@ in
         (cephSource "20.2.5" "sha256-kWFh03HS9BpWfqeMAnnvJRUCF3mgbqIjwZAKABBS94M=") # nixpkgs is at 20.2.4
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
-            patches = old.patches ++ tentacleBackports ++ deviceLightPatches ++ cephadmUpgradeFixes;
+            patches =
+              old.patches
+              ++ tentacleBackports
+              ++ deviceLightPatches
+              ++ cephadmUpgradeFixes
+              ++ mergeRaceFixes;
           });
         })
       ]
@@ -136,7 +151,12 @@ in
         (cephSource "21.2.0" "sha256-gtPAJgkWG94TDHxBwzxfiztZGFzep355KbveLLxm44U=")
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
-            patches = old.patches ++ umbrellaBackports ++ deviceLightPatches ++ cephadmUpgradeFixes;
+            patches =
+              old.patches
+              ++ umbrellaBackports
+              ++ deviceLightPatches
+              ++ cephadmUpgradeFixes
+              ++ mergeRaceFixes;
           });
         })
         umbrellaScope

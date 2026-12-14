@@ -1,0 +1,116 @@
+# osd: a premerge PG that would have to backfill reports "not ready", so the mon backs the merge off and the PG
+# backfills while active; such an interval never reports ready; a back-off does not swallow the pair's next not-ready.
+# Own patch. Tracker https://tracker.ceph.com/issues/44684 (the race 0028 closes on the mgr side). Not filed upstream yet
+# (owner decision, 2026-12).
+# Why: 0028 leaves a window, a mapping change between the mgr's decision and the mon's pg_num_pending commit (also a
+# manual pg_num_actual, or an unpatched mgr). The OSD backed a merge off only for an undersized acting set, so a pair
+# with backfill targets sat premerge+peered (inactive) for the whole backfill, at the lowest backfill priority.
+# Change: in Active::react(AllReplicasActivated) backfill targets are a not-ready reason too (logged at level 1:
+# "premerge needs backfill"); a per-interval latch (premerge_not_ready) keeps try_mark_clean() from reporting ready in
+# that interval (OSDService asserts the two are exclusive; Recovered posts GoClean even when backfill ended in the
+# interval). The "sent" bookkeeping: a target's not-ready is recorded under its source's id on the target's primary and
+# was never cleared there, so with different primaries the pair's next not-ready (and ready) was never sent.
+# clear_ready_to_merge() now forgets it with the target's interval, and prune_sent_ready_to_merge() drops entries whose
+# merge is no longer pending. Not covered (accepted, ADR 0020): an OSD of the pair flapping within one stats period
+# leaves a premerge for the length of a log recovery (needs_recovery() would loop on write-busy pools).
+# Part of the PG-merge race fix (ADR 0020), with 0027 and 0028, list mergeRaceFixes.
+# Test: the VM test nix/tests/pg-merge-race.nix: case 4 (pg_num_actual by hand on a remapped pair under nobackfill:
+# backed off within 30 s; unpatched premerge+remapped, run in ADR 0015), 4b (a second back-off across two primaries), 5 (strip
+# and merge at once, 20 times, no nobackfill: no OSD asserts), 2 (no back-off under churn and writes).
+# Drop when: upstream merges an equivalent and a release of the track has it.
+# Conflicts: applies with `patch -p1 -F0` to v20.2.5 and v21.2.0 (offsets only; the assert/ceph_assert lines that differ
+# are outside the hunks).
+
+diff --git a/src/osd/PeeringState.h b/src/osd/PeeringState.h
+--- a/src/osd/PeeringState.h
++++ b/src/osd/PeeringState.h
+@@ -1561,6 +1561,10 @@
+ 
+   bool need_up_thru = false; ///< true if osdmap with updated up_thru needed
+ 
++  /// this interval reported its pending merge as not ready; such an interval
++  /// never reports ready (OSDService asserts the two are exclusive)
++  bool premerge_not_ready = false;
++
+   /// I deleted these strays; ignore racing PGInfo from them
+   std::set<pg_shard_t> peer_activated;
+ 
+diff --git a/src/osd/PeeringState.cc b/src/osd/PeeringState.cc
+--- a/src/osd/PeeringState.cc
++++ b/src/osd/PeeringState.cc
+@@ -697,6 +697,7 @@
+   if (is_primary()) {
+     pl->clear_ready_to_merge();
+   }
++  premerge_not_ready = false;
+ 
+ 
+   pg_shard_t old_acting_primary = get_primary();
+@@ -3710,7 +3711,7 @@
+   }
+ 
+   if (!is_active() && is_peered()) {
+-    if (is_clean()) {
++    if (is_clean() && !premerge_not_ready) {
+       bool target;
+       if (pool.info.is_pending_merge(info.pgid.pgid, &target)) {
+ 	if (target) {
+@@ -3725,7 +3726,8 @@
+ 	}
+       }
+     } else {
+-      psdout(10) << "not clean, not ready to merge" << dendl;
++      psdout(10) << "not clean or reported not ready, not ready to merge"
++		 << dendl;
+       // we should have notified OSD in Active state entry point
+     }
+   }
+@@ -7005,7 +7007,15 @@
+     ps->state_set(PG_STATE_PEERED);
+     ps->state_set(PG_STATE_PREMERGE);
+ 
+-    if (ps->actingset.size() != ps->get_osdmap()->get_pg_size(pgid)) {
++    // A premerge PG is inactive.  One that has to backfill first would block
++    // I/O for the whole backfill (#44684): back the merge off instead, so it
++    // backfills while active.
++    if (ps->actingset.size() != ps->get_osdmap()->get_pg_size(pgid) ||
++	!ps->backfill_targets.empty()) {
++      psdout(1) << "premerge needs backfill (acting " << ps->actingset
++		<< ", backfill " << ps->backfill_targets
++		<< "), not ready to merge" << dendl;
++      ps->premerge_not_ready = true;
+       if (merge_target) {
+ 	pg_t src = pgid;
+ 	src.set_ps(ps->pool.info.get_pg_num_pending());
+diff --git a/src/osd/OSD.cc b/src/osd/OSD.cc
+--- a/src/osd/OSD.cc
++++ b/src/osd/OSD.cc
+@@ -2051,7 +2051,14 @@
+   ready_to_merge_source.erase(pg->pg_id.pgid);
+   ready_to_merge_target.erase(pg->pg_id.pgid);
+   not_ready_to_merge_source.erase(pg->pg_id.pgid);
+-  not_ready_to_merge_target.erase(pg->pg_id.pgid);
++  // a target's not-ready was sent under its source's id: forget it with the
++  // target's interval, even if the map that ended the merge was not consumed
++  // on its own (prune_sent_ready_to_merge sees only the newest map)
++  auto nrt = not_ready_to_merge_target.find(pg->pg_id.pgid);
++  if (nrt != not_ready_to_merge_target.end()) {
++    sent_ready_to_merge_source.erase(nrt->second);
++    not_ready_to_merge_target.erase(nrt);
++  }
+   sent_ready_to_merge_source.erase(pg->pg_id.pgid);
+ }
+ 
+@@ -2066,7 +2073,11 @@
+   std::lock_guard l(merge_lock);
+   auto i = sent_ready_to_merge_source.begin();
+   while (i != sent_ready_to_merge_source.end()) {
+-    if (!osdmap->pg_exists(*i)) {
++    // An entry means "sent for this pending merge".  After a back-off the merge
++    // is no longer pending; a kept entry would swallow the next not-ready (and
++    // ready) of the pair when source and target have different primaries.
++    const pg_pool_t *pi = osdmap->get_pg_pool(i->pool());
++    if (!osdmap->pg_exists(*i) || !pi || !pi->is_pending_merge(*i, nullptr)) {
+       dout(10) << __func__ << " " << *i << dendl;
+       i = sent_ready_to_merge_source.erase(i);
+     } else {

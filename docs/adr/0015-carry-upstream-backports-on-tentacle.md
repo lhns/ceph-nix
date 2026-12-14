@@ -23,6 +23,8 @@ the build (the store path of a patch is its content and base name).
   `patches/umbrella/`), then the same `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
+- Both, last: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own section
+  below.
 
 The Tentacle tables follow (the patches carried from upstream, then our own); the Umbrella table is further down.
 
@@ -120,6 +122,20 @@ Rules:
   applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
   not in these lists; 0005, 0009, 0010, 0012, 0013-0017 and 0019-0021 are the same file on both tracks
   (`patches/common/`).
+
+The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped
+together. Tested by the VM test `nix/tests/pg-merge-race.nix` (`test-pg-merge-race`, in vm-tests, Tentacle only):
+unpatched run @RUN_RACE@, patched run @RUN_FIXED@.
+
+| Patch | Upstream | Why |
+| --- | --- | --- |
+| `0027-mgr-skip-nopgchange-pools-in-adjust-pgs` | ceph/ceph#69112 commit 5c6e53d3bfda (main, merged 2026-11), only its `DaemonServer.cc` hunk, unchanged; no release or backport has it | the mgr resent `pg_num_actual` (EPERM) and stripped the next pair's upmaps on frozen pools (about 1.5 audit entries/s for pools 35/47/59); now `nopgchange` keeps the mgr off the pool. Test: case 3. Drop when a release of the track has 5c6e53d3bf |
+| `0028-mgr-merge-only-on-stats-of-the-current-mapping` | own; tracker 44684 (PR #34067 fixed only the single-upmap case); not filed (owner decision) | the mgr stripped identical upmaps from both PGs of the next pair and merged on the stale stats one tick later: premerge+peered for the whole backfill (production 2026-11-25, 3+ h). Now both PGs' stats must match the map's up, acting and primaries. Test: cases 1 and 2. Drop when upstream has an equivalent in a release |
+| `0029-osd-back-off-premerge-that-waits-for-backfill` | own; tracker 44684; not filed (owner decision) | the window 0028 leaves (a mapping change between the mgr's send and the mon's commit, a manual `pg_num_actual`, an unpatched mgr): a premerge PG with backfill targets now reports not ready, with a per-interval latch and a fix of the "sent" bookkeeping across two primaries. Test: cases 4, 4b, 5 and 2. Drop when upstream has an equivalent in a release |
+
+| Patch | Umbrella | Why |
+|---|---|---|
+| 0027, 0028, 0029 | yes | `adjust_pgs`, the premerge code of `PeeringState` and `OSDService`'s merge bookkeeping are the same in 21.2.0 (offsets only; `assert` vs `ceph_assert` lines are outside the hunks), so the same files apply with no fuzz. The VM test runs on Tentacle only (owner decision) |
 
 ## Consequences
 

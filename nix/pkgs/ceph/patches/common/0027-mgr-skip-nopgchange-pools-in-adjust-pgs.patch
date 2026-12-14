@@ -1,0 +1,64 @@
+# mgr: adjust_pgs() skips pools with the nopgchange flag: no pg_num/pgp_num step and no upmap removal for a frozen pool.
+# Upstream: ceph/ceph#69112, commit 5c6e53d3bfda4a774566d1aa9fccb430569f9376 (main, merged 2026-11; "mon: pool
+# migration control plane"). Only its src/mgr/DaemonServer.cc hunk is carried, unchanged; the rest of the commit is the
+# pool-migration feature. No release and no tentacle or umbrella backport has it (checked 2026-12-14).
+# Why: the mgr kept sending pg_num_actual for frozen pools, which the mon refuses with EPERM (about 1.5 audit entries/s
+# for production pools 35/47/59), and it removed the next merge pair's upmaps, so pins set on a frozen pool did not
+# stay. With the skip, nopgchange means "leave this pool alone"; a merge already in flight still completes or backs off.
+# Part of the PG-merge race fix (ADR 0020), with 0028 and 0029, list mergeRaceFixes.
+# Test: the VM test nix/tests/pg-merge-race.nix, case 3: the pins, pg_num and pgp_num of a frozen pool stay and the
+# audit log has no pg_num_actual or rm-pg-upmap-items for it; unpatched, the pins are stripped and pg_num_actual is
+# resent every tick; the unpatched run is recorded in ADR 0015.
+# Drop when: a release of the track contains 5c6e53d3bf or a backport of it.
+# Conflicts: applies with `patch -p1 -F0` to v20.2.5 and v21.2.0 (offset only).
+
+From 5c6e53d3bfda4a774566d1aa9fccb430569f9376 Mon Sep 17 00:00:00 2001
+From: Bill Scales <bill_scales@uk.ibm.com>
+Date: Fri, 17 Oct 2025 12:54:03 +0100
+Subject: [PATCH] mon: pool migration control plane (pool create/migrate,
+ scheduling, policing, snap/delete routing, listing, status)
+
+Implement the pool migration control plane and scheduling logic in OSDMonitor:
+
+- Add 'ceph osd pool migrate' CLI command with full pool creation options
+  and --enable_ec_optimizations.
+- Add --show-all option to 'ceph osd pool ls' to list migration source pools.
+- Implement migration scheduling and throttle concurrency via
+  mon_pool_migration_max_pg_ratio.
+- Add policing to prevent pool resize, split, or merge operations during migration.
+- Add POOL MIGRATION cluster health warning in PGMap reporting migration progress.
+- Process MOSDPGMigratedPool messages and track per-PG completion in PGMap.
+- Correctly route snapshot creation, deletion, and pool removal across cascades.
+- Filter out migration source pools in RadosClient::pool_list.
+- Skip pools with FLAG_NOPGCHANGE in DaemonServer::adjust_pgs autoscaler check.
+- Include <cls/sem_set/ops.h> in PGMap.cc.
+
+Signed-off-by: Jamie Pryde <jamiepry@uk.ibm.com>
+Co-authored-by: Connor Fawcett <connorfa@uk.ibm.com>
+Co-authored-by: Jamie Pryde <jamiepry@uk.ibm.com>
+Co-authored-by: Tom Sollers <tom.sollers@ibm.com>
+Co-authored-by: Adam Lyon-Jones <adamlyon@uk.ibm.com>
+Assisted-by: Claude Opus 4.8
+Assisted-by: IBM Bob 2.3.0
+
+[ceph-nix: only the src/mgr/DaemonServer.cc hunk of this commit is carried]
+---
+diff --git a/src/mgr/DaemonServer.cc b/src/mgr/DaemonServer.cc
+index 7d48e97fac55..b4d349796b55 100644
+--- a/src/mgr/DaemonServer.cc
++++ b/src/mgr/DaemonServer.cc
+@@ -3448,6 +3448,14 @@ void DaemonServer::adjust_pgs()
+ 	const pg_pool_t& p = i.second;
+         const auto& pool_name = osdmap.get_pool_name(i.first);
+         current_pools[i.first] = pool_name;
++
++        //If it has the nopgchange flag skip the pool
++        if (p.has_flag(pg_pool_t::FLAG_NOPGCHANGE)) {
++          dout(10) << "Pool " << i.first << " has the flag NOPGCHANGE "
++                   << "so will be skipped" << dendl;
++          continue;
++        }
++
+ 	// adjust pg_num?
+ 	if (p.get_pg_num_target() != p.get_pg_num()) {
+ 	  dout(20) << "pool " << i.first

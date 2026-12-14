@@ -52,6 +52,8 @@
         test-ceph-cpu = import ./nix/tests/ceph-cpu.nix { inherit pkgs self; };
         # Cross-client stat stall on the MDS tick (job of .github/workflows/vm-tests.yml).
         test-cephfs-stat-stall = import ./nix/tests/cephfs-stat-stall.nix { inherit pkgs self; };
+        # The PG-merge race and its fix, patches 0027-0029 (job of .github/workflows/vm-tests.yml; ADR 0020).
+        test-pg-merge-race = import ./nix/tests/pg-merge-race.nix { inherit pkgs self; };
         # The host's CLI tools (client.enable), per track; needs the Ceph build like the others, but boots one small VM.
         test-ceph-client = import ./nix/tests/ceph-client.nix { inherit pkgs self; };
         test-ceph-client-umbrella = import ./nix/tests/ceph-client.nix {

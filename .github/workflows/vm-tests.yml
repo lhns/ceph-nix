@@ -43,6 +43,9 @@ jobs:
           # about 15 minutes; fails if the MDS stalls a stat (patch 0019); one track suffices, the MDS code is shared
           - test: test-cephfs-stat-stall
             track: tentacle
+          # about 30 minutes; the PG-merge race and its fix (0027-0029, ADR 0020); Tentacle only (owner decision)
+          - test: test-pg-merge-race
+            track: tentacle
           - test: test-ceph-cpu-umbrella
             track: umbrella
           - test: test-ceph-client-umbrella
