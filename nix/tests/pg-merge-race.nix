@@ -82,10 +82,6 @@ pkgs.testers.runNixOSTest {
       osd_objectstore = memstore
       memstore_device_bytes = 536870912
       osd_recovery_sleep = 0
-      # short PG logs: a few writes after a pin put the old copy behind the log tail (driver.py, age_pins)
-      osd_min_pg_log_entries = 5
-      osd_max_pg_log_entries = 5
-      osd_pg_log_trim_min = 1
     '';
   };
   testScript = ''

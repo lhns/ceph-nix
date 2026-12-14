@@ -207,6 +207,29 @@ def diagnose(names):
     print(S.succeed("ceph log last 60 info audit | grep -E 'pg_num|upmap' || true"))
 
 
+MON_JSON = r"""
+set -eu
+c=$(readlink -f "$(command -v ceph)")
+w="$(dirname "$c")/.ceph-wrapped"; [ -e "$w" ] || w=$c
+py=$(head -n1 "$w" | sed 's/^#! *//; s/ .*//')
+so=$(find /nix/store -maxdepth 7 -name 'rados.cpython-*.so' | head -n1)
+cat > /run/mon-json <<EOS
+#!/bin/sh
+PYTHONPATH=$(dirname "$so") exec $py -c 'import json, sys, rados
+c = rados.Rados(conffile="/etc/ceph/ceph.conf"); c.connect()
+rc, out, err = c.mon_command(sys.argv[1], b"")
+print(rc, err); sys.exit(1 if rc else 0)' "\$1"
+EOS
+chmod +x /run/mon-json
+"""
+
+
+def set_pg_num_actual(name, n):
+    """`osd pool set <pool> pg_num_actual <n>` as the mgr sends it: the CLI's own command list does not take that var."""
+    S.succeed("/run/mon-json " + json.dumps(json.dumps(
+        {"prefix": "osd pool set", "pool": name, "var": "pg_num_actual", "val": str(n)})))
+
+
 def result(case, **kv):
     print(f"RESULT case {case}: " + json.dumps(kv, sort_keys=True, default=sorted))
 
@@ -234,8 +257,12 @@ for o in OSDS:
     )
 wait(lambda: up_osds() == len(OSDS), "all OSDs up", 300)
 wait(lambda: j("ceph mgr stat")["available"], "an active mgr", 300)
+S.succeed(MON_JSON, """/run/mon-json '{"prefix": "osd stat"}'""")
 # only adjust_pgs() may change pg_num or place PGs
 S.succeed("ceph osd set noautoscale")
+# short PG logs for the pin cases (age_pins); case 2 runs with the defaults
+SHORT_LOGS = {"osd_min_pg_log_entries": 5, "osd_max_pg_log_entries": 5, "osd_pg_log_trim_min": 1}
+S.succeed(*[f"ceph config set osd {k} {v}" for k, v in SHORT_LOGS.items()])
 S.wait_until_succeeds("ceph balancer off", timeout=300)
 assert not j("ceph balancer status")["active"]
 print(S.succeed("ceph versions; ceph -s"))
@@ -283,6 +310,9 @@ def case_1():
             for pg in first[n]:
                 assert {"active", "remapped"} <= flags(last[pg]), f"{pg} is {last[pg]}, not active+remapped"
     else:
+        stuck = [n for n in names if hits[n] and pool(n)["pg_num_pending"] != pool(n)["pg_num"]]
+        result("1", stuck_at_end=stuck)
+        assert stuck, "no pool still has its merge pending at the end of the poll: premerge was not stuck"
         if not any(hits.values()):
             print("DIAG pending samples", pending)
             diagnose(names)
@@ -311,14 +341,18 @@ def merge_time(name, target, timeout=1800):
 
 def case_2():
     """No starvation and no back-off loop: merges under snap churn (~2 epochs/s) and writes take at most 2x + 60 s."""
+    S.succeed(*[f"ceph config rm osd {k}" for k in SHORT_LOGS])
+    # the mon proposes at most once per paxos_propose_interval (1 s); allow the ~2 epochs/s of the design
+    S.succeed("ceph config set mon paxos_propose_interval 0.3")
     create("msq", 32, 16, 100, 4096)
     create("ms", 32, 16, 100, 16384)
     b0 = log_count("premerge needs backfill")
     quiet = merge_time("msq", 16)
     wait_clean("msq")
     S.succeed(
-        "systemd-run --setenv=PATH=$PATH --unit=churn bash -c 'i=0; while :; do for p in ms msq; do "
-        "ceph osd pool mksnap $p s$i; ceph osd pool rmsnap $p s$i; done; i=$((i+1)); done'",
+        # one loop per pool: a CLI call takes ~0.7 s, one loop alone makes ~1.3 epochs/s
+        *[f"systemd-run --setenv=PATH=$PATH --unit=churn-{p} bash -c 'i=0; while :; do "
+          f"ceph osd pool mksnap {p} s$i; ceph osd pool rmsnap {p} s$i; i=$((i+1)); done'" for p in ("ms", "msq")],
         "systemd-run --setenv=PATH=$PATH --unit=writes bash -c 'for k in 1 2 3 4; do "
         "(while :; do rados -p ms put o$((RANDOM % 100)) /tmp/obj16384; done) & done; wait'",
     )
@@ -326,11 +360,13 @@ def case_2():
     time.sleep(20)
     rate = (dump()["epoch"] - e0) / 20
     busy = merge_time("ms", 16)
-    S.succeed("systemctl stop churn writes")
+    S.succeed("systemctl stop churn-ms churn-msq writes")
     wait_clean("ms")
     backoffs_seen = log_count("premerge needs backfill") - b0
     result("2", quiet_s=round(quiet), busy_s=round(busy), epochs_per_s=round(rate, 2), backoffs=backoffs_seen)
-    assert rate >= 1.0, f"the churn made only {rate:.2f} epochs/s"
+    S.succeed("ceph config rm mon paxos_propose_interval")
+    S.succeed(*[f"ceph config set osd {k} {v}" for k, v in SHORT_LOGS.items()])
+    assert rate >= 1.5, f"the churn made only {rate:.2f} epochs/s"
     assert busy <= 2 * quiet + 60, f"merging under churn took {busy:.0f} s, quiet {quiet:.0f} s"
     assert backoffs_seen == 0, f"{backoffs_seen} back-offs of pairs the mgr let through"
     remove("msq", "ms")
@@ -411,7 +447,7 @@ def case_4():
     strip_and_wait_remapped("mc", [ps, pt])
     prim = pg_map(pt)[1][0]
     n0 = backoffs(pt, [prim]) + backoffs(ps, OSDS)
-    S.succeed("ceph osd pool set mc pg_num_actual 15")
+    set_pg_num_actual("mc", 15)
     if FIXED:
         wait(lambda: pool("mc")["pg_num_pending"] == 16 and backoffs(pt, [prim]) + backoffs(ps, OSDS) > n0,
              "the back-off", 30, 1)
@@ -444,7 +480,7 @@ def case_4b():
     rounds = []
     for attempt in (1, 2):
         n0 = backoffs(pt, [tgt_prim])
-        S.succeed("ceph osd pool set mc2 pg_num_actual 15")
+        set_pg_num_actual("mc2", 15)
         wait(lambda: backed_off("mc2", pt, n0, tgt_prim), f"back-off {attempt}", 30, 1)
         e = dump()["epoch"]
         # the next attempt must not land in the same map batch as this back-off on the target's primary
@@ -467,14 +503,17 @@ def case_5():
         pin_pair("ml", 15, 7, k=i)
         wait_clean("ml")
         age_pins("ml")
-        S.succeed(f"ceph osd rm-pg-upmap-items {ps} && ceph osd rm-pg-upmap-items {pt} && "
-                  "ceph osd pool set ml pg_num_actual 15")
+        # at once: the PGs are tiny, so backfill may end inside the premerge interval, before the back-off map
+        S.succeed(f"ceph osd rm-pg-upmap-items {ps} & ceph osd rm-pg-upmap-items {pt} & "
+                  + "/run/mon-json " + json.dumps(json.dumps({"prefix": "osd pool set", "pool": "ml", "var": "pg_num_actual",
+                                                         "val": "15"})) + " & wait")
         # target pg_num stays 16: a merge that did complete is split back by the mgr
         wait(lambda: pool("ml")["pg_num"] == 16 and clean("ml"), f"round {i}: ml clean at 16", 300)
         assert up_osds() == len(OSDS), f"an OSD went down in round {i}"
     S.succeed("ceph config rm osd debug_osd")
-    result("5", rounds=20, latch_lines=log_count("not clean or reported not ready") - latched0,
-           backoffs=backoffs(pt) + backoffs(ps))
+    latched, nb = log_count("not clean or reported not ready") - latched0, backoffs(pt) + backoffs(ps)
+    result("5", rounds=20, latch_lines=latched, backoffs=nb, latch_exercised=latched > 0)
+    assert nb > 0, "no back-off in 20 rounds: the case did not exercise 0029"
     remove("ml")
 
 
