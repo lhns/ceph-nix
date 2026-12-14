@@ -366,7 +366,8 @@ def case_2():
     result("2", quiet_s=round(quiet), busy_s=round(busy), epochs_per_s=round(rate, 2), backoffs=backoffs_seen)
     S.succeed("ceph config rm mon paxos_propose_interval")
     S.succeed(*[f"ceph config set osd {k} {v}" for k, v in SHORT_LOGS.items()])
-    assert rate >= 1.5, f"the churn made only {rate:.2f} epochs/s"
+    # observed 1.6-2.0 with paxos_propose_interval 0.3; Sage's case is "osdmap updates are happening", not a rate
+    assert rate >= 1.2, f"the churn made only {rate:.2f} epochs/s"
     assert busy <= 2 * quiet + 60, f"merging under churn took {busy:.0f} s, quiet {quiet:.0f} s"
     assert backoffs_seen == 0, f"{backoffs_seen} back-offs of pairs the mgr let through"
     remove("msq", "ms")
