@@ -31,7 +31,7 @@ let
 
   # Fixes that Tentacle carries until a 20.2.x release has them (ADR 0015): upstream fixes that 20.2.5 lacks
   # (0001-0005; 0018, a port of an open PR; 0019-0020, open PRs; 0021, a commit on main; 0022, an open backport; 0023, a
-  # port of a commit on main) and patches of our own (0006-0012, 0024). Added to nixpkgs' ceph-src patches, so they
+  # port of a commit on main; 0026, an open backport) and patches of our own (0006-0012, 0024). Added to nixpkgs' ceph-src patches, so they
   # reach the whole build: the OSD, the mgr's cephadm module and the cephadm of image and host (nix/pkgs/cephadm.nix
   # reads it from the ceph output).
   tentacleBackports = [
@@ -54,6 +54,7 @@ let
     ./patches/tentacle/0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip.patch
     ./patches/tentacle/0023-cephadm-prometheus-sd-mgr-target-by-ip.patch
     ./patches/tentacle/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
+    ./patches/tentacle/0026-mon-retry-pings-to-dead-peers.patch
   ];
 
   # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
@@ -61,7 +62,8 @@ let
   # 21.2.0's default port 443); 0001 is upstream's Umbrella backport (Tentacle's file is the Tentacle backport, with
   # other context) and 0018 the upstream commit unchanged (Tentacle's is the port). 0022 is the open Umbrella backport
   # (ported: the test import differs in 21.2.0) and 0024's variant follows 21.2.0's code (a second Loki site) and tests;
-  # 0019-0021 are the same files as Tentacle's (same code in 21.2.0); 0002-0004 and 0023 are in 21.2.0.
+  # 0019-0021 are the same files as Tentacle's (same code in 21.2.0); 0026 is the open Umbrella backport (its test
+  # context differs from Tentacle's); 0002-0004 and 0023 are in 21.2.0.
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/common/0005-mds-rogue-reference-to-purging-inode.patch
@@ -78,6 +80,7 @@ let
     ./patches/common/0021-osd-scrub-send-real-reservation-nonce-in-grant.patch
     ./patches/umbrella/0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip.patch
     ./patches/umbrella/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
+    ./patches/umbrella/0026-mon-retry-pings-to-dead-peers.patch
   ];
 
   # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a

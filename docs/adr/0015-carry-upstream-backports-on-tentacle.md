@@ -17,9 +17,9 @@ says where a file applies: `common/` unchanged on both tracks, `tentacle/` and `
 Umbrella variant keeps its Tentacle file's name; moving a file between folders keeps its name, so it does not change
 the build (the store path of a patch is its content and base name).
 
-- Tentacle: `tentacleBackports` (0001-0005, 0018-0023, the upstream fixes; 0006-0012 and 0024 own), `deviceLightPatches` (0013,
+- Tentacle: `tentacleBackports` (0001-0005, 0018-0023 and 0026, the upstream fixes; 0006-0012 and 0024 own), `deviceLightPatches` (0013,
   0014) and `cephadmUpgradeFixes` (0015-0017).
-- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022 and 0024, what 21.2.0 still lacks, with the variants in
+- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024 and 0026, what 21.2.0 still lacks, with the variants in
   `patches/umbrella/`), then the same `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
@@ -39,6 +39,7 @@ The Tentacle tables follow (the patches carried from upstream, then our own); th
 | `0021-osd-scrub-send-real-reservation-nonce-in-grant` | ceph/ceph commit 230962e87818 (#70150, merged to main 2026-08-06), tentacle backport tracker 79103 (no backport PR found); tracker 78202 | the replica built the reservation grant after zeroing `pending_reservation_nonce`, so it always carried nonce 0, exempt from the primary's staleness check; a late grant could be accepted and over-subscribe the replica's slots. One line, the commit unchanged. Test: none (the PR has none). Drop when a backport is in a release of the track we pick up |
 | `0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip` | ceph/ceph#70137 commit 33eacfc6e29f (merged to main 2026-10-19), Tentacle backport #73006 (open, commit 0d9ec5fbaabe, unchanged); trackers 77782, 82008 | `get_dashboard_endpoints()` built the mgmt-gateway `dashboard_servers` upstream from `get_fqdn()`: on a host whose resolver does not send single-label names to DNS (NixOS, systemd-resolved) nginx fails with `host not found in upstream "ceph-mgr-03:8443"`. Now `dd.ip` or the inventory address, like the other upstream pools (the backport also takes the dashboard's `server_addr` when it is set to a real address). Test: the backport's `test_dashboard_endpoints_use_inventory_ips` in `tests/test_services.py` |
 | `0023-cephadm-prometheus-sd-mgr-target-by-ip` | ceph/ceph#67339 commit 737f30f12c4764 (merged to main 2026-04-09, in 21.2.0), no Tentacle backport PR found; tracker 74658. A port: 20.2.5 has the file at `cephadm/service_discovery.py` (`services/` later) | `prometheus_sd_config()` returned the active mgr as `get_fqdn(host):port`; a Prometheus host that cannot resolve short names had the `ceph` target down (`lookup ceph-mgr-03 on 127.0.0.53:53: no such host`). Now the mgr's `dd.ip` or inventory address. Tests: the commit's two in `tests/test_service_discovery.py` |
+| `0026-mon-retry-pings-to-dead-peers` | ceph/ceph#72713 (main, commits d1b03e9ae140 and f9d2e74d79d4, merged 2026-10-27, not in 21.2.0), Tentacle backport #73168 (open, commits 6a438466941e and 970551b622eb, unchanged); trackers 79814, 82188 | after one missed ping reply a mon marks the peer dead and `Elector::dead_ping()` never pings it again; only an inbound ping, election or probe re-arms it, so a lost ping leaves two peons "dead" both ways and MON_NETSPLIT raised until the next election (production, mgr-01/mgr-03, 2026-12-11 to 12-14). Now one ping per dead peer per `mon_elector_ping_timeout` (2 s); no new message or feature bit, an unpatched peer re-arms on the ping. Test: upstream's unit tests are in the patch, not built (`WITH_TESTS=false`); no VM test (a 10 s split of two peons heals on 20.2.5 too, the queued ping is delivered). Drop when #73168 is in a 20.2.x release we pick up |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
 test of ours in each of 0006-0011, 0014-0017 and 0024 (run by `cephadm-pytest`; the header says how it fails without the patch).
@@ -87,6 +88,7 @@ Umbrella (21.2.0), per patch:
 | 0023 | no | in 21.2.0 (#67339; the code is `services/service_discovery.py`) |
 | 0024 | yes, variant | the same call sites; 21.2.0 has one more Loki site (the Alloy service's Loki client) and keeps its monitoring tests in `tests/services/test_monitoring.py` |
 | 0025 | yes | applies unchanged to both tracks (ADR 0014); applied first from `common.nix` |
+| 0026 | yes, upstream backport | #72713 is not in 21.2.0 (merged to main after the branch), whose `dead_ping()` is the same. Upstream's Umbrella backport #73167 (open, tracker 82189, commits 774d70a20aab and 32fea4b82fbb, unchanged in `patches/umbrella/`) applies with no offset; its code hunks equal Tentacle's, the test_election.cc include context differs, so the Tentacle file does not apply without fuzz |
 
 Rules:
 

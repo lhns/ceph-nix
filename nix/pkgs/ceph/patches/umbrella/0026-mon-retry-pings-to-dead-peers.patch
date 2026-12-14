@@ -1,0 +1,217 @@
+# mon: the elector keeps pinging a peer it has marked dead, so a lost ping no longer leaves MON_NETSPLIT stuck.
+# Umbrella variant of ../tentacle/0026-mon-retry-pings-to-dead-peers.patch. Upstream: ceph/ceph#72713 (main, commits
+# d1b03e9ae140 and f9d2e74d79d4, merged 2026-10-27, not in 21.2.0), carried as the Umbrella backport ceph/ceph#73167
+# (open; commits 774d70a20aab and 32fea4b82fbb, cherry-picked unchanged), taken unchanged. Trackers:
+# https://tracker.ceph.com/issues/79814, backport /82189.
+# Why: 21.2.0's Elector::dead_ping() is the same as 20.2.5's: it never pings a dead peer, so a lost ping leaves two mons
+# "dead" toward each other (MON_NETSPLIT) until the next election. See the Tentacle file. The code hunks equal the
+# Tentacle backport's; only the context of the test_election.cc includes differs (21.2.0 already includes <memory>).
+# Test: upstream's unit tests are part of the patch; the build has WITH_TESTS=false, so CI does not build them.
+# Drop when: a 21.2.x release contains #73167.
+# Conflicts: applies to v21.2.0 with `patch -p1 -F0` as upstream has it.
+
+From 774d70a20aab2c7011f566bb1f25af418f4bd500 Mon Sep 17 00:00:00 2001
+From: "Kamoltat (Junior) Sirivadhna" <ksirivad@redhat.com>
+Date: Wed, 14 Oct 2026 20:08:01 +0000
+Subject: [PATCH] mon: retry pings to dead peers
+
+Problem:
+A full messenger session reset can drop the last queued monitor ping.
+After the peer is marked dead, dead_ping only updates its connection
+score without sending another ping. This can leave MON_NETSPLIT stuck
+even after all monitors reconnect and rejoin quorum.
+
+Solution:
+Send another ping on each dead_ping interval so the peers can resume
+pinging after reconnecting. Keep the peer marked dead until we hear
+from it, and stop probing if its rank is no longer valid in the monmap.
+
+Fixes: https://tracker.ceph.com/issues/79814
+Signed-off-by: Kamoltat (Junior) Sirivadhna <ksirivad@redhat.com>
+(cherry picked from commit d1b03e9ae14016f6387a7a17c19e2952f7e5cff9)
+---
+ src/mon/Elector.cc | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/mon/Elector.cc b/src/mon/Elector.cc
+index 33a972d48933..82157218cc4a 100644
+--- a/src/mon/Elector.cc
++++ b/src/mon/Elector.cc
+@@ -610,6 +610,12 @@ void Elector::dead_ping(int peer)
+ 
+   peer_tracker.report_dead_connection(peer, now - acked_ping);
+   acked_ping = now;
++  // A session reset can discard the last ping, so probe dead peers again.
++  if (!send_peer_ping(peer, &now)) {
++    // fail to send ping, peer is probably not in monmap or incorrect rank.
++    dead_pinging.erase(peer);
++    return;
++  }
+   dout(30) << "schedule " << __func__ << " against peer: " << peer << dendl;
+   mon->timer.add_event_after(ping_timeout,
+ 			       new C_MonContext{mon, [this, peer](int) {
+From 32fea4b82fbb90a5d58bfeddcabb57db8491e030 Mon Sep 17 00:00:00 2001
+From: "Kamoltat (Junior) Sirivadhna" <ksirivad@redhat.com>
+Date: Wed, 14 Oct 2026 20:08:01 +0000
+Subject: [PATCH] test/mon: cover dead peer ping retries
+
+Add unit tests for retrying pings after a peer is marked dead. Check
+that repeated probes send new pings without marking the peer live
+before receiving a response.
+
+Also check that probing stops when the peer rank is no longer valid
+in the monmap. Both tests fail without the dead_ping fix.
+
+Fixes: https://tracker.ceph.com/issues/79814
+Signed-off-by: Kamoltat (Junior) Sirivadhna <ksirivad@redhat.com>
+(cherry picked from commit f9d2e74d79d47b9d2c5b432cbef9b41494dae867)
+---
+ src/mon/Elector.h             |   1 +
+ src/test/mon/test_election.cc | 113 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 114 insertions(+)
+
+diff --git a/src/mon/Elector.h b/src/mon/Elector.h
+index 195c9bc25dbd..f45eefa1c968 100644
+--- a/src/mon/Elector.h
++++ b/src/mon/Elector.h
+@@ -40,6 +40,7 @@ class Monitor;
+  * Leader; if we lose, it means we are a Peon.
+  */
+ class Elector : public ElectionOwner, RankProvider {
++  friend class ElectorPingTest;
+   /**
+    * @defgroup Elector_h_class Elector
+    * @{
+diff --git a/src/test/mon/test_election.cc b/src/test/mon/test_election.cc
+index 10dcaab8fb3c..86753eced991 100644
+--- a/src/test/mon/test_election.cc
++++ b/src/test/mon/test_election.cc
+@@ -3,8 +3,13 @@
+ 
+ #include "gtest/gtest.h"
+ #include <memory>
++#include <filesystem>
+ #include "mon/ElectionLogic.h"
+ #include "mon/ConnectionTracker.h"
++#include "mon/MonMap.h"
++#include "mon/Monitor.h"
++#include "mon/MonitorDBStore.h"
++#include "msg/Messenger.h"
+ #include "common/dout.h"
+ 
+ #include "global/global_context.h"
+@@ -40,6 +45,114 @@ int main(int argc, char **argv) {
+   return RUN_ALL_TESTS();
+ }
+ 
++class ElectorPingTest : public ::testing::Test {
++protected:
++  std::string store_path;
++  std::unique_ptr<MonitorDBStore> store;
++  MonMap monmap;
++  std::unique_ptr<Messenger> messenger;
++  std::unique_ptr<Monitor> mon;
++  std::unique_ptr<Elector> elector;
++
++  void SetUp() override {
++    char path[] = "/tmp/ceph-elector-ping-XXXXXX";
++    ASSERT_NE(nullptr, mkdtemp(path));
++    store_path = path;
++    store = std::make_unique<MonitorDBStore>(store_path);
++    std::ostringstream errors;
++    ASSERT_EQ(0, store->create_and_open(errors)) << errors.str();
++
++    entity_addr_t addr;
++    ASSERT_TRUE(addr.parse("v2:127.0.0.1:3300"));
++    entity_addrvec_t addrs;
++    addrs.v.push_back(addr);
++    monmap.add("a", addrs);
++    ASSERT_TRUE(addr.parse("v2:127.0.0.1:3301"));
++    addrs.v[0] = addr;
++    monmap.add("b", addrs);
++
++    messenger.reset(Messenger::create_client_messenger(
++      g_ceph_context, "elector-ping-test"));
++    mon = std::make_unique<Monitor>(
++      g_ceph_context, "a", store.get(), messenger.get(), nullptr, &monmap);
++    mon->rank = 0;
++    messenger->add_dispatcher_head(mon.get());
++    ASSERT_EQ(0, messenger->start());
++    elector = std::make_unique<Elector>(mon.get(), MonMap::CONNECTIVITY);
++    elector->peer_tracker.set_rank(0);
++  }
++
++  void TearDown() override {
++    if (mon) {
++      std::lock_guard lock(mon->lock);
++      mon->timer.cancel_all_events();
++    }
++    if (messenger) {
++      messenger->shutdown();
++      messenger->wait();
++    }
++    elector.reset();
++    mon.reset();
++    messenger.reset();
++    if (store) {
++      store->close();
++      store.reset();
++    }
++    if (!store_path.empty()) {
++      std::filesystem::remove_all(store_path);
++    }
++  }
++
++  void mark_dead(int peer) {
++    elector->dead_pinging.insert(peer);
++    elector->peer_acked_ping[peer] = ceph_clock_now() - utime_t(10, 0);
++    elector->peer_tracker.report_dead_connection(peer, 10);
++  }
++
++  void probe_dead(int peer) {
++    std::lock_guard lock(mon->lock);
++    elector->dead_ping(peer);
++  }
++
++  bool is_dead(int peer) const {
++    return elector->dead_pinging.count(peer);
++  }
++
++  bool peer_is_live(int peer) const {
++    double score;
++    int live_count;
++    elector->peer_tracker.get_total_connection_score(peer, &score, &live_count);
++    return live_count > 0;
++  }
++
++  utime_t last_sent(int peer) const {
++    auto i = elector->peer_sent_ping.find(peer);
++    return i == elector->peer_sent_ping.end() ? utime_t() : i->second;
++  }
++};
++
++TEST_F(ElectorPingTest, RetryLostPingToDeadPeer) {
++  mark_dead(1);
++  EXPECT_TRUE(last_sent(1).is_zero());
++  probe_dead(1);
++  EXPECT_FALSE(last_sent(1).is_zero());
++  EXPECT_TRUE(is_dead(1));
++  EXPECT_FALSE(peer_is_live(1));
++
++  auto previous = last_sent(1);
++  probe_dead(1);
++  EXPECT_GT(last_sent(1), previous);
++  EXPECT_TRUE(is_dead(1));
++  EXPECT_FALSE(peer_is_live(1));
++}
++
++TEST_F(ElectorPingTest, StopProbingRemovedPeer) {
++  mark_dead(2);
++  probe_dead(2);
++  EXPECT_TRUE(last_sent(2).is_zero());
++  EXPECT_FALSE(is_dead(2));
++}
++
+ 
+ class Owner;
+ struct Election {
