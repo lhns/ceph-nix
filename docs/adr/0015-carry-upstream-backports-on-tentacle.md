@@ -125,7 +125,7 @@ Rules:
 
 The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped
 together. Tested by the VM test `nix/tests/pg-merge-race.nix` (`test-pg-merge-race`, in vm-tests, Tentacle only):
-unpatched run @RUN_RACE@, patched run @RUN_FIXED@.
+unpatched run 49319892547 (`expect = "race"`, main's Ceph: 3 of 3 pools stuck premerge+remapped, a frozen pool's pins stripped with 24 `pg_num_actual` in 30 s, a manual `pg_num_actual` stuck premerge), patched run @RUN_FIXED@.
 
 | Patch | Upstream | Why |
 | --- | --- | --- |
