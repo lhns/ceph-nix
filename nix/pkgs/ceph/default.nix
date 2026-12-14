@@ -134,11 +134,7 @@ in
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
             patches =
-              old.patches
-              ++ tentacleBackports
-              ++ deviceLightPatches
-              ++ cephadmUpgradeFixes
-              ++ mergeRaceFixes;
+              old.patches ++ tentacleBackports ++ deviceLightPatches ++ cephadmUpgradeFixes ++ mergeRaceFixes;
           });
         })
       ]
@@ -152,11 +148,7 @@ in
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
             patches =
-              old.patches
-              ++ umbrellaBackports
-              ++ deviceLightPatches
-              ++ cephadmUpgradeFixes
-              ++ mergeRaceFixes;
+              old.patches ++ umbrellaBackports ++ deviceLightPatches ++ cephadmUpgradeFixes ++ mergeRaceFixes;
           });
         })
         umbrellaScope
