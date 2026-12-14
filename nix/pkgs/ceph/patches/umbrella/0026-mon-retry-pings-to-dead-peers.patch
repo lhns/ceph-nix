@@ -6,7 +6,15 @@
 # Why: 21.2.0's Elector::dead_ping() is the same as 20.2.5's: it never pings a dead peer, so a lost ping leaves two mons
 # "dead" toward each other (MON_NETSPLIT) until the next election. See the Tentacle file. The code hunks equal the
 # Tentacle backport's; only the context of the test_election.cc includes differs (21.2.0 already includes <memory>).
-# Test: upstream's unit tests are part of the patch; the build has WITH_TESTS=false, so CI does not build them.
+# Review: (a) the dead->alive flip goes through report_live_connection() only and calls no election (scores are read
+# only while handling a propose); the next election that happens anyway sees undecayed scores. (b) Mixed versions heal:
+# the same MMonPing::PING, no new message or feature bit, and an unpatched receiver re-arms in handle_ping(). (c) One
+# ping per dead peer per 2 s from a single self-rescheduling chain, stopped by an answer or an invalid rank. Caveat:
+# mon<->mon sessions are lossless, so pings to a running but unreachable peer queue (about one per 2 s of outage) and
+# replay when the session resumes; each stale reply provokes one more ping, then it dies out.
+# Test: upstream's unit tests are part of the patch; the build has WITH_TESTS=false, so CI does not build them. No VM
+# test: a 10 s split between two peons does not leave the unpatched code stuck (the queued ping is delivered after the
+# split), only a messenger session reset does.
 # Drop when: a 21.2.x release contains #73167.
 # Conflicts: applies to v21.2.0 with `patch -p1 -F0` as upstream has it.
 

@@ -10,6 +10,12 @@
 # peer per 2 s); the peer stays dead until it answers, and probing stops when its rank left the monmap. No new message
 # or feature bit: an unpatched mon that receives the ping re-arms its own pinging. Open backport, carried because
 # production hit it.
+# Review: (a) the dead->alive flip goes through report_live_connection() only and calls no election (scores are read
+# only while handling a propose); the next election that happens anyway sees undecayed scores. (b) Mixed versions heal:
+# the same MMonPing::PING, no new message or feature bit, and an unpatched receiver re-arms in handle_ping(). (c) One
+# ping per dead peer per 2 s from a single self-rescheduling chain, stopped by an answer or an invalid rank. Caveat:
+# mon<->mon sessions are lossless, so pings to a running but unreachable peer queue (about one per 2 s of outage) and
+# replay when the session resumes; each stale reply provokes one more ping, then it dies out.
 # Test: upstream's unit tests (ElectorPingTest in src/test/mon/test_election.cc) are part of the patch; the build has
 # WITH_TESTS=false, so CI does not build them. No VM test: a 10 s split between two peons does not leave 20.2.5 stuck
 # (the queued ping is delivered after the split), only a messenger session reset does.
