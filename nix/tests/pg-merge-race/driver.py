@@ -433,7 +433,7 @@ def backed_off(name, pg, n0, primary):
 
 
 def consumed(osd, epoch):
-    return j(f"ceph tell osd.{osd} status")["newest_map"] >= epoch
+    return int(j(f"ceph tell osd.{osd} status")["newest_map"]) >= epoch     # a string in 20.2.5's output
 
 
 def case_4():
