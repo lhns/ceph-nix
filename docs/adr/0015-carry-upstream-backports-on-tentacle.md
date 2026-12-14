@@ -125,7 +125,7 @@ Rules:
 
 The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped
 together. Tested by the VM test `nix/tests/pg-merge-race.nix` (`test-pg-merge-race`, in vm-tests, Tentacle only):
-unpatched runs 49319892547 and 49353275794 (the final test; `expect = "race"`, main's Ceph: 3 of 3 pools stuck premerge+remapped, a frozen pool's pins stripped with 24 `pg_num_actual` in 30 s, a manual `pg_num_actual` stuck premerge), patched run 49353296823 (case 1 never premerge, the mgr waited 58 times, pg_num at 12 55 s after `nobackfill`; case 2 37 s quiet vs 36 s under 1.75 epochs/s of churn and writes, no back-off; case 3 pins kept, no dispatch; cases 4 and 4b backed off, 4b across osd.2/osd.0; case 5 20 back-offs, no OSD assert). Control: 0029 without its bookkeeping hunks backs off once and never again in case 4b (run 49353425183).
+unpatched runs 49319892547 and 49353275794 (the final test; `expect = "race"`, main's Ceph: 3 of 3 pools stuck premerge+remapped, a frozen pool's pins stripped with 24 `pg_num_actual` in 30 s, a manual `pg_num_actual` stuck premerge), patched runs 49353296823 and 49373370050 (the final test; case 1 never premerge, the mgr waited 58 times, pg_num at 12 55 s after `nobackfill`; case 2 37 s quiet vs 36 s under 1.75 epochs/s of churn and writes, no back-off; case 3 pins kept, no dispatch; cases 4 and 4b backed off, 4b across osd.2/osd.0; case 5 20 back-offs, 19 and 20 ready reports suppressed by the latch, no OSD assert). Control: 0029 without its bookkeeping hunks backs off once and never again in case 4b (run 49353425183).
 
 | Patch | Upstream | Why |
 | --- | --- | --- |
