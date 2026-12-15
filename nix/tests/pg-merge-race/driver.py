@@ -2,6 +2,7 @@
 # A one-node cluster: mon, bare mgr, four memstore OSDs, no cephx, size-2 pools. See the .nix file for the cases.
 # Pool states come from the mgr (`ceph pg ls-by-pool`, up to one stats period old); pg_num and pg_num_pending from the
 # mon (`ceph osd dump`). Every pass is backed by a log line or a state that shows the case was exercised.
+import datetime
 import json
 import re
 import time
@@ -373,16 +374,40 @@ def case_2():
     remove("msq", "ms")
 
 
-def audit_seq():
-    return max([e["seq"] for e in j("ceph log last 1 info audit")] or [0])
+def now():
+    """The VM's clock: the mon, the mgr and this shell share it, so audit stamps compare with it."""
+    return float(S.succeed("date +%s.%N"))
 
 
-def dispatches(since, name, pgs):
-    entries = [e for e in j("ceph log last 1000 info audit") if e["seq"] > since]
-    msgs = [e["message"] for e in entries if "dispatch" in e["message"]]
-    pgnum = [m for m in msgs if "pg_num_actual" in m and re.search(rf'"pool":\s*"{name}"', m)]
-    rm = [m for m in msgs if "rm-pg-upmap" in m and any(re.search(rf'"pgid":\s*"{re.escape(pg)}"', m) for pg in pgs)]
-    return len(pgnum), len(rm)
+def stamp(e):
+    s = e["stamp"].replace(" ", "T")
+    for f in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            return datetime.datetime.strptime(s, f).timestamp()
+        except ValueError:
+            pass
+    raise ValueError(f"audit stamp {e['stamp']!r}")
+
+
+def audit_info():
+    """The audit channel's info entries. `log last N info audit` takes the channel's last N entries and then drops those
+    below info (LogMonitor, quincy+), so `log last 1 info audit` is empty whenever the newest entry is a read-only
+    command's debug line: a window is a time, never a "last entry"."""
+    return j("ceph log last 1000 info audit")
+
+
+def mgr_dispatches(name, pgs, entries):
+    """The mgr's dispatches for this pool: (pg_num_actual entries, rm-pg-upmap entries)."""
+    entries = [e for e in entries if "dispatch" in e["message"] and "entity='mgr." in e["message"]]
+    pgnum = [e for e in entries if "pg_num_actual" in e["message"] and re.search(rf'"pool":\s*"{name}"', e["message"])]
+    rm = [e for e in entries if "rm-pg-upmap" in e["message"]
+          and any(re.search(rf'"pgid":\s*"{re.escape(pg)}"', e["message"]) for pg in pgs)]
+    return pgnum, rm
+
+
+def show(label, entries):
+    for e in entries:
+        print(f"AUDIT {label}: {e['stamp']} name={e.get('name')} seq={e['seq']} {e['message'][:220]}")
 
 
 def case_3():
@@ -399,17 +424,50 @@ def case_3():
     pins = [pgid("mf", s), pgid("mf", t)]
     if FIXED:
         assert all(pg in upmaps() for pg in pins)      # unpatched, the mgr has already stripped them
-    since = audit_seq()
+    pid = pool("mf")["pool"]
+    skip = f"Pool {pid} has the flag NOPGCHANGE"      # 0027's skip, logged each mgr tick at debug_mgr 10
+    skips0 = int(S.succeed(f"grep -cF {json.dumps(skip)} /var/log/ceph/ceph-mgr.x.log || true").strip() or 0)
+    last = j("ceph log last 1 info audit")       # the old window start, for the record: often empty (see audit_info)
+    since_seq = max([e["seq"] for e in last] or [0])
+    print(f"AUDIT old window start: log last 1 info audit = {[(e['stamp'], e['seq']) for e in last]}")
+    since = now()
     time.sleep(30)
     p1 = pool("mf")
     kept = [pg for pg in pins if pg in upmaps()]
-    n_pgnum, n_rm = dispatches(since, "mf", pins)
+    entries = audit_info()
+    pgnum, rm = mgr_dispatches("mf", pins, entries)
+    # the freeze as the mon logged it: our `nopgchange true` for the pool (its "finished" line if there is one)
+    freeze = [e for e in entries if "nopgchange" in e["message"] and re.search(r'"pool":\s*"mf"', e["message"])
+              and re.search(r'"val":\s*"true"', e["message"])]
+    assert freeze, "the audit log has no `nopgchange true` for mf"
+    show("freeze", freeze)
+    frozen_at = max(stamp(e) for e in freeze)
+    skipped_at = None       # unpatched there is no skip line
+    if FIXED:
+        first_skip = S.succeed(f"grep -m1 -F {json.dumps(skip)} /var/log/ceph/ceph-mgr.x.log | cut -d' ' -f1").strip()
+        skipped_at = datetime.datetime.strptime(first_skip, "%Y-%m-%dT%H:%M:%S.%f%z").timestamp()
+    skips = int(S.succeed(f"grep -cF {json.dumps(skip)} /var/log/ceph/ceph-mgr.x.log || true").strip() or 0) - skips0
+    # every mgr dispatch for the pool, with when it came relative to the freeze and to this 30 s window
+    for label, es in (("pg_num_actual", pgnum), ("rm-pg-upmap", rm)):
+        show(label + " before-freeze", [e for e in es if stamp(e) < frozen_at])
+        show(label + " frozen-before-window", [e for e in es if frozen_at <= stamp(e) < since])
+        show(label + " in-window", [e for e in es if stamp(e) >= since])
+    n_pgnum = len([e for e in pgnum if stamp(e) >= since])
+    n_rm = len([e for e in rm if stamp(e) >= since])
     result("3", pg_num=(p0["pg_num"], p1["pg_num"]), pgp_num=(p0["pg_placement_num"], p1["pg_placement_num"]),
-           pins_kept=kept, pg_num_actual_dispatches=n_pgnum, rm_upmap_dispatches=n_rm)
+           pins_kept=kept, pg_num_actual_dispatches=n_pgnum, rm_upmap_dispatches=n_rm,
+           pg_num_actual_before_freeze=len([e for e in pgnum if stamp(e) < frozen_at]),
+           pg_num_actual_frozen_before_window=len([e for e in pgnum if frozen_at <= stamp(e) < since]),
+           pg_num_actual_by_old_seq_window=len([e for e in pgnum if e["seq"] > since_seq]),
+           pg_num_actual_after_first_skip=None if skipped_at is None else len([e for e in pgnum if stamp(e) > skipped_at]),
+           skip_lines_in_window=skips)
     if FIXED:
         assert kept == pins, f"pins of a frozen pool were removed: kept {kept} of {pins}"
         assert (p1["pg_num"], p1["pg_placement_num"]) == (p0["pg_num"], p0["pg_placement_num"])
         assert n_pgnum == 0 and n_rm == 0, f"the mgr acted on a frozen pool: {n_pgnum} pg_num_actual, {n_rm} rm-pg-upmap"
+        late = [e for e in pgnum + rm if stamp(e) > skipped_at]
+        assert not late, f"the mgr dispatched for mf after it first skipped the pool: {[e['message'][:120] for e in late]}"
+        assert skips >= 10, f"only {skips} skip lines in 30 s: the mgr did not visit the frozen pool each tick"
     else:
         assert not kept and n_pgnum >= 5, "unpatched mgr did not strip/resend on the frozen pool"
     S.succeed("ceph osd pool set mf nopgchange false")
