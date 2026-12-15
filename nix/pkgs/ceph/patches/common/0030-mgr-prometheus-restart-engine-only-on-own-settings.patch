@@ -1,0 +1,376 @@
+# mgr/prometheus: restart the HTTP engine only when one of its settings changed, not on every config notification.
+# Own patch; no upstream fix or PR found (2026-12). Tracker https://tracker.ceph.com/issues/83362 (open, target v20.2.6,
+# no PR) reports the same restart from dashboard logins and suggests this fix. Main's serve loop is the same.
+# Why: config_notify() comes for a change of any mgr or global option, of any module (balancer mode, dashboard
+# MULTICLUSTER_CONFIG on each login, container_image during upgrades), and when the mgr's mon session re-delivers its
+# config (mon restarts, elections). The serve loop restarted the engine on each: /metrics down for about 20 s,
+# snaptrim-guard blind (production 2026-12, 1-2 a day; ceph-ops analyses/mgr-prometheus-restarts-2026-12-15.md).
+# Change: the engine remembers what it was started with (server_addr, server_port, scrape_interval,
+# stale_cache_strategy, the scheme from `orch get-security-config` and the cephadm root CA that signs its certificate;
+# generate-certificates issues a new certificate on each call, so the CA identifies it). On a notification the serve
+# loop, not config_notify() (mon commands), compares and restarts only on a difference. The security config is
+# re-read on every notification, so the mgmt-gateway switch to https (cephadm's dashboard option writes notify every
+# module) still restarts it. An unreadable security config or CA keeps the running engine; a failed restart is retried
+# on the next notification. scrape_interval and stale_cache_strategy are now reread on each engine start, so the
+# restart their change causes also applies them (before, only a module restart did).
+# Test: tests/test_prometheus_engine_restart.py (new, src/pybind/mgr, run by cephadm-pytest): an unrelated option keeps
+# the engine; server_port, server_addr, the scrape options, a security flip and a new root CA restart it; the serve loop
+# test fails without the patch (2 mounts for an unrelated option). VM test nix/tests/ceph-host.nix (both tracks):
+# mgr/balancer/mode leaves the engine running, mgr/prometheus/server_port moves it to 9284.
+# Both tracks, same file (21.2.0: offsets only). Drop when: a release of the track restarts the engine only for its
+# own settings (tracker 83362). Conflicts: the open native TLS backports (ceph PRs 72495 for tentacle,
+# 72497 for umbrella) rewrite start_server() and add the `ssl`/`ssl_server_port` options, which then belong in the settings.
+
+diff --git a/src/pybind/mgr/prometheus/module.py b/src/pybind/mgr/prometheus/module.py
+index 4811e9c5fe4..ab6dac290d2 100644
+--- a/src/pybind/mgr/prometheus/module.py
++++ b/src/pybind/mgr/prometheus/module.py
+@@ -762,6 +762,8 @@ class Module(MgrModule, OrchestratorClientMixin):
+         self.metrics = self._setup_static_metrics()
+         self.shutdown_event = threading.Event()
+         self.config_change_event = threading.Event()
++        # what the running engine was started with (_engine_settings_now); None while no engine runs
++        self.engine_settings: Optional[Dict[str, Any]] = None
+         self.collect_lock = threading.Lock()
+         self.collect_time = 0.0
+         self.scrape_interval: float = 15.0
+@@ -1098,10 +1100,75 @@ class Module(MgrModule, OrchestratorClientMixin):
+             return self.get_mgr_ip()
+         return server_addr
+ 
++    def _scrape_options(self) -> Tuple[float, str]:
++        scrape_interval = cast(float, self.get_localized_module_option('scrape_interval'))
++        stale_cache_strategy = cast(str, self.get_localized_module_option('stale_cache_strategy'))
++        if stale_cache_strategy not in [self.STALE_CACHE_FAIL, self.STALE_CACHE_RETURN]:
++            stale_cache_strategy = self.STALE_CACHE_FAIL
++        return scrape_interval, stale_cache_strategy
++
++    def _security_scheme(self) -> Optional[str]:
++        """
++        The scheme configure() would choose now, or None if the security config
++        cannot be read (then the running engine keeps its scheme).
++        """
++        ret, out, _ = self.mon_command({'prefix': 'orch get-security-config'})
++        if ret != 0 or not out:
++            return None
++        try:
++            return 'https' if json.loads(out).get('security_enabled', False) else 'http'
++        except Exception:
++            return None
++
++    def _root_ca(self) -> Optional[str]:
++        """
++        The CA that signs the certificate setup_tls_config() gets. Each call of
++        generate-certificates issues a new certificate, so the CA is what
++        identifies it. None if it cannot be read (e.g. another orchestrator).
++        """
++        ret, out, _ = self.mon_command({'prefix': 'orch certmgr cert get',
++                                        'cert_name': 'cephadm_root_ca_cert',
++                                        'no_exception_when_missing': True})
++        return out if ret == 0 and out else None
++
++    def _engine_settings_now(self, scheme: str) -> Dict[str, Any]:
++        """
++        Everything the engine is started with. Only a change of one of these
++        needs an engine restart.
++        """
++        scrape_interval, stale_cache_strategy = self._scrape_options()
++        return {
++            'server_addr': cast(str, self.get_localized_module_option('server_addr', get_default_addr())),
++            'server_port': int(cast(int, self.get_localized_module_option('server_port', DEFAULT_PORT))),
++            'scrape_interval': scrape_interval,
++            'stale_cache_strategy': stale_cache_strategy,
++            'scheme': scheme,
++            'root_ca': self._root_ca() if scheme == 'https' else None,
++        }
++
++    def _engine_settings_changed(self) -> List[str]:
++        """
++        The engine settings that differ from those of the running engine.
++        Called from the serve loop, not config_notify(): it sends mon commands.
++        """
++        old = self.engine_settings
++        if old is None:
++            return ['engine not running']
++        scheme = self._security_scheme()
++        if scheme is None:
++            self.log.warning('Cannot read the security config, keeping the scheme of the running engine')
++            scheme = old['scheme']
++        new = self._engine_settings_now(scheme)
++        if new['scheme'] == 'https' and new['root_ca'] is None:
++            # unknown is not a change
++            new['root_ca'] = old['root_ca']
++        return [k for k in new if new[k] != old[k]]
++
+     def config_notify(self) -> None:
+         """
+-        This method is called whenever one of our config options is changed.
+-        Signal the serve loop to restart the engine with the new configuration.
++        Called whenever the mgr's config is (re)delivered: a change of any mgr
++        or global option, of any module, or a new mon session. Signal the serve
++        loop to restart the engine if one of its settings has changed.
+         """
+         self.log.info('Config changed, signaling serve loop to restart engine')
+         self.config_change_event.set()
+@@ -2405,14 +2472,8 @@ class Module(MgrModule, OrchestratorClientMixin):
+                     raise cherrypy.HTTPError(503, msg)
+                 return None
+ 
+-        # Make the cache timeout for collecting configurable
+-        self.scrape_interval = cast(float, self.get_localized_module_option('scrape_interval'))
+-
+-        self.stale_cache_strategy = cast(
+-            str, self.get_localized_module_option('stale_cache_strategy'))
+-        if self.stale_cache_strategy not in [self.STALE_CACHE_FAIL,
+-                                             self.STALE_CACHE_RETURN]:
+-            self.stale_cache_strategy = self.STALE_CACHE_FAIL
++        # Make the cache timeout for collecting configurable; reread on each engine start
++        self.scrape_interval, self.stale_cache_strategy = self._scrape_options()
+ 
+         self.cache = cast(bool, self.get_localized_module_option('cache', True))
+         if self.cache:
+@@ -2422,10 +2483,12 @@ class Module(MgrModule, OrchestratorClientMixin):
+             self.log.info('Cache disabled')
+ 
+         def start_server() -> cherrypy.process.servers.ServerAdapter:
+-            server_addr = cast(str, self.get_localized_module_option('server_addr', get_default_addr()))
+-            server_port = cast(int, self.get_localized_module_option('server_port', DEFAULT_PORT))
+-
+             config, ssl_info, scheme = self.configure()
++            settings = self._engine_settings_now(scheme)
++            server_addr = settings['server_addr']
++            server_port = settings['server_port']
++            self.scrape_interval = settings['scrape_interval']
++            self.stale_cache_strategy = settings['stale_cache_strategy']
+             tree = _cptree.Tree()
+             tree.mount(Root(), "/", config=config)
+ 
+@@ -2441,6 +2504,7 @@ class Module(MgrModule, OrchestratorClientMixin):
+                 ssl_info=ssl_info
+             )
+             self.set_uri(build_url(scheme=scheme, host=self.get_server_addr(), port=server_port, path='/'))
++            self.engine_settings = settings
+             return adapter
+ 
+         try:
+@@ -2459,9 +2523,18 @@ class Module(MgrModule, OrchestratorClientMixin):
+                 break
+ 
+             if self.config_change_event.is_set():
+-                # Config changed, restart engine with new configuration
++                # Config changed, restart the engine if one of its settings did
+                 self.config_change_event.clear()
+-                self.log.info('Restarting engine due to config change...')
++                try:
++                    changed = self._engine_settings_changed()
++                except Exception as e:
++                    self.log.error(f'Cannot check the engine settings, keeping the engine: {e}')
++                    continue
++                if not changed:
++                    self.log.info('Engine settings unchanged, not restarting engine')
++                    continue
++                self.log.info(f'Restarting engine due to config change ({", ".join(changed)})...')
++                self.engine_settings = None
+                 self.stop_adapter()
+ 
+                 retries = 10
+diff --git a/src/pybind/mgr/tests/test_prometheus_engine_restart.py b/src/pybind/mgr/tests/test_prometheus_engine_restart.py
+new file mode 100644
+index 00000000000..e1a8a80041a
+--- /dev/null
++++ b/src/pybind/mgr/tests/test_prometheus_engine_restart.py
+@@ -0,0 +1,194 @@
++import json
++import threading
++import time
++from typing import Any, Dict
++from unittest import TestCase, mock
++
++from prometheus.module import Module
++
++CA = '-----BEGIN CERTIFICATE-----\nroot\n-----END CERTIFICATE-----\n'
++
++BOUND = [
++    '_scrape_options', '_security_scheme', '_root_ca', '_engine_settings_now',
++    '_engine_settings_changed', 'config_notify', 'serve',
++]
++
++
++class EngineRestartTest(TestCase):
++    """
++    config_notify() comes for any mgr or global option, of any module, and
++    for a new mon session. Only a change of what the engine is started with
++    may restart it (each restart takes the endpoint down for many seconds).
++    """
++
++    def setUp(self) -> None:
++        self.opts: Dict[str, Any] = {
++            'server_addr': '::',
++            'server_port': 9283,
++            'scrape_interval': 15.0,
++            'stale_cache_strategy': 'log',
++            'cache': False,
++        }
++        self.security = {'security_enabled': False}
++        self.security_ret = 0
++        self.root_ca = CA
++        m = mock.MagicMock(spec=Module)
++        m.log = mock.MagicMock()
++        m.STALE_CACHE_FAIL = Module.STALE_CACHE_FAIL
++        m.STALE_CACHE_RETURN = Module.STALE_CACHE_RETURN
++        m.shutdown_event = threading.Event()
++        m.config_change_event = threading.Event()
++        m.engine_settings = None
++        m.metrics_thread = mock.MagicMock()
++        m.get_localized_module_option.side_effect = lambda k, d=None: self.opts.get(k, d)
++        m.mon_command.side_effect = self._mon_command
++        m.configure.side_effect = lambda: (
++            {}, {'cert': 'c', 'key': 'k'} if self.security['security_enabled'] else None,
++            'https' if self.security['security_enabled'] else 'http')
++        m.get_server_addr.return_value = '10.0.0.1'
++        for name in BOUND:
++            if hasattr(Module, name):  # so test_serve_loop also runs on the unpatched module
++                setattr(m, name, getattr(Module, name).__get__(m))
++        self.m = m
++
++    def _mon_command(self, cmd: Dict[str, Any], inbuf: Any = None) -> Any:
++        if cmd['prefix'] == 'orch get-security-config':
++            return self.security_ret, json.dumps(self.security), ''
++        if cmd['prefix'] == 'orch certmgr cert get':
++            return 0, self.root_ca, ''
++        raise AssertionError(cmd)
++
++    def started(self) -> None:
++        # what start_server() records
++        self.m.engine_settings = self.m._engine_settings_now(self.m.configure()[2])
++
++    # the decision
++
++    def test_unrelated_change_keeps_engine(self) -> None:
++        self.started()
++        # e.g. mgr/balancer/mode or a mon session re-delivering the config: none of ours changed
++        self.opts['mode'] = 'none'
++        self.assertEqual(self.m._engine_settings_changed(), [])
++
++    def test_server_port_change_restarts(self) -> None:
++        self.started()
++        self.opts['server_port'] = 9284
++        self.assertEqual(self.m._engine_settings_changed(), ['server_port'])
++
++    def test_server_addr_change_restarts(self) -> None:
++        self.started()
++        self.opts['server_addr'] = '10.0.0.1'
++        self.assertEqual(self.m._engine_settings_changed(), ['server_addr'])
++
++    def test_scrape_options_change_restarts(self) -> None:
++        self.started()
++        self.opts['scrape_interval'] = 30.0
++        self.assertEqual(self.m._engine_settings_changed(), ['scrape_interval'])
++        self.started()
++        self.opts['stale_cache_strategy'] = 'return'
++        self.assertEqual(self.m._engine_settings_changed(), ['stale_cache_strategy'])
++
++    def test_invalid_stale_cache_strategy_is_fail(self) -> None:
++        self.started()
++        # 'log' (the default) and 'fail' both mean fail
++        self.opts['stale_cache_strategy'] = 'fail'
++        self.assertEqual(self.m._engine_settings_changed(), [])
++
++    def test_security_enabled_restarts(self) -> None:
++        # mgmt-gateway deployed: cephadm's dashboard option writes notify every module
++        self.started()
++        self.security['security_enabled'] = True
++        self.assertEqual(self.m._engine_settings_changed(), ['scheme', 'root_ca'])
++
++    def test_security_disabled_restarts(self) -> None:
++        self.security['security_enabled'] = True
++        self.started()
++        self.security['security_enabled'] = False
++        self.assertEqual(self.m._engine_settings_changed(), ['scheme', 'root_ca'])
++
++    def test_root_ca_change_restarts(self) -> None:
++        self.security['security_enabled'] = True
++        self.started()
++        self.assertEqual(self.m._engine_settings_changed(), [])
++        self.root_ca = CA.replace('root', 'other')
++        self.assertEqual(self.m._engine_settings_changed(), ['root_ca'])
++
++    def test_unreadable_root_ca_keeps_engine(self) -> None:
++        self.security['security_enabled'] = True
++        self.started()
++        self.root_ca = ''
++        self.assertEqual(self.m._engine_settings_changed(), [])
++
++    def test_unreadable_security_config_keeps_engine(self) -> None:
++        self.security['security_enabled'] = True
++        self.started()
++        self.security_ret = -110
++        self.assertEqual(self.m._engine_settings_changed(), [])
++        # still sees a change of its own options
++        self.opts['server_port'] = 9284
++        self.assertEqual(self.m._engine_settings_changed(), ['server_port'])
++
++    def test_no_running_engine_restarts(self) -> None:
++        # a failed restart left no engine: retry on the next notification
++        self.assertEqual(self.m._engine_settings_changed(), ['engine not running'])
++
++    # the serve loop
++
++    def test_serve_loop(self) -> None:
++        mounts = []
++        with mock.patch('prometheus.module.CherryPyMgr') as cpm, \
++                mock.patch('prometheus.module._wait_for_port_available', return_value=True):
++            cpm.mount.side_effect = lambda tree, name, addr, ssl_info=None: (
++                mounts.append((addr, ssl_info)) or (mock.MagicMock(), None))
++            t = threading.Thread(target=self.m.serve, daemon=True)
++            t.start()
++            try:
++                self.wait(lambda: len(mounts) == 1)
++                self.assertEqual(mounts[0], (('::', 9283), None))
++
++                def notified() -> None:
++                    calls = self.m.log.info.call_count
++                    self.m.config_notify()
++                    self.wait(lambda: not self.m.config_change_event.is_set()
++                              and self.m.log.info.call_count > calls + 1)
++
++                # an unrelated option (e.g. mgr/balancer/mode): no restart
++                self.opts['mode'] = 'none'
++                notified()
++                self.assertEqual(len(mounts), 1)
++                self.m.log.info.assert_any_call('Engine settings unchanged, not restarting engine')
++
++                # our port: restart on the new one
++                self.opts['server_port'] = 9284
++                notified()
++                self.wait(lambda: len(mounts) == 2)
++                self.assertEqual(mounts[1], (('::', 9284), None))
++
++                # a scrape option: restart, and the new value is in effect
++                self.opts['stale_cache_strategy'] = 'return'
++                notified()
++                self.wait(lambda: len(mounts) == 3)
++                self.assertEqual(self.m.stale_cache_strategy, 'return')
++
++                # security enabled: restart with TLS
++                self.security['security_enabled'] = True
++                notified()
++                self.wait(lambda: len(mounts) == 4)
++                self.assertEqual(mounts[3][1], {'cert': 'c', 'key': 'k'})
++                self.m.set_uri.assert_called_with('https://10.0.0.1:9284/')
++
++                # and nothing changed again
++                notified()
++                self.assertEqual(len(mounts), 4)
++            finally:
++                self.m.shutdown_event.set()
++                t.join(10)
++        self.assertFalse(t.is_alive())
++
++    @staticmethod
++    def wait(cond: Any, timeout: float = 10.0) -> None:
++        deadline = time.time() + timeout
++        while not cond():
++            if time.time() > deadline:
++                raise AssertionError('timeout')
++            time.sleep(0.05)

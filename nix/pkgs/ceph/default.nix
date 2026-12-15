@@ -99,6 +99,12 @@ let
     ./patches/common/0017-cephadm-rotate-mgr-mon-keys-only-if-insecure.patch
   ];
 
+  # Own mgr fix of both tracks (ADR 0015, 0030): the prometheus module restarts its HTTP engine only when one of its own
+  # settings changed, not on every config notification. The same file applies to 20.2.5 and 21.2.0; the test is part of it.
+  mgrPrometheusFixes = [
+    ./patches/common/0030-mgr-prometheus-restart-engine-only-on-own-settings.patch
+  ];
+
   # The PG-merge race fix of both tracks (ADR 0020), applied after the other lists: 0027 the upstream nopgchange skip in
   # adjust_pgs (5c6e53d3bf, in no release), 0028 (mgr) merges only on stats of the current mapping, 0029 (OSD) backs off a
   # premerge that would wait for backfill. One fix, carried and dropped together; the same files apply to 20.2.5 and
@@ -137,7 +143,12 @@ in
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
             patches =
-              old.patches ++ tentacleBackports ++ deviceLightPatches ++ cephadmUpgradeFixes ++ mergeRaceFixes;
+              old.patches
+              ++ tentacleBackports
+              ++ deviceLightPatches
+              ++ cephadmUpgradeFixes
+              ++ mgrPrometheusFixes
+              ++ mergeRaceFixes;
           });
         })
       ]
@@ -151,7 +162,12 @@ in
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
             patches =
-              old.patches ++ umbrellaBackports ++ deviceLightPatches ++ cephadmUpgradeFixes ++ mergeRaceFixes;
+              old.patches
+              ++ umbrellaBackports
+              ++ deviceLightPatches
+              ++ cephadmUpgradeFixes
+              ++ mgrPrometheusFixes
+              ++ mergeRaceFixes;
           });
         })
         umbrellaScope
