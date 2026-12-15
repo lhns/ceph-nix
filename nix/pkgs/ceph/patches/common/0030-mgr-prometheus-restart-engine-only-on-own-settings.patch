@@ -18,7 +18,8 @@
 # test fails without the patch (2 mounts for an unrelated option). VM test nix/tests/ceph-host.nix (both tracks):
 # mgr/balancer/mode leaves the engine running, mgr/prometheus/server_port moves it to 9284.
 # Both tracks, same file (21.2.0: offsets only). Drop when: a release of the track restarts the engine only for its
-# own settings (tracker 83362). Conflicts: the open native TLS backports (ceph PRs 72495 for tentacle,
+# own settings; not when 83362 closes through ceph/ceph PR 74288's dashboard change alone (it removes one trigger, the
+# login's MULTICLUSTER_CONFIG write, not the restart). Conflicts: the open native TLS backports (ceph PRs 72495 for tentacle,
 # 72497 for umbrella) rewrite start_server() and add the `ssl`/`ssl_server_port` options, which then belong in the settings.
 
 diff --git a/src/pybind/mgr/prometheus/module.py b/src/pybind/mgr/prometheus/module.py

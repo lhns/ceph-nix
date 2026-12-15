@@ -941,7 +941,11 @@ pkgs.testers.runNixOSTest {
               wait_until("prometheus checked its settings",
                          lambda: "Engine settings unchanged, not restarting engine" in journal_since(ts), 120)
               assert "Restarting engine due to config change" not in journal_since(ts), "engine restarted"
-              assert metrics_ok(9283)
+              # a collection over scrape_interval answers 503 for a moment on these slow VMs
+              wait_until("prometheus /metrics on 9283 after the balancer change", lambda: metrics_ok(9283), 120)
+              assert "Restarting engine due to config change" not in journal_since(ts), "engine restarted"
+              # the CA the module compares when security is on (production's https path, mock-tested only here)
+              assert "BEGIN CERTIFICATE" in quiet("ceph orch certmgr cert get cephadm_root_ca_cert")
               ceph("config rm mgr mgr/balancer/mode")
 
               ts = node1.succeed("date +%s").strip()
