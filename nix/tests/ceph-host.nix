@@ -946,7 +946,7 @@ pkgs.testers.runNixOSTest {
               assert "Restarting engine due to config change" not in journal_since(ts), "engine restarted"
               # the CA the module compares when security is on (production's https path, mock-tested only here)
               assert "BEGIN CERTIFICATE" in quiet("ceph orch certmgr cert get cephadm_root_ca_cert")
-              ceph("config rm mgr mgr/balancer/mode")
+              ceph(f"config set mgr mgr/balancer/mode {mode}")
 
               ts = node1.succeed("date +%s").strip()
               ceph("config set mgr mgr/prometheus/server_port 9284")
