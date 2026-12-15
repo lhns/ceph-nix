@@ -442,8 +442,10 @@ def case_3():
     assert freeze, "the audit log has no `nopgchange true` for mf"
     show("freeze", freeze)
     frozen_at = max(stamp(e) for e in freeze)
-    first_skip = S.succeed(f"grep -m1 -F {json.dumps(skip)} /var/log/ceph/ceph-mgr.x.log | cut -d' ' -f1").strip()
-    skipped_at = datetime.datetime.strptime(first_skip, "%Y-%m-%dT%H:%M:%S.%f%z").timestamp() if FIXED else None
+    skipped_at = None       # unpatched there is no skip line
+    if FIXED:
+        first_skip = S.succeed(f"grep -m1 -F {json.dumps(skip)} /var/log/ceph/ceph-mgr.x.log | cut -d' ' -f1").strip()
+        skipped_at = datetime.datetime.strptime(first_skip, "%Y-%m-%dT%H:%M:%S.%f%z").timestamp()
     skips = int(S.succeed(f"grep -cF {json.dumps(skip)} /var/log/ceph/ceph-mgr.x.log || true").strip() or 0) - skips0
     # every mgr dispatch for the pool, with when it came relative to the freeze and to this 30 s window
     for label, es in (("pg_num_actual", pgnum), ("rm-pg-upmap", rm)):
