@@ -21,6 +21,7 @@ the build (the store path of a patch is its content and base name).
   0014) and `cephadmUpgradeFixes` (0015-0017).
 - Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024 and 0026, what 21.2.0 still lacks, with the variants in
   `patches/umbrella/`), then the same `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
+- Both: `mgrPrometheusFixes` (0030), after `cephadmUpgradeFixes`, the same file on both tracks.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
 - Both, last: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own section
@@ -44,7 +45,7 @@ The Tentacle tables follow (the patches carried from upstream, then our own); th
 | `0026-mon-retry-pings-to-dead-peers` | ceph/ceph#72713 (main, commits d1b03e9ae140 and f9d2e74d79d4, merged 2026-10-27, not in 21.2.0), Tentacle backport #73168 (open, commits 6a438466941e and 970551b622eb, unchanged); trackers 79814, 82188 | after one missed ping reply a mon marks the peer dead and `Elector::dead_ping()` never pings it again; only an inbound ping, election or probe re-arms it, so a lost ping leaves two peons "dead" both ways and MON_NETSPLIT raised until the next election (production, mgr-01/mgr-03, 2026-12-11 to 12-14). Now one ping per dead peer per `mon_elector_ping_timeout` (2 s); no new message or feature bit, an unpatched peer re-arms on the ping. Test: upstream's unit tests are in the patch, not built (`WITH_TESTS=false`); no VM test (a 10 s split of two peons heals on 20.2.5 too, the queued ping is delivered). Drop when #73168 is in a 20.2.x release we pick up |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
-test of ours in each of 0006-0011, 0014-0017 and 0024 (run by `cephadm-pytest`; the header says how it fails without the patch).
+test of ours in each of 0006-0011, 0014-0017, 0024 and 0030 (run by `cephadm-pytest`; the header says how it fails without the patch).
 0012's test is C++ and not built (`WITH_TESTS=false`); 0013 has none (the ceph-host VM test checks it):
 
 | Patch | Upstream | Why |
@@ -63,6 +64,7 @@ test of ours in each of 0006-0011, 0014-0017 and 0024 (run by `cephadm-pytest`; 
 | `0017-cephadm-rotate-mgr-mon-keys-only-if-insecure` | none found; the OSD/MDS equivalent is 0004 (#71810) | every `upgrade start` rotated the mgr keys and the shared mon key and restarted all mgrs and mons once the mons were on the target image (its done-list lives in the upgrade state). Now only entities named by `AUTH_INSECURE_SERVICE_KEY_TYPE` (`mgr.<id>`, `mon.`) are rotated and redeployed; the cipher step is unchanged |
 | `0024-cephadm-monitoring-peers-and-urls-by-ip` | none found (2026-12); upstream main still uses `get_fqdn()` for the alertmanager peers and the Loki URLs. ceph/ceph#74220 (open) changes the prometheus SD URLs in `prometheus.yml`, not these | the monitoring stack named peers by `get_fqdn()`: the alertmanager cluster peers (`--cluster.peer`, an argument in `unit.run`), the Grafana Loki datasource, promtail's Loki client and the stored/recomputed dashboard API URLs of Grafana, Alertmanager and Prometheus, plus the snmp-gateway URLs, now use `dd.ip` or the inventory address (IPv6 bracketed by `build_url`). Each store/compare pair of the dashboard URLs is changed on both sides. Not changed: `domain` and every `host_fqdn(s)` for certificates, `get_dashboard_urls()`, `get_fqdn()` itself. Test: `tests/test_monitoring_ip_addrs.py` plus the updated expectations of the existing tests |
 | `0025-blkdev-stacked-devices` | none; not filed upstream (owner decision, ADR 0014); dm-only logic from ceph/ceph#25672 | `get_raw_devices()` followed `slaves` only through `dm-*`, so an OSD on Open-CAS, md or bcache reported no `device_ids` and was missing from `ceph device ls` and the SMART scrape. Applied first on both tracks (`common.nix`); a plain commit-message patch without a `#` header, its own ADR carries the details |
+| `0030-mgr-prometheus-restart-engine-only-on-own-settings` | none found (2026-12; main's serve loop is the same). Tracker 83362 (open, target v20.2.6, no PR) reports it for dashboard logins and suggests this fix; not filed by us (a tracker text is drafted in the PR that added the patch) | `config_notify()` comes for any mgr or global option of any module and when the mgr's mon session re-delivers its config; the serve loop restarted the HTTP engine on each, so `/metrics` was down about 20 s 1-2 times a day (balancer, dashboard, `container_image`, mon elections) and snaptrim-guard went blind. Now it restarts only when what the engine was started with differs: `server_addr`, `server_port`, `scrape_interval`, `stale_cache_strategy`, the scheme from `orch get-security-config` (re-read on every notification, so the mgmt-gateway switch to https still restarts it) and the cephadm root CA (each `generate-certificates` call issues a new certificate, so the CA identifies it). The scrape options are now reread on each start, so their restart applies them. Test: `tests/test_prometheus_engine_restart.py` (cephadm-pytest; its serve-loop test fails without the patch) and the ceph-host VM test (both tracks: `mgr/balancer/mode` keeps the engine, `mgr/prometheus/server_port` moves it). Drop when a release of the track restarts the engine only for its own settings (ceph/ceph#74288, open, only stops the dashboard login's option write) |
 
 Umbrella (21.2.0), per patch:
 
@@ -91,6 +93,7 @@ Umbrella (21.2.0), per patch:
 | 0024 | yes, variant | the same call sites; 21.2.0 has one more Loki site (the Alloy service's Loki client) and keeps its monitoring tests in `tests/services/test_monitoring.py` |
 | 0025 | yes | applies unchanged to both tracks (ADR 0014); applied first from `common.nix` |
 | 0026 | yes, upstream backport | #72713 is not in 21.2.0 (merged to main after the branch), whose `dead_ping()` is the same. Upstream's Umbrella backport #73167 (open, tracker 82189, commits 774d70a20aab and 32fea4b82fbb, unchanged in `patches/umbrella/`) applies with no offset; its code hunks equal Tentacle's, the test_election.cc include context differs, so the Tentacle file does not apply without fuzz |
+| 0030 | yes | `config_notify()` and the serve loop are the same in 21.2.0 (offsets only; the hunk around `config_notify()` keeps 21.2.0's different next method out of its context), so the same file applies with no fuzz |
 
 Rules:
 
@@ -101,7 +104,7 @@ Rules:
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 brings none; 0005's is a
   teuthology test, not run here). CI builds with `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run.
   The `cephadm-pytest` job (ceph-nix #42) runs the cephadm and mgr cephadm unit tests on the patched source: the tests
-  of 0002, 0003, 0006-0011, 0015-0017 and 0022-0024, the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
+  of 0002, 0003, 0006-0011, 0015-0017, 0022-0024 and 0030 (`tests/test_prometheus_engine_restart.py`), the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
   0014's two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by
   the ceph-host VM test) are not run by it. The functional tests (`tests/cephadm.sh`, VM tests) deploy with the patched
   cephadm and run OSDs with the patched code.
@@ -122,7 +125,7 @@ Rules:
   explicit). Where 21.2.0 moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied
   instead of the file in `patches/tentacle/`; the fix is the same. Checked against the 21.2.0 sources: each patch
   applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
-  not in these lists; 0005, 0009, 0010, 0012, 0013-0017 and 0019-0021 are the same file on both tracks
+  not in these lists; 0005, 0009, 0010, 0012, 0013-0017, 0019-0021 and 0030 are the same file on both tracks
   (`patches/common/`).
 
 The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped

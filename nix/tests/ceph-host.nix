@@ -2,7 +2,8 @@
 # through cephadm. Bootstrap, OSDs on both hosts, rbd/cephfs/EC I/O, a switch-to-configuration that
 # must not restart any daemon, a reboot of both nodes, and an OSD on an LV on an Open CAS device. Also the services
 # of tests/cephadm.sh on a CPU without AVX2 (rgw with S3, NFS and iSCSI from the other node, dashboard REST API,
-# rbd-mirror, cephfs-mirror, ceph-exporter), checked again after the reboot.
+# rbd-mirror, cephfs-mirror, ceph-exporter), checked again after the reboot. Also patch 0030: the mgr prometheus module
+# restarts its engine for a change of its port, not for another module's option.
 #
 # Slow (about 42 to 52 minutes, 2 GB image), so it is a package run by .github/workflows/vm-tests.yml, not a check.
 {
@@ -906,6 +907,55 @@ pkgs.testers.runNixOSTest {
           with subtest("health with the services"):
               wait_healthy(6)
               ceph("orch ps")
+
+          with subtest("mgr prometheus: another module's option does not restart its engine, its port does (0030)"):
+              ceph("mgr module enable prometheus")
+
+
+              def prom_url():
+                  return jsonq("ceph mgr services -f json").get("prometheus", "")
+
+
+              def prom_host():
+                  # the mgr's own host: the NixOS firewall does not open 9284
+                  return node1 if f"//{ip1}:" in prom_url() else node2
+
+
+              def metrics_ok(port):
+                  url = prom_url()
+                  if f":{port}/" not in url:
+                      return False
+                  m = prom_host()
+                  out = m.succeed(f"curl -s --max-time 20 -o /dev/null -w '%{{http_code}}' {url}metrics || true")
+                  return out.strip() == "200"
+
+
+              def journal_since(ts):
+                  return "".join(m.succeed(f"journalctl --no-pager -o cat --since @{ts}") for m in hosts)
+
+
+              wait_until("prometheus /metrics on 9283", lambda: metrics_ok(9283), 600)
+              ts = node1.succeed("date +%s").strip()
+              mode = quiet("ceph config get mgr mgr/balancer/mode")
+              ceph(f"config set mgr mgr/balancer/mode {'none' if mode != 'none' else 'upmap'}")
+              wait_until("prometheus checked its settings",
+                         lambda: "Engine settings unchanged, not restarting engine" in journal_since(ts), 120)
+              assert "Restarting engine due to config change" not in journal_since(ts), "engine restarted"
+              # a collection over scrape_interval answers 503 for a moment on these slow VMs
+              wait_until("prometheus /metrics on 9283 after the balancer change", lambda: metrics_ok(9283), 120)
+              assert "Restarting engine due to config change" not in journal_since(ts), "engine restarted"
+              # the CA the module compares when security is on (production's https path, mock-tested only here)
+              assert "BEGIN CERTIFICATE" in quiet("ceph orch certmgr cert get cephadm_root_ca_cert")
+              ceph(f"config set mgr mgr/balancer/mode {mode}")
+
+              ts = node1.succeed("date +%s").strip()
+              ceph("config set mgr mgr/prometheus/server_port 9284")
+              wait_until("prometheus /metrics on 9284", lambda: metrics_ok(9284), 300)
+              assert "Restarting engine due to config change (server_port)" in journal_since(ts), "no restart line"
+              # set, not rm: the mgr's config callback only sees keys present in the new config, so a removed mgr/
+              # option keeps its old value in the running mgr (upstream, all versions; seen here as "unchanged")
+              ceph("config set mgr mgr/prometheus/server_port 9283")
+              wait_until("prometheus /metrics on 9283 again", lambda: metrics_ok(9283), 300)
 
           with subtest("disk locate LED: device light on an OSD disk ends in a blinker container"):
               # What the dashboard's identify button and `ceph device light` do: the mgr runs device-light in a
