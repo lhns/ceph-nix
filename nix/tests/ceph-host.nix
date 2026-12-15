@@ -952,7 +952,9 @@ pkgs.testers.runNixOSTest {
               ceph("config set mgr mgr/prometheus/server_port 9284")
               wait_until("prometheus /metrics on 9284", lambda: metrics_ok(9284), 300)
               assert "Restarting engine due to config change (server_port)" in journal_since(ts), "no restart line"
-              ceph("config rm mgr mgr/prometheus/server_port")
+              # set, not rm: the mgr's config callback only sees keys present in the new config, so a removed mgr/
+              # option keeps its old value in the running mgr (upstream, all versions; seen here as "unchanged")
+              ceph("config set mgr mgr/prometheus/server_port 9283")
               wait_until("prometheus /metrics on 9283 again", lambda: metrics_ok(9283), 300)
 
           with subtest("disk locate LED: device light on an OSD disk ends in a blinker container"):
