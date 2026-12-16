@@ -108,10 +108,15 @@ def verify(sid=None):
     sys.exit(1 if bad else 0)
 
 
+def cls_content(i):
+    # under 1100 bytes: turn_it_to_11 reads (and rewrites) only the first 1100
+    return b"hello coroutine %d " % i * 40
+
+
 def cls(seconds):
     io = ioctx()
     for i in range(8):
-        io.write_full(f"cls-{i}", b"hello coroutine %d " % i * 1000)
+        io.write_full(f"cls-{i}", cls_content(i))
     counts = {"lock": 0, "turn_it_to_11": 0}
     errors = {}
     end = time.time() + seconds
@@ -130,7 +135,7 @@ def cls(seconds):
             except rados.Error as e:
                 errors.setdefault("turn_it_to_11", []).append(
                     getattr(e, "errno", None) or str(e))
-    upper = all(read_all(io, f"cls-{i}") == (b"hello coroutine %d " % i * 1000).upper()
+    upper = all(read_all(io, f"cls-{i}") == (cls_content(i)).upper()
                 for i in range(8)) if counts["turn_it_to_11"] else None
     res = {"counts": counts, "errors": {k: v[:5] for k, v in errors.items()},
            "error_counts": {k: len(v) for k, v in errors.items()}, "uppercase": upper,
