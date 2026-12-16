@@ -26,7 +26,7 @@ and 21.2.0 with no fuzz):
   source and target have different primaries (cleared with the target's interval, and pruned once the merge is no
   longer pending).
 
-Tested by the VM test `pg-merge-race` on Tentacle (race, no starvation under snap churn and writes, `nopgchange`,
+Tested by the VM test `pg-merge-race` on Tentacle, and on Umbrella since the Umbrella preparation (race, no starvation under snap churn and writes, `nopgchange`,
 back-off, second back-off across two primaries, latch); the unpatched build reproduces the race. Rollout: the mgrs
 first (0027/0028, standbys first), then the OSDs (0029) with the next OSD round. Once all mgrs and OSDs run them and
 osd-disk manages its own freeze with native flags, merge-guard is removed from ceph-node-tools, ceph-hosts and

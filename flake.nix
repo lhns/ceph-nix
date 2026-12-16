@@ -27,6 +27,12 @@
       # The source patches a track applies, in apply order, as the evaluation has them (ADR 0018): the paths of
       # `ceph-src.patches` that are files of this repository. nixpkgs' own patches are not in the list.
       appliedPatches = ceph: map toString (builtins.filter builtins.isPath ceph.src.patches);
+
+      # the abort's dump then holds the OSD's recent debug_osd 10 lines (slot priming, split children)
+      splitRaceConf = ''
+        debug_osd = 0/10
+        log_max_recent = 20000
+      '';
     in
     {
       formatter.${system} = pkgs.nixfmt;
@@ -54,6 +60,43 @@
         test-cephfs-stat-stall = import ./nix/tests/cephfs-stat-stall.nix { inherit pkgs self; };
         # The PG-merge race and its fix, patches 0027-0029 (job of .github/workflows/vm-tests.yml; ADR 0020).
         test-pg-merge-race = import ./nix/tests/pg-merge-race.nix { inherit pkgs self; };
+        test-pg-merge-race-umbrella = import ./nix/tests/pg-merge-race.nix {
+          inherit pkgs self;
+          track = "umbrella";
+        };
+        # An optimized EC pool (allow_ec_optimizations, as our CephFS archive data pool): data, snapshots and their trim,
+        # CLS calls under interval changes, deep scrub (jobs of .github/workflows/vm-tests.yml).
+        test-ec-optimized = import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self;
+          name = "ec-optimized";
+          driver = ./nix/tests/ec-optimized/driver.py;
+          files."workload.py" = ./nix/tests/ec-optimized/workload.py;
+        };
+        test-ec-optimized-umbrella = import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self;
+          track = "umbrella";
+          name = "ec-optimized";
+          driver = ./nix/tests/ec-optimized/driver.py;
+          files."workload.py" = ./nix/tests/ec-optimized/workload.py;
+        };
+        # Reproduction attempt of the _finish_splits abort (pg_slots assert); on demand (vm-tests dispatch inputs).
+        test-pg-split-race = import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self;
+          name = "pg-split-race";
+          driver = ./nix/tests/pg-split-race/driver.py;
+          osds = 5;
+          params.cycles = 12;
+          extraConf = splitRaceConf;
+        };
+        test-pg-split-race-umbrella = import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self;
+          track = "umbrella";
+          name = "pg-split-race";
+          driver = ./nix/tests/pg-split-race/driver.py;
+          osds = 5;
+          params.cycles = 12;
+          extraConf = splitRaceConf;
+        };
         # The host's CLI tools (client.enable), per track; needs the Ceph build like the others, but boots one small VM.
         test-ceph-client = import ./nix/tests/ceph-client.nix { inherit pkgs self; };
         test-ceph-client-umbrella = import ./nix/tests/ceph-client.nix {

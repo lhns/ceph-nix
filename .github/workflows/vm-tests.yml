@@ -1,9 +1,20 @@
 # Slow NixOS VM tests (outside `nix flake check`): the negative control (upstream's image fails on a CPU without
-# AVX2, ours runs) and the cephadm host module with our image on such a CPU, on two nodes (about 42 to 52 minutes), for both
-# Ceph tracks, plus the CephFS stat stall test (tentacle only). Ceph comes from the ceph-build action (ADR 0011).
+# AVX2, ours runs) and the cephadm host module with our image on such a CPU, on two nodes (about 42 to 52 minutes), the
+# PG-merge race and the optimized EC pool, for both Ceph tracks, plus the CephFS stat stall test (tentacle only). Ceph
+# comes from the ceph-build action (ADR 0011). A dispatch can pick other tests and repeat them (e.g. on a branch:
+# `gh workflow run vm-tests --ref BRANCH -f tests="test-pg-split-race:tentacle" -f repeat=4`); the release gate counts
+# only push runs.
 name: vm-tests
+run-name: "vm-tests${{ inputs.tests && format(' {0} x{1}', inputs.tests, inputs.repeat) || '' }}"
 on:
   workflow_dispatch:
+    inputs:
+      tests:
+        description: "test:track pairs, space-separated (default: the matrix below)"
+        default: ""
+      repeat:
+        description: "runs of each"
+        default: "1"
   # Skip pushes that cannot change what these VMs run. No concurrency cancelling: a superseded run is cancelled by
   # hand, never automatically.
   push:
@@ -27,31 +38,36 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      include: ${{ steps.m.outputs.include }}
+    steps:
+      - id: m
+        env:
+          TESTS: ${{ inputs.tests }}
+          REPEAT: ${{ inputs.repeat || '1' }}
+        # test:track. About 15 minutes: test-cephfs-stat-stall fails if the MDS stalls a stat (patch 0019); one track
+        # suffices, the MDS code is shared. About 30 minutes: test-pg-merge-race, the PG-merge race and its fix (0027-0029,
+        # ADR 0020). test-ec-optimized: an EC pool with allow_ec_optimizations (data, snapshot trim, CLS, deep scrub).
+        run: |
+          default="test-ceph-cpu:tentacle test-ceph-client:tentacle test-ceph-host:tentacle
+            test-cephfs-stat-stall:tentacle test-pg-merge-race:tentacle test-ec-optimized:tentacle
+            test-ceph-cpu-umbrella:umbrella test-ceph-client-umbrella:umbrella test-ceph-host-umbrella:umbrella
+            test-pg-merge-race-umbrella:umbrella test-ec-optimized-umbrella:umbrella"
+          include=$(jq -cn --arg t "${TESTS:-$default}" --argjson n "$REPEAT" '
+            [$t | splits("\\s+") | select(length > 0) | split(":") as [$test, $track]
+             | range($n) as $i | {test: $test, track: $track, run: ($i + 1)}]')
+          echo "include=$include" | tee -a "$GITHUB_OUTPUT"
+
   vm-test:
+    needs: plan
     # same-repo PRs are covered by the push run (the Ceph cache of a branch is not visible to its PR runs)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - test: test-ceph-cpu
-            track: tentacle
-          - test: test-ceph-client
-            track: tentacle
-          - test: test-ceph-host
-            track: tentacle
-          # about 15 minutes; fails if the MDS stalls a stat (patch 0019); one track suffices, the MDS code is shared
-          - test: test-cephfs-stat-stall
-            track: tentacle
-          # about 30 minutes; the PG-merge race and its fix (0027-0029, ADR 0020); Tentacle only (owner decision)
-          - test: test-pg-merge-race
-            track: tentacle
-          - test: test-ceph-cpu-umbrella
-            track: umbrella
-          - test: test-ceph-client-umbrella
-            track: umbrella
-          - test: test-ceph-host-umbrella
-            track: umbrella
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
