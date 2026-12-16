@@ -30,6 +30,7 @@ on:
       - .github/workflows/ceph-track.yml
       - .github/workflows/nix.yml
       - .github/workflows/upstream-refs.yml
+      - .github/workflows/release.yml
       - scripts/**
   pull_request:
     paths-ignore: *skip

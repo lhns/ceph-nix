@@ -133,7 +133,8 @@ jobs:
               ':(exclude)tests/*.sh' ':(exclude)tests/*.txt' ':(exclude)tests/ceph-csi.json' \
               ':(exclude).github/dependabot.yml' ':(exclude).github/workflows/ceph.yml' \
               ':(exclude).github/workflows/ceph-track.yml' ':(exclude).github/workflows/nix.yml' \
-              ':(exclude).github/workflows/upstream-refs.yml' ':(exclude)scripts'
+              ':(exclude).github/workflows/upstream-refs.yml' ':(exclude).github/workflows/release.yml' \
+              ':(exclude)scripts'
             [ -n "$cov" ] || not_ready "no vm-tests run on main covers $sha"
             read -r id vhead vstatus vconclusion <<<"$cov"
             echo "vm-tests run $id for $vhead: $vstatus ${vconclusion:-}"
@@ -346,7 +347,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_HEAD: ${{ needs.gate.outputs.head }}
+          # repo variable: space-separated tracks to publish (e.g. "tentacle"); unset or empty: all
+          RELEASE_TRACKS: ${{ vars.RELEASE_TRACKS }}
+          TRACK: ${{ matrix.track }}
         run: |
+          if [ -n "$RELEASE_TRACKS" ] && [[ " $RELEASE_TRACKS " != *" $TRACK "* ]]; then
+            echo "::notice::$TRACK is not in RELEASE_TRACKS ($RELEASE_TRACKS); not publishing"
+            echo current=false >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
           # main may have moved since the gate; a newer commit gets its own release
           head=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
           if [ "$head" = "$RELEASE_HEAD" ]; then

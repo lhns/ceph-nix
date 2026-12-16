@@ -229,7 +229,8 @@ It compares the image config (the store paths of each layer, env, cmd, labels; w
 digests, [ADR 0013](docs/adr/0013-release-identity-from-store-paths.md)), not the registry digest.
 Publishing is off until the repository variable `PUBLISH` is `true` (Settings, Secrets and variables, Actions,
 Variables). Without it the workflow is a dry run: it prints "would publish v20.2.5-1, config digest ..., newest
-existing: none" to the run's step summary, and pushes nothing. [`bump.yml`](.github/workflows/bump.yml) opens a
+existing: none" to the run's step summary, and pushes nothing. The variable `RELEASE_TRACKS` (e.g. `tentacle`), when set, limits
+publishing to those tracks; the others are planned but not pushed. [`bump.yml`](.github/workflows/bump.yml) opens a
 weekly `flake.lock` PR and an issue when upstream publishes a newer Ceph release in the tracked series, or a newer
 ceph-csi release than `tests/ceph-csi.json` pins.
 
