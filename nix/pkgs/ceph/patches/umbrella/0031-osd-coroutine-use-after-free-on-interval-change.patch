@@ -1,0 +1,178 @@
+# osd: a CLS call on an optimized EC pool no longer frees its own coroutine or resumes a freed token on an interval change.
+# Upstream: ceph/ceph#71980 (Umbrella backport, merged 2026-11-09, after 21.2.0), commit 98ca8ba2a0b (cherry-pick of
+# main's 94103bba51a8), taken unchanged. Tracker: https://tracker.ceph.com/issues/79515.
+# Why: 21.2.0 runs CEPH_OSD_OP_CALL ops on pools with allow_ec_optimizations as coroutines (should_use_coroutine(); 20.2
+# has no such path). The coroutine reset its own resumer from inside its body, and the read completion resumed a token
+# that on_change() had already freed: a crash or memory corruption in the OSD when an interval changes under a CLS call.
+# Our CephFS archive data pool has allow_ec_optimizations.
+# Test: the VM test ec-optimized on Umbrella (CLS calls that read EC data while every OSD in turn is marked down, on an
+# optimized EC pool); upstream added no unit test.
+# Drop when: a 21.2.x release contains #71980.
+
+From 98ca8ba2a0b39929e96b53455f8d6ade5edc79fd Mon Sep 17 00:00:00 2001
+From: Matty Williams <Matty.Williams@ibm.com>
+Date: Fri, 14 Aug 2026 16:28:23 +0100
+Subject: [PATCH] osd: Fix coroutine self-destruction and use-after-free on
+ interval change
+
+Bug 1: The coroutine lambda called `coro_resumer = nullptr` from inside its own body.
+Fix: Instead, reset coro_resumer from the caller's stack immediately after `(*coro_resumer)() returns. Or reset it lazily at the top of do_op() during the next op.
+
+Bug 2: use-after-free of resume token in the on_finish callback.
+Fix: Have a shared pointer to the resume token. The callback derives a weak pointer and attempts to lock the weak pointer before resuming the coroutine. If on_change() already reset the resume token, the lock fails and the resume is skipped. The token is freed when the last shared pointer is released.
+
+Fixes: https://tracker.ceph.com/issues/79515
+Signed-off-by: Matty Williams <Matty.Williams@ibm.com>
+Assisted-by: IBM-Bob-2.0.2:Claude/GPT
+(cherry picked from commit 94103bba51a894aa16fd51aa80b7565bf2db2329)
+---
+ src/osd/Coroutines.h    |  8 +++++---
+ src/osd/ECBackend.cc    | 29 +++++++++++++++++------------
+ src/osd/PrimaryLogPG.cc | 11 ++++++-----
+ src/osd/PrimaryLogPG.h  |  2 +-
+ 4 files changed, 29 insertions(+), 21 deletions(-)
+
+diff --git a/src/osd/Coroutines.h b/src/osd/Coroutines.h
+index e3bbb0b193c..85d7900379d 100644
+--- a/src/osd/Coroutines.h
++++ b/src/osd/Coroutines.h
+@@ -18,10 +18,12 @@
+  *
+  * - yield_token_t (pull_type): Is used by a coroutine to suspend execution (yield)
+  * while waiting for an I/O operation to complete.
+- * - resume_token_t (push_type): Is used by the completion callback to
++ * - resume_token_t (push_type): Is used by the completion callback to resume execution
++ * once the I/O operations are complete.
+  */
+ 
+ #pragma once
++#include <memory>
+ #include <boost/coroutine2/all.hpp>
+ 
+ using yield_token_t = boost::coroutines2::coroutine<void>::pull_type;
+@@ -29,5 +31,5 @@ using resume_token_t = boost::coroutines2::coroutine<void>::push_type;
+ 
+ struct CoroHandles {
+   yield_token_t& yield;
+-  resume_token_t& resume;
+-};
+\ No newline at end of file
++  std::weak_ptr<resume_token_t> resume;
++};
+diff --git a/src/osd/ECBackend.cc b/src/osd/ECBackend.cc
+index 4378eec3930..44274fd68f5 100644
+--- a/src/osd/ECBackend.cc
++++ b/src/osd/ECBackend.cc
+@@ -1236,29 +1236,34 @@ int ECBackend::objects_read_sync(
+   std::pair<ceph::buffer::list*, Context*>>> &to_read,
+   CoroHandles coro)
+ {
+-  int result = 0;
+-  bool done = false;
+-  bool waiting = false;
++  struct ReadState {
++    int result = 0;
++    bool done = false;
++    bool waiting = false;
++  };
++  auto state = std::make_shared<ReadState>();
+ 
+-  // Callback for the async read
+-  Context *on_finish = new LambdaContext([&, coro](int r) {
+-    result = r;
+-    done = true;
++  std::weak_ptr<resume_token_t> weak_resume = coro.resume;
++  Context *on_finish = new LambdaContext([state, weak_resume](int r) {
++    state->result = r;
++    state->done = true;
+ 
+-    if (waiting) {
+-      coro.resume();
++    if (state->waiting) {
++      if (auto locked = weak_resume.lock(); locked) {
++        (*locked)();
++      }
+     }
+   });
+ 
+   objects_read_async(hoid, object_size, to_read, on_finish, true);
+ 
+   // If the async read is not yet complete, yield and wait for it to complete
+-  if (!done) {
+-    waiting = true;
++  if (!state->done) {
++    state->waiting = true;
+     coro.yield();
+   }
+ 
+-  return result;
++  return state->result;
+ }
+ 
+ int ECBackend::objects_read_local(
+diff --git a/src/osd/PrimaryLogPG.cc b/src/osd/PrimaryLogPG.cc
+index 1510f03943f..2517831407f 100644
+--- a/src/osd/PrimaryLogPG.cc
++++ b/src/osd/PrimaryLogPG.cc
+@@ -2610,16 +2610,15 @@ void PrimaryLogPG::do_op(OpRequestRef& op)
+     OpRequest* op_raw = op.get();
+ 
+     // Spawn a coroutine to handle the message
+-    auto resumer = std::make_unique<resume_token_t>(
++    auto resumer = std::make_shared<resume_token_t>(
+       [this, op_raw](yield_token_t& yield) {
+-        op_raw->coro_handles.emplace(CoroHandles{ yield, *coro_resumer });
++        op_raw->coro_handles.emplace(CoroHandles{ yield, coro_resumer });
+         {
+           const OpRequestRef op_ref(op_raw);
+           do_op_impl(op_ref);
+         }
+ 
+         // Cleanup
+-        coro_resumer = nullptr;
+         on_coroutine_complete();
+       });
+ 
+@@ -2636,6 +2635,7 @@ void PrimaryLogPG::do_op(OpRequestRef& op)
+ void PrimaryLogPG::on_coroutine_complete()
+ {
+   ceph_assert(coro_op_in_flight);
++  coro_resumer = nullptr;
+   coro_op_in_flight = false;
+   active_coro_op = nullptr;
+ 
+@@ -13335,6 +13335,9 @@ void PrimaryLogPG::on_change(ObjectStore::Transaction &t)
+ 
+   if (coro_resumer != nullptr) {
+     dout(20) << __func__ << ": Stopping active coroutine" << dendl;
++    coro_resumer = nullptr;
++    coro_op_in_flight = false;
++
+     if (active_coro_ctx) {
+       dout(20) << __func__ << ": Cleaning up orphaned OpContext from coroutine" << dendl;
+       // Remove from in_progress_async_reads if present
+@@ -13349,8 +13352,6 @@ void PrimaryLogPG::on_change(ObjectStore::Transaction &t)
+       close_op_ctx(active_coro_ctx);
+       active_coro_ctx = nullptr;
+     }
+-    coro_resumer = nullptr;
+-    coro_op_in_flight = false;
+   }
+ 
+   if (hit_set && hit_set->insert_count() == 0) {
+diff --git a/src/osd/PrimaryLogPG.h b/src/osd/PrimaryLogPG.h
+index bff6b0b372d..68ad821de13 100644
+--- a/src/osd/PrimaryLogPG.h
++++ b/src/osd/PrimaryLogPG.h
+@@ -940,7 +940,7 @@ public:
+ protected:
+ 
+   OpRequestRef active_coro_op = nullptr;
+-  std::unique_ptr<resume_token_t> coro_resumer = nullptr;
++  std::shared_ptr<resume_token_t> coro_resumer = nullptr;
+   bool coro_op_in_flight = false;
+   std::list<OpRequestRef> waiting_for_coro_op;
+   OpContext* active_coro_ctx = nullptr;
+-- 
+2.45.1.windows.1
+
