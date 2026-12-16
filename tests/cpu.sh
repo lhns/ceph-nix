@@ -88,7 +88,7 @@ check() {
 	target=("$@")
 	out=$(docker run --rm --entrypoint /qemu -e QEMU_CPU="$cpu" -v "$qemu:/qemu:ro" "${mounts[@]}" "$image" -cpu "$cpu" "${target[@]}" "${args[@]}" 2>&1)
 	status=$?
-	printf '### %s %s  [%s, exit %s]\n%s\n' "$prog" "${args[*]}" "$cpu" "$status" "$(head -c 1500 <<<"$out")"
+	printf '### %s %s  [%s, exit %s]\nqemu runs: %s\n%s\n' "$prog" "${args[*]}" "$cpu" "$status" "${target[*]}" "$(head -c 1500 <<<"$out")"
 	case $expect in
 	pass)
 		# a usage message and exit 1 still proves the program ran; a signal or a CPU refusal does not
