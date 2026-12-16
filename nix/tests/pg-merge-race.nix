@@ -26,7 +26,12 @@ let
   inherit (pkgs) lib;
   ip = "192.168.1.10";
   params = {
-    inherit ip expect cases track;
+    inherit
+      ip
+      expect
+      cases
+      track
+      ;
     fsid = "5b1f0c1e-7a4e-4f0a-9a63-3c0e2b1d8a41";
     osds = 4;
   };
