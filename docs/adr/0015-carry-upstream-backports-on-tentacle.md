@@ -19,8 +19,9 @@ the build (the store path of a patch is its content and base name).
 
 - Tentacle: `tentacleBackports` (0001-0005, 0018-0023 and 0026, the upstream fixes; 0006-0012 and 0024 own), `deviceLightPatches` (0013,
   0014) and `cephadmUpgradeFixes` (0015-0017).
-- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024 and 0026, what 21.2.0 still lacks, with the variants in
-  `patches/umbrella/`), then the same `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
+- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024, 0026 and 0031-0034, what 21.2.0 still lacks, with the
+  variants in `patches/umbrella/`; 0031-0034 are Umbrella-only fixes from upstream's `umbrella` branch), then the same
+  `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
 - Both: `mgrPrometheusFixes` (0030), after `cephadmUpgradeFixes`, the same file on both tracks.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
@@ -94,6 +95,15 @@ Umbrella (21.2.0), per patch:
 | 0025 | yes | applies unchanged to both tracks (ADR 0014); applied first from `common.nix` |
 | 0026 | yes, upstream backport | #72713 is not in 21.2.0 (merged to main after the branch), whose `dead_ping()` is the same. Upstream's Umbrella backport #73167 (open, tracker 82189, commits 774d70a20aab and 32fea4b82fbb, unchanged in `patches/umbrella/`) applies with no offset; its code hunks equal Tentacle's, the test_election.cc include context differs, so the Tentacle file does not apply without fuzz |
 | 0030 | yes | `config_notify()` and the serve loop are the same in 21.2.0 (offsets only; the hunk around `config_notify()` keeps 21.2.0's different next method out of its context), so the same file applies with no fuzz |
+| 0031 | yes, upstream backport | Umbrella only: #71980 (merged on `umbrella` after 21.2.0). The coroutine path of CLS ops on `allow_ec_optimizations` pools is new in 21.x; our CephFS archive data pool has the flag. Applies unchanged |
+| 0032 | yes, upstream backport | Umbrella only: #71983 (merged on `umbrella` after 21.2.0); the Objecter's split ops are new in 21.x. Applies unchanged |
+| 0033 | yes, upstream backport | Umbrella only: #73231 (merged on `umbrella` after 21.2.0) fixes cf54988c504, which 21.2.0 has and 20.2.5 lacks: `ok-to-stop` and cephadm's upgrade batches could stop OSDs that hold PGs below min_size. Applies unchanged |
+| 0034 | yes, upstream backport | Umbrella only here: #71594 (merged on `umbrella` after 21.2.0, four commits in order). The BlueFS bug exists since v19 and upstream's `tentacle` branch has the fix after 20.2.5; carrying it on Tentacle too is a separate decision. Applies unchanged |
+
+The other fixes on upstream's `umbrella` branch after 21.2.0 (216 commits, reviewed 2026-12-16) are not carried: they
+touch paths we do not use or that 21.2.0 does not reach for us (RGW, NVMe-oF, dashboard, the read balancer's
+upmap-read mode, the EC omap journal that CephFS data does not use, MDS rejoin with a missing dirfrag, the mon `osd
+new` ack race whose cause 53ea121 is not in 21.2.0), or they only clean up. A 21.2.1 release brings them.
 
 Rules:
 

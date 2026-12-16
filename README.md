@@ -25,7 +25,8 @@ Work in progress. Decisions are in [`docs/adr/`](docs/adr). The ceph-csi counter
   `.#test-pg-split-race` (PG splits under OSD out/in, restarts and pool deletion) runs on demand only.
 - `tests/cephadm.sh`: a cephadm cluster on the image, the functional checks on real mounts.
 - Upgrades: upstream v20.2.5 to ours (`upgrade.sh`), ours Tentacle to Umbrella (`migrate`), and the same between
-  upstream's images (`migrate-control`) as the reference.
+  upstream's images (`migrate-control`) as the reference; the data written before (an EC pool, an optimized EC pool,
+  RBD, CephFS, NFS) is read back after.
 - CPU negative control: upstream's image is refused on an Ivy Bridge CPU model and runs on Haswell; ours runs on both.
 - ceph-csi's acceptance e2e on Rook with the image; Trivy: CRITICAL findings with a fix fail the build
   ([ADR 0006](docs/adr/0006-test-strategy.md)).

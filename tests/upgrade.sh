@@ -176,6 +176,12 @@ tbx ceph osd pool set ecpool allow_ec_overwrites true
 head -c 8M /dev/urandom >"$work/ec.in"
 sudo podman cp "$work/ec.in" toolbox:/tmp/ec.in
 tbx rados -p ecpool put obj /tmp/ec.in
+# optimized EC (allow_ec_optimizations, as our CephFS archive data pool): written by the old version, read by the new
+tbx ceph osd pool create ecopt 8 8 erasure ec21 >/dev/null
+tbx ceph osd pool application enable ecopt rados
+tbx ceph osd pool set ecopt allow_ec_overwrites true
+tbx ceph osd pool set ecopt allow_ec_optimizations true
+tbx rados -p ecopt put obj /tmp/ec.in
 # rbd + ext4
 tbx ceph osd pool create rbd 8 >/dev/null
 tbx rbd pool init rbd
@@ -332,6 +338,9 @@ step "after: data intact"
 tbx rados -p ecpool get obj /tmp/ec.out
 sudo podman cp toolbox:/tmp/ec.out "$work/ec.out"
 cmp "$work/ec.in" "$work/ec.out"
+tbx rados -p ecopt get obj /tmp/ecopt.out
+sudo podman cp toolbox:/tmp/ecopt.out "$work/ecopt.out"
+cmp "$work/ec.in" "$work/ecopt.out"
 rbd_mount
 check_files /mnt/rbd "$work/rbd.md5"
 rbd_umount
