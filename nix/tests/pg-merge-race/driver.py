@@ -12,6 +12,7 @@ FIXED = P["expect"] == "fixed"
 assert P["expect"] in ("fixed", "race"), P["expect"]
 CASES = P["cases"] or (["1", "2", "3", "4", "4b", "5"] if FIXED else ["1", "3", "4"])
 OSDS = list(range(P["osds"]))
+CHURN_LOOPS = 2 if P["track"] == "umbrella" else 1
 S = server  # noqa: F821 (the test driver defines the node)
 
 
@@ -351,9 +352,11 @@ def case_2():
     quiet = merge_time("msq", 16)
     wait_clean("msq")
     S.succeed(
-        # one loop per pool: a CLI call takes ~0.7 s, one loop alone makes ~1.3 epochs/s
-        *[f"systemd-run --setenv=PATH=$PATH --unit=churn-{p} bash -c 'i=0; while :; do "
-          f"ceph osd pool mksnap {p} s$i; ceph osd pool rmsnap {p} s$i; i=$((i+1)); done'" for p in ("ms", "msq")],
+        # one loop per pool: a CLI call takes ~0.7 s, one loop alone makes ~1.3 epochs/s. Umbrella's CLI is slower (1.05
+        # epochs/s with one loop per pool, run 49688044380): two loops per pool there
+        *[f"systemd-run --setenv=PATH=$PATH --unit=churn-{p}-{n} bash -c 'i=0; while :; do "
+          f"ceph osd pool mksnap {p} s{n}-$i; ceph osd pool rmsnap {p} s{n}-$i; i=$((i+1)); done'"
+          for p in ("ms", "msq") for n in range(CHURN_LOOPS)],
         "systemd-run --setenv=PATH=$PATH --unit=writes bash -c 'for k in 1 2 3 4; do "
         "(while :; do rados -p ms put o$((RANDOM % 100)) /tmp/obj16384; done) & done; wait'",
     )
@@ -361,7 +364,7 @@ def case_2():
     time.sleep(20)
     rate = (dump()["epoch"] - e0) / 20
     busy = merge_time("ms", 16)
-    S.succeed("systemctl stop churn-ms churn-msq writes")
+    S.succeed("systemctl stop 'churn-*' writes")
     wait_clean("ms")
     backoffs_seen = log_count("premerge needs backfill") - b0
     result("2", quiet_s=round(quiet), busy_s=round(busy), epochs_per_s=round(rate, 2), backoffs=backoffs_seen)
