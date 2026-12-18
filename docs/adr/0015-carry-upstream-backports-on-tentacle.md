@@ -26,8 +26,9 @@ the build (the store path of a patch is its content and base name).
 - Both: `mgrPrometheusFixes` (0030), after `cephadmUpgradeFixes`, the same file on both tracks.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
-- Both, last: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own section
-  below.
+- Both, after it: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own
+  section below.
+- Both, last: `splitRaceFixes` (0036), the same file on both tracks; its rows are in their own section below.
 
 The Tentacle tables follow (the patches carried from upstream, then our own); the Umbrella table is further down.
 
@@ -155,6 +156,21 @@ unpatched runs 49319892547 and 49353275794 (the final test; `expect = "race"`, m
 | Patch | Umbrella | Why |
 |---|---|---|
 | 0027, 0028, 0029 | yes | `adjust_pgs`, the premerge code of `PeeringState` and `OSDService`'s merge bookkeeping are the same in 21.2.0 (offsets only; `assert` vs `ceph_assert` lines are outside the hunks), so the same files apply with no fuzz. The VM test runs on both tracks (`test-pg-merge-race-umbrella`) |
+
+The PG-split race fix, list `splitRaceFixes`, applied last on both tracks. An OSD aborted once in vm-tests (Umbrella,
+run 49305582292: `FAILED ceph_assert(p != pg_slots.end())` in `register_and_wake_split_child` from `_finish_splits`, a
+fresh OSD taking PG creates by peering while the autoscaler split a new pool to 256). Upstream has the same code on
+main, `umbrella` and `tentacle` and no fix (tracker 56770, open; 36304, 54589). The patch carries a test hook,
+`osd_debug_shard_map_advance_delay` (dev, default 0): not a feature switch, only the VM test sets it. Tested by
+`test-pg-split-race` (both tracks, in vm-tests): RESULTS.
+
+| Patch | Upstream | Why |
+| --- | --- | --- |
+| `0036-osd-prime-split-children-of-pgs-created-during-a-map-change` | own; tracker 56770 (open, no fix); not filed (owner decision) | `OSD::consume_map()` primes the split children of the PGs it finds in the shards and only then advances the shard maps; a PG created in between by a peering message (on the old shard map) never had its children primed, and its split aborted the OSD. Now the create site identifies the children up to the published map and primes every shard as of it, under the new PG's lock. Test: `test-pg-split-race` with the delay hook (fails on an assert, and if the fix never primed a child in the window). Drop when upstream fixes the race in a release of the track |
+
+| Patch | Umbrella | Why |
+|---|---|---|
+| 0036 | yes | `consume_map()`, `prime_splits()` and the create path of `_process()` are the same in 21.2.0 (offsets only), so the same file applies with no fuzz; the VM test runs on both tracks (`test-pg-split-race-umbrella`) |
 
 ## Consequences
 

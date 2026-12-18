@@ -1,9 +1,9 @@
 # Slow NixOS VM tests (outside `nix flake check`): the negative control (upstream's image fails on a CPU without
 # AVX2, ours runs) and the cephadm host module with our image on such a CPU, on two nodes (about 42 to 52 minutes), the
-# PG-merge race and the optimized EC pool, for both Ceph tracks, plus the CephFS stat stall test (tentacle only). Ceph
-# comes from the ceph-build action (ADR 0011). A dispatch can pick other tests and repeat them (e.g. on a branch:
-# `gh workflow run vm-tests --ref BRANCH -f tests="test-pg-split-race:tentacle" -f repeat=4`); the release gate counts
-# only push runs.
+# PG-merge race, the PG-split race and the optimized EC pool, for both Ceph tracks, plus the CephFS stat stall test
+# (tentacle only). Ceph comes from the ceph-build action (ADR 0011). A dispatch can pick other tests and repeat them
+# (e.g. on a branch: `gh workflow run vm-tests --ref BRANCH -f tests="test-pg-split-race:tentacle" -f repeat=4`); the
+# release gate counts only push runs.
 name: vm-tests
 run-name: "vm-tests${{ inputs.tests && format(' {0} x{1}', inputs.tests, inputs.repeat) || '' }}"
 on:
@@ -50,11 +50,13 @@ jobs:
         # test:track. About 15 minutes: test-cephfs-stat-stall fails if the MDS stalls a stat (patch 0019); one track
         # suffices, the MDS code is shared. About 30 minutes: test-pg-merge-race, the PG-merge race and its fix (0027-0029,
         # ADR 0020). test-ec-optimized: an EC pool with allow_ec_optimizations (data, snapshot trim, CLS, deep scrub).
+        # About 25 minutes: test-pg-split-race, the _finish_splits abort and its fix (0036).
         run: |
           default="test-ceph-cpu:tentacle test-ceph-client:tentacle test-ceph-host:tentacle
             test-cephfs-stat-stall:tentacle test-pg-merge-race:tentacle test-ec-optimized:tentacle
+            test-pg-split-race:tentacle
             test-ceph-cpu-umbrella:umbrella test-ceph-client-umbrella:umbrella test-ceph-host-umbrella:umbrella
-            test-pg-merge-race-umbrella:umbrella test-ec-optimized-umbrella:umbrella"
+            test-pg-merge-race-umbrella:umbrella test-ec-optimized-umbrella:umbrella test-pg-split-race-umbrella:umbrella"
           include=$(jq -cn --arg t "${TESTS:-$default}" --argjson n "$REPEAT" '
             [$t | splits("\\s+") | select(length > 0) | split(":") as [$test, $track]
              | range($n) as $i | {test: $test, track: $track, run: ($i + 1)}]')

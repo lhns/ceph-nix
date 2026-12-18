@@ -29,9 +29,10 @@
       appliedPatches = ceph: map toString (builtins.filter builtins.isPath ceph.src.patches);
 
       # the abort's dump then holds the OSD's recent debug_osd 10 lines (slot priming, split children)
+      # the in-memory log is dumped with an abort; the delayed OSD of a cycle runs at 1/20
       splitRaceConf = ''
         debug_osd = 0/10
-        log_max_recent = 20000
+        log_max_recent = 100000
       '';
     in
     {
@@ -79,13 +80,17 @@
           driver = ./nix/tests/ec-optimized/driver.py;
           files."workload.py" = ./nix/tests/ec-optimized/workload.py;
         };
-        # Reproduction attempt of the _finish_splits abort (pg_slots assert); on demand (vm-tests dispatch inputs).
+        # The _finish_splits abort (pg_slots assert) and its fix, patch 0036: the OSD that comes back in each cycle sleeps
+        # `delay` seconds between priming split children and advancing its shard maps (jobs of vm-tests).
         test-pg-split-race = import ./nix/tests/osd-cluster.nix {
           inherit pkgs self;
           name = "pg-split-race";
           driver = ./nix/tests/pg-split-race/driver.py;
           osds = 5;
-          params.cycles = 12;
+          params = {
+            cycles = 12;
+            delay = 1.0;
+          };
           extraConf = splitRaceConf;
         };
         test-pg-split-race-umbrella = import ./nix/tests/osd-cluster.nix {
@@ -94,7 +99,10 @@
           name = "pg-split-race";
           driver = ./nix/tests/pg-split-race/driver.py;
           osds = 5;
-          params.cycles = 12;
+          params = {
+            cycles = 12;
+            delay = 1.0;
+          };
           extraConf = splitRaceConf;
         };
         # The host's CLI tools (client.enable), per track; needs the Ceph build like the others, but boots one small VM.

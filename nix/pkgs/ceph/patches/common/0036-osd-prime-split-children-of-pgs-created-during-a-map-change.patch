@@ -1,0 +1,110 @@
+# osd: a PG created by a peering message while the OSD consumes a split epoch gets its split children primed up to
+# the published map, so _finish_splits() finds their slots.
+# Own patch. Tracker https://tracker.ceph.com/issues/56770 (open, no fix; same assert, also 36304 and 54589); upstream
+# main, umbrella and tentacle have the same code (2026-12-18). Not filed upstream (owner decision).
+# Why: OSD::consume_map() publishes the map, scans the PGs of every shard for split children and primes their slots,
+# and only then advances the shard maps. A PG created in between by _process() (from a peering message, on the old
+# shard map) was missed by that scan and identified its children only up to the old shard map; when it advanced and
+# split, OSDShard::register_and_wake_split_child() found no slot: `FAILED ceph_assert(p != pg_slots.end())`, an OSD
+# abort. Seen once in vm-tests (Umbrella, a fresh OSD taking PG creates while the autoscaler split a new pool to 256).
+# The comment in OSDShard::prime_splits() assumes a slower shard identifies the children when its map advances, but
+# OSDShard::consume_map() identifies nothing.
+# Change: at the create site in _process() the children are identified up to the newer of the published map (read
+# under the shard lock) and the shard map, and every shard is primed as of that map. The PG stays locked until then
+# and cannot advance past its shard's map, so it cannot split first; a slot primed twice for the same epoch is a set
+# insert. The asserts stay. Logged at level 1 when a child beyond the shard map is primed ("priming split child").
+# Test hook: osd_debug_shard_map_advance_delay (dev, default 0, seconds) sleeps in consume_map() between the priming
+# and the shard map advance; only the VM test sets it.
+# Test: the VM test nix/tests/pg-split-race (test-pg-split-race, both tracks) sets the delay on the OSD that comes back
+# in and fails on an OSD assert, and with the delay unless the fix's log line shows a primed child. Without the fix
+# (delay only) it asserts: see ADR 0015.
+# Drop when: upstream fixes the race in a release of the track.
+# Conflicts: applies with `patch -p1 -F0` to v20.2.5 and v21.2.0 after the other patches (offsets only).
+
+diff --git a/src/common/options/osd.yaml.in b/src/common/options/osd.yaml.in
+--- a/src/common/options/osd.yaml.in
++++ b/src/common/options/osd.yaml.in
+@@ -907,6 +907,13 @@ options:
+   level: dev
+   default: false
+   with_legacy: true
++- name: osd_debug_shard_map_advance_delay
++  type: float
++  level: dev
++  desc: Seconds to sleep in OSD::consume_map between priming the split children and advancing the shard maps
++  long_desc: Test hook only. Widens the window in which a PG created by a peering message on the old shard map can miss
++    the priming of its split children (the _finish_splits pg_slots assert).
++  default: 0
+ # shutdown the OSD if stuatus flipping more than max_markdown_count times in recent max_markdown_period seconds
+ - name: osd_max_markdown_period
+   type: int
+diff --git a/src/osd/OSD.cc b/src/osd/OSD.cc
+--- a/src/osd/OSD.cc
++++ b/src/osd/OSD.cc
+@@ -9263,6 +9263,18 @@ void OSD::consume_map()
+ 
+   service.prune_pg_created();
+ 
++  // test hook: widen the window between the priming above and the shard
++  // map advance below, in which _process() can still create PGs on the
++  // old shard map.
++  if (double delay = cct->_conf.get_val<double>(
++	"osd_debug_shard_map_advance_delay"); delay > 0) {
++    dout(1) << __func__ << " " << osdmap->get_epoch()
++	    << " delaying the shard map advance by " << delay << "s" << dendl;
++    utime_t t;
++    t.set_from_double(delay);
++    t.sleep();
++  }
++
+   unsigned pushes_to_free = 0;
+   for (auto& shard : shards) {
+     shard->consume_map(osdmap, &pushes_to_free);
+@@ -11321,6 +11333,7 @@ void OSD::ShardedOpWQ::_process(uint32_t thread_index, uint32_t shard_index, hea
+   dout(20) << __func__ << " " << qi << " pg " << pg << dendl;
+   set<pair<spg_t,epoch_t>> new_children;
+   OSDMapRef osdmap;
++  OSDMapRef split_map;  // new_children are identified up to this map
+ 
+   while (!pg) {
+     // should this pg shard exist on this osd in this (or a later) epoch?
+@@ -11356,9 +11369,28 @@ void OSD::ShardedOpWQ::_process(uint32_t thread_index, uint32_t shard_index, hea
+ 	      sdata->_attach_pg(slot, pg.get());
+ 	      sdata->_wake_pg_slot(token, slot);
+ 
+-	      // identify split children between create epoch and shard epoch.
++	      // identify split children between create epoch and the published
++	      // epoch.  OSD::consume_map() publishes a map, primes the split
++	      // children of the pgs in the shards, and only then advances the
++	      // shard maps; a pg created here on the old shard map in between
++	      // was missed by that pass, and without its slots primed here
++	      // _finish_splits() asserts when it splits.  The pg stays locked
++	      // until every shard is primed and cannot advance past the shard
++	      // map, so it cannot split before.
++	      split_map = osd->service.get_osdmap();
++	      if (!split_map || split_map->get_epoch() < osdmap->get_epoch()) {
++		split_map = osdmap;
++	      }
+ 	      osd->service.identify_splits_and_merges(
+-		pg->get_osdmap(), osdmap, pg->pg_id, &new_children, nullptr);
++		pg->get_osdmap(), split_map, pg->pg_id, &new_children, nullptr);
++	      for (auto& [child, epoch] : new_children) {
++		if (epoch > osdmap->get_epoch()) {
++		  dout(1) << __func__ << " " << token << " created on shard e"
++			  << osdmap->get_epoch() << ", priming split child "
++			  << child << " of e" << epoch << " (published e"
++			  << split_map->get_epoch() << ")" << dendl;
++		}
++	      }
+ 	      sdata->_prime_splits(&new_children);
+ 	      // distribute remaining split children to other shards below!
+ 	      break;
+@@ -11416,7 +11448,7 @@ void OSD::ShardedOpWQ::_process(uint32_t thread_index, uint32_t shard_index, hea
+ 
+   if (!new_children.empty()) {
+     for (auto shard : osd->shards) {
+-      shard->prime_splits(osdmap, &new_children);
++      shard->prime_splits(split_map, &new_children);
+     }
+     ceph_assert(new_children.empty());
+   }
