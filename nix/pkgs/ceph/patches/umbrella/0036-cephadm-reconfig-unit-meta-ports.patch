@@ -258,7 +258,7 @@ diff --git a/src/cephadm/tests/test_deploy.py b/src/cephadm/tests/test_deploy.py
 +        ctx.tcp_ports = tcp_ports
 +        ctx.config_blobs = {
 +            'pool': 'foo',
-+            'files': {'ganesha.conf': 'FAKE'},
++            'files': {'ganesha.conf': 'FAKE', 'idmap.conf': 'FAKE'},
 +            'config': 'BALONEY',
 +            'keyring': 'BUNKUS',
 +        }

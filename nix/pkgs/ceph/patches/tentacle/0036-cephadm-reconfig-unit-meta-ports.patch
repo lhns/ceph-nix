@@ -139,7 +139,7 @@ index 8e584d0..5edd49a 100644
 +        ctx.tcp_ports = tcp_ports
 +        ctx.config_blobs = {
 +            'pool': 'foo',
-+            'files': {'ganesha.conf': 'FAKE'},
++            'files': {'ganesha.conf': 'FAKE', 'idmap.conf': 'FAKE'},
 +            'config': 'BALONEY',
 +            'keyring': 'BUNKUS',
 +        }
