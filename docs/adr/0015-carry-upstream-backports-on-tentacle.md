@@ -19,9 +19,9 @@ the build (the store path of a patch is its content and base name).
 
 - Tentacle: `tentacleBackports` (0001-0005, 0018-0023, 0026 and 0034, the upstream fixes; 0006-0012 and 0024 own), `deviceLightPatches` (0013,
   0014) and `cephadmUpgradeFixes` (0015-0017).
-- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024, 0026 and 0031-0034, what 21.2.0 still lacks, with the
-  variants in `patches/umbrella/`; 0031-0033 are Umbrella-only fixes from upstream's `umbrella` branch, 0034 is the
-  Umbrella file of the BlueFS fix Tentacle carries too), then the same
+- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024, 0026 and 0031-0035, what 21.2.0 still lacks, with the
+  variants in `patches/umbrella/`; 0031-0033 and 0035 are Umbrella-only fixes from upstream's `umbrella` branch, 0034
+  is the Umbrella file of the BlueFS fix Tentacle carries too), then the same
   `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
 - Both: `mgrPrometheusFixes` (0030), after `cephadmUpgradeFixes`, the same file on both tracks.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
@@ -101,8 +101,10 @@ Umbrella (21.2.0), per patch:
 | 0032 | yes, upstream backport | Umbrella only: #71983 (merged on `umbrella` after 21.2.0); the Objecter's split ops are new in 21.x. Applies unchanged |
 | 0033 | yes, upstream backport | Umbrella only: #73231 (merged on `umbrella` after 21.2.0) fixes cf54988c504, which 21.2.0 has and 20.2.5 lacks: `ok-to-stop` and cephadm's upgrade batches could stop OSDs that hold PGs below min_size. Applies unchanged |
 | 0034 | yes, upstream backport, variant | #71594 (merged on `umbrella` after 21.2.0, four commits in order); Tentacle carries the same fix from its own backport #71593 (`patches/tentacle/`), since the Umbrella file does not apply to 20.2.5. Applies unchanged |
+| 0035 | yes, upstream backport, variant | Umbrella only: not present in 20.2.5. #72063 (Umbrella backport of main's ef640b202c69, merged on `umbrella` after 21.2.0; commit 382765ee2c5, tracker 77242) fixes d3f3bcbcf42, which made the TLS fields dependencies of mgmt-gateway and oauth2-proxy in 21.2.0: `generate_config()` stored the deps without the spec, so the serve loop reconfigured mgmt-gateway every cycle and an upgrade pass that reaches it never completed. 20.2.5's `get_dependencies()` has no TLS deps. Code hunks unchanged; the test's import hunk is ported (0007 and 0022 already add `import pytest` and a cephadmservice import). Applies after 0006-0008 and 0022 |
 
-The other fixes on upstream's `umbrella` branch after 21.2.0 (216 commits, reviewed 2026-12-16) are not carried: they
+The other fixes on upstream's `umbrella` branch after 21.2.0 (216 commits, reviewed 2026-12-16; 0035 was missed there and
+added on 2026-12-18 after a test upgrade with mgmt-gateway hit its loop) are not carried: they
 touch paths we do not use or that 21.2.0 does not reach for us (RGW, NVMe-oF, dashboard, the read balancer's
 upmap-read mode, the EC omap journal that CephFS data does not use, MDS rejoin with a missing dirfrag, the mon `osd
 new` ack race whose cause 53ea121 is not in 21.2.0), or they only clean up. A 21.2.1 release brings them.
@@ -116,7 +118,7 @@ Rules:
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 brings none; 0005's is a
   teuthology test, not run here). CI builds with `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run.
   The `cephadm-pytest` job (ceph-nix #42) runs the cephadm and mgr cephadm unit tests on the patched source: the tests
-  of 0002, 0003, 0006-0011, 0015-0017, 0022-0024 and 0030 (`tests/test_prometheus_engine_restart.py`), the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
+  of 0002, 0003, 0006-0011, 0015-0017, 0022-0024, 0030 (`tests/test_prometheus_engine_restart.py`) and 0035, the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
   0014's two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by
   the ceph-host VM test) are not run by it. The functional tests (`tests/cephadm.sh`, VM tests) deploy with the patched
   cephadm and run OSDs with the patched code.

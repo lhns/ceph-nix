@@ -1,0 +1,157 @@
+# mgr/cephadm: mgmt-gateway and oauth2-proxy store their dependencies with the service spec, so the stored deps match
+# the ones the serve loop compares them with and the daemons are no longer reconfigured in a loop.
+# Upstream: ceph/ceph#72063 (Umbrella backport, merged 2026-10-28, after 21.2.0), commit 382765ee2c5 (cherry-pick of
+# main's ef640b202c69); code hunks unchanged, the test's import hunk ported. Tracker: https://tracker.ceph.com/issues/77242.
+# Why: 21.2.0 made the TLS fields (`certificate_source: ...`) dependencies of mgmt-gateway and oauth2-proxy
+# (d3f3bcbcf42). The serve loop computes them with the spec, `generate_config()` stored them without it, so every serve
+# loop wanted a reconfig ("Reconfigure wanted mgmt-gateway ... diff {'certificate_source: cephadm-signed'}"): nginx is
+# reconfigured every 30-60 s from the first 21.2 mgr on, and an upgrade pass that reaches mgmt-gateway redeploys it
+# forever and never completes. Umbrella only: not present in 20.2.5 (its get_dependencies() has no TLS deps).
+# Test: test_tls_dependencies_match_reconciliation in tests/services/test_mgmt_gateway.py (cephadm-pytest job, ADR 0015).
+# Umbrella variant: the upstream test import hunk does not apply to 21.2.0 after 0007 and 0022 (`import pytest` and the
+# cephadmservice import are already there), so CertificateSource and CephadmDaemonDeploySpec are imported by hand; the
+# rest is unchanged (offsets only). Applies after 0006-0008 and 0022.
+# Drop when: a 21.2.x release contains #72063.
+
+From 382765ee2c508e940129ce40fda9a2e6e6d943d7 Mon Sep 17 00:00:00 2001
+From: Yael Azulay <yaelazulay@redhat.com>
+Date: Thu, 9 Jul 2026 15:44:38 +0300
+Subject: [PATCH] mgr/cephadm: pass svc_spec when persisting mgmt-gateway deps
+
+generate_config() called get_dependencies() without the service spec,
+so last_deps omitted TLS deps like certificate_source while
+_check_daemons() always included them. That mismatch caused an endless
+reconfigure loop for mgmt-gateway and oauth2-proxy.
+
+Pass svc_spec into get_dependencies() via sorted_dependencies() in both
+generate_config() paths so persisted and reconciled deps match.
+
+* mgmt_gateway.py / oauth2_proxy.py: use sorted_dependencies(..., svc_spec, ...)
+* test_mgmt_gateway.py: assert generate_config deps match reconcile deps
+
+Fixes: https://tracker.ceph.com/issues/77242
+Signed-off-by: Yael Azulay <yazulay@redhat.com>
+(cherry picked from commit ef640b202c69cb6b6c521739e750aafd3a04a83d)
+
+Ported to 21.2.0 (ceph-nix): the test import hunk does not apply there (`import pytest` and a cephadmservice import
+exist already), so CertificateSource and CephadmDaemonDeploySpec are imported by hand; the other hunks are unchanged.
+---
+ .../mgr/cephadm/services/mgmt_gateway.py      |  2 +-
+ .../mgr/cephadm/services/oauth2_proxy.py      |  2 +-
+ .../tests/services/test_mgmt_gateway.py       | 69 ++++++++++++++++++-
+ 3 files changed, 70 insertions(+), 3 deletions(-)
+
+diff --git a/src/pybind/mgr/cephadm/services/mgmt_gateway.py b/src/pybind/mgr/cephadm/services/mgmt_gateway.py
+index 801a76b281e5..02e51aaa0ce6 100644
+--- a/src/pybind/mgr/cephadm/services/mgmt_gateway.py
++++ b/src/pybind/mgr/cephadm/services/mgmt_gateway.py
+@@ -147,7 +147,7 @@ def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[st
+             daemon_config["files"]["nginx.crt"] = tls_pair.cert
+             daemon_config["files"]["nginx.key"] = tls_pair.key
+ 
+-        return daemon_config, sorted(MgmtGatewayService.get_dependencies(self.mgr))
++        return daemon_config, self.sorted_dependencies(self.mgr, svc_spec, daemon_spec.daemon_type)
+ 
+     def post_remove(self, daemon: DaemonDescription, is_failed_deploy: bool) -> None:
+         """
+diff --git a/src/pybind/mgr/cephadm/services/oauth2_proxy.py b/src/pybind/mgr/cephadm/services/oauth2_proxy.py
+index 3cc74f952383..0505239d236d 100644
+--- a/src/pybind/mgr/cephadm/services/oauth2_proxy.py
++++ b/src/pybind/mgr/cephadm/services/oauth2_proxy.py
+@@ -83,7 +83,7 @@ def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[st
+             }
+         }
+ 
+-        return daemon_config, sorted(OAuth2ProxyService.get_dependencies(self.mgr))
++        return daemon_config, self.sorted_dependencies(self.mgr, svc_spec, daemon_spec.daemon_type)
+ 
+     def post_remove(self, daemon: DaemonDescription, is_failed_deploy: bool) -> None:
+         """
+diff --git a/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py b/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py
+--- a/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py
++++ b/src/pybind/mgr/cephadm/tests/services/test_mgmt_gateway.py
+@@ -8,9 +8,11 @@
+ 
+ from cephadm.module import CephadmOrchestrator
+ from ceph.deployment.service_spec import (
++    CertificateSource,
+     MgmtGatewaySpec,
+-    OAuth2ProxySpec
++    OAuth2ProxySpec,
+ )
++from cephadm.services.cephadmservice import CephadmDaemonDeploySpec
+ from cephadm.services.service_registry import service_registry
+ from cephadm.services.cephadmservice import get_dashboard_endpoints
+ from cephadm.tests.fixtures import with_host, with_service, async_side_effect
+@@ -858,6 +860,71 @@
+                     use_current_daemon_image=False,
+                 )
+ 
++    @pytest.mark.parametrize(
++        "service_type",
++        [
++            "mgmt-gateway",
++            "oauth2-proxy",
++        ],
++    )
++    @patch("cephadm.serve.CephadmServe._run_cephadm")
++    @patch("cephadm.services.cephadmservice.CephadmService.get_certificates",
++           lambda instance, dspec, ips=None: TLSCredentials(ceph_generated_cert, ceph_generated_key))
++    @patch("cephadm.services.oauth2_proxy.OAuth2ProxyService.get_certificates",
++           lambda instance, dspec, ips=None: TLSCredentials(ceph_generated_cert, ceph_generated_key))
++    @patch("cephadm.services.mgmt_gateway.MgmtGatewayService.get_self_signed_certificates_with_label",
++           lambda instance, svc_spec, dspec, label, ip: TLSCredentials(ceph_generated_cert, ceph_generated_key))
++    @patch('cephadm.cert_mgr.CertMgr.get_root_ca', lambda instance: cephadm_root_ca)
++    @patch("cephadm.services.mgmt_gateway.get_dashboard_endpoints",
++           lambda _: (["ceph-node-2:8443"], "https"))
++    def test_tls_dependencies_match_reconciliation(
++        self,
++        _run_cephadm,
++        service_type,
++        cephadm_module: CephadmOrchestrator,
++    ):
++        """
++        generate_config() deps (persisted as last_deps) must match
++        sorted_dependencies() (used by reconcile), including TLS deps
++        such as certificate_source.
++        """
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++        cert_source = CertificateSource.CEPHADM_SIGNED.value
++
++        if service_type == 'mgmt-gateway':
++            spec = MgmtGatewaySpec(certificate_source=cert_source)
++        else:
++            spec = OAuth2ProxySpec(
++                provider_display_name='my_idp_provider',
++                client_id='my_client_id',
++                client_secret='my_client_secret',
++                oidc_issuer_url='http://192.168.10.10:8888/dex',
++                cookie_secret='kbAEM9opAmuHskQvt0AW8oeJRaOM2BYy5Loba0kZ0SQ=',
++                redirect_url='https://ceph-node:5555/oauth2/callback',
++                certificate_source=cert_source,
++            )
++
++        with with_host(cephadm_module, 'ceph-node'):
++            with with_service(cephadm_module, spec):
++                service = service_registry.get_service(service_type)
++                svc_spec = cephadm_module.spec_store[spec.service_name()].spec
++                daemon_spec = CephadmDaemonDeploySpec(
++                    host='ceph-node',
++                    daemon_id='ceph-node',
++                    service_name=spec.service_name(),
++                    daemon_type=service_type,
++                )
++
++                _, generated_deps = service.generate_config(daemon_spec)
++                expected_deps = service.sorted_dependencies(
++                    cephadm_module,
++                    svc_spec,
++                    daemon_spec.daemon_type,
++                )
++
++                assert generated_deps == expected_deps
++                assert f'certificate_source: {cert_source}' in generated_deps
++
+     @patch("cephadm.serve.CephadmServe._run_cephadm")
+     def test_mgmt_gateway_default_port_is_443_when_unspecified(
+         self,
