@@ -8,7 +8,8 @@
 # one OSD is restarted (PGs loaded from disk), another comes back in just before the split to 256 (PGs instantiated on
 # it by peering), snapshots on a side pool add osdmap epochs, and the previous cycle's pool is deleted (PG removal).
 # The OSD that comes back in runs with the test hook osd_debug_shard_map_advance_delay (`delay` seconds, 0036), which
-# widens the window so that its PG creates land in it, and at debug_osd 1/20 (the fix logs at 1). After `cycles`
+# widens the window so that its PG creates land in it, with its in-memory log at debug_osd 20 (all OSDs log level 1,
+# where the fix logs, to the file). After `cycles`
 # cycles the test fails if any OSD asserted (the in-memory log is dumped with an abort, so a hit shows the create and
 # the priming), and with a delay also if the fix never primed a child beyond the shard map (the window was not hit).
 import random
@@ -48,14 +49,16 @@ def window_hits():
 
 
 def delay_on(o):
-    for k, v in [("osd_debug_shard_map_advance_delay", DELAY), ("debug_osd", "1/20")]:
-        S.succeed(f"ceph config set osd.{o} {k} {v}")
+    # debug_osd by tell: ceph.conf's value would win over the mon's config database
+    S.succeed(f"ceph config set osd.{o} osd_debug_shard_map_advance_delay {DELAY}",
+              f"ceph tell osd.{o} config set debug_osd 1/20")
     wait(lambda: float(S.succeed(f"ceph tell osd.{o} config get osd_debug_shard_map_advance_delay -f json"
                                  " | grep -o '[0-9.]*'")) == DELAY, f"the delay on osd.{o}", 60)
 
 
 def delay_off(o):
-    S.succeed(f"ceph config rm osd.{o} osd_debug_shard_map_advance_delay", f"ceph config rm osd.{o} debug_osd")
+    S.succeed(f"ceph config rm osd.{o} osd_debug_shard_map_advance_delay",
+              f"ceph tell osd.{o} config set debug_osd 1/10")
 
 
 def mgr_stop():

@@ -29,9 +29,9 @@
       appliedPatches = ceph: map toString (builtins.filter builtins.isPath ceph.src.patches);
 
       # the abort's dump then holds the OSD's recent debug_osd 10 lines (slot priming, split children)
-      # the in-memory log is dumped with an abort; the delayed OSD of a cycle runs at 1/20
+      # the in-memory log is dumped with an abort; the delayed OSD of a cycle runs at 1/20; 0036 logs at 1
       splitRaceConf = ''
-        debug_osd = 0/10
+        debug_osd = 1/10
         log_max_recent = 100000
       '';
     in
