@@ -89,6 +89,7 @@
           osds = 5;
           params = {
             cycles = 12;
+            merge_cycles = 4;
             delay = 1.0;
           };
           extraConf = splitRaceConf;
@@ -101,6 +102,7 @@
           osds = 5;
           params = {
             cycles = 12;
+            merge_cycles = 4;
             delay = 1.0;
           };
           extraConf = splitRaceConf;
