@@ -77,7 +77,7 @@ tests/services/test_mgr.py, so the tests are in the new tests/test_mgr_ports.py.
 src/cephadm/tests/test_deploy.py (upstream has none).
 ---
  src/cephadm/cephadm.py                        | 13 ++++
- src/cephadm/tests/test_deploy.py              | 34 +++++++++
+ src/cephadm/tests/test_deploy.py              | 35 +++++++++
  src/pybind/mgr/cephadm/serve.py               |  8 +++
  .../mgr/cephadm/services/cephadmservice.py    | 45 ++++++++----
  .../mgr/cephadm/tests/test_mgr_ports.py       | 71 +++++++++++++++++++
@@ -117,7 +117,7 @@ index 8e584d0..5edd49a 100644
  import os
  import pathlib
  import unittest
-@@ -651,3 +652,36 @@ def test_deploy_smb_container(cephadm_fs, funkypatch):
+@@ -651,3 +652,37 @@ def test_deploy_smb_container(cephadm_fs, funkypatch):
      assert '-e SAMBA_CONTAINER_ID=smb1' in runfile_lines[-1]
      assert '-e \'SAMBACC_CONFIG=["http://localhost:9876/smb.json"]\'' in runfile_lines[-1]
      assert '--publish' in runfile_lines[-1]
@@ -136,6 +136,7 @@ index 8e584d0..5edd49a 100644
 +        ctx.name = 'nfs.fun'
 +        ctx.image = 'quay.io/ceph/ceph:latest'
 +        ctx.reconfig = reconfig
++        ctx.skip_restart_for_reconfig = False
 +        ctx.tcp_ports = tcp_ports
 +        ctx.config_blobs = {
 +            'pool': 'foo',
