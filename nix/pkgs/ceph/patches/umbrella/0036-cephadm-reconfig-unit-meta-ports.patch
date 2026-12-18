@@ -10,7 +10,9 @@
 # a module's port changes; serve.py updates the cached ports of a reconfigured mgr; prepare_create() reads the ports from
 # the mgr map (`_get_mgr_service_ports`).
 # Test: test_get_dependencies_changes_when_module_enabled in tests/services/test_mgr.py (cephadm-pytest job, ADR 0015);
-# the existing tests of the file are adapted to the mgr map. The unit.meta write has no unit test upstream.
+# the existing tests of the file are adapted to the mgr map. The unit.meta write has no unit test upstream; ours (an
+# addition, not upstream's, the last hunk of this file): test_reconfig_updates_unit_meta_ports in src/cephadm/tests/test_deploy.py
+# deploys with port A, reconfigs with A and B and checks unit.meta; it fails without the cephadm.py hunk.
 # Applies after 0006-0035 and before 0013-0017 (cephadm.py and cephadmservice.py offsets only).
 # Drop when: a 21.2.x release contains #71866.
 
@@ -226,3 +228,48 @@ index 591a79ecc727..6a01a9aee68b 100644
 +        # The difference between deps_before and deps_after is what the serve
 +        # loop detects -- this is what triggers the reconfig
 +        assert deps_before != deps_after
+diff --git a/src/cephadm/tests/test_deploy.py b/src/cephadm/tests/test_deploy.py
+--- a/src/cephadm/tests/test_deploy.py
++++ b/src/cephadm/tests/test_deploy.py
+@@ -1,3 +1,4 @@
++import json
+ import os
+ import pathlib
+ import unittest
+@@ -676,3 +677,36 @@ def test_deploy_smb_container(cephadm_fs, funkypatch):
+     assert '-e SAMBA_CONTAINER_ID=smb1' in runfile_lines[-1]
+     assert '-e \'SAMBACC_CONFIG=["http://localhost:9876/smb.json"]\'' in runfile_lines[-1]
+     assert '--publish' in runfile_lines[-1]
++
++
++def test_reconfig_updates_unit_meta_ports(cephadm_fs, funkypatch):
++    # ceph-nix: a reconfig must record the ports it opens in unit.meta (read
++    # at boot by the firewalld shim of ceph-hosts and by `cephadm ls`)
++    _common_patches(funkypatch)
++    fsid = 'b01dbeef-701d-9abe-0000-e1e5a47004a7'
++    meta_path = f'/var/lib/ceph/{fsid}/nfs.fun/unit.meta'
++
++    def _deploy(ctx, reconfig, tcp_ports):
++        ctx.container_engine = mock_podman()
++        ctx.fsid = fsid
++        ctx.name = 'nfs.fun'
++        ctx.image = 'quay.io/ceph/ceph:latest'
++        ctx.reconfig = reconfig
++        ctx.tcp_ports = tcp_ports
++        ctx.config_blobs = {
++            'pool': 'foo',
++            'files': {'ganesha.conf': 'FAKE'},
++            'config': 'BALONEY',
++            'keyring': 'BUNKUS',
++        }
++        _cephadm._common_deploy(ctx)
++
++    with with_cephadm_ctx([]) as ctx:
++        _deploy(ctx, False, [2049])
++    with open(meta_path) as f:
++        assert json.load(f)['ports'] == [2049]
++
++    with with_cephadm_ctx([]) as ctx:
++        _deploy(ctx, True, [2049, 2050])
++    with open(meta_path) as f:
++        assert json.load(f)['ports'] == [2049, 2050]

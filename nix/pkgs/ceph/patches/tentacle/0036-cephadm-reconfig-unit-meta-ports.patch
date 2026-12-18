@@ -15,8 +15,10 @@
 # the tests of upstream's test_mgr.py (prepare_create replaces the carried-over ports; get_dependencies follows the
 # modules) are in the new tests/test_mgr_ports.py.
 # Test: tests/test_mgr_ports.py (cephadm-pytest job, ADR 0015); without the patch the dependency test fails (no
-# get_dependencies override) and the empty-services test fails (a carried-over discovery port is kept). The unit.meta write has no
-# unit test upstream.
+# get_dependencies override) and the empty-services test fails (a carried-over discovery port is kept). The unit.meta write has
+# no unit test upstream; ours (an addition, not upstream's, in src/cephadm/tests/test_deploy.py):
+# test_reconfig_updates_unit_meta_ports deploys with port A, reconfigs with A and B and checks unit.meta; it fails without
+# the cephadm.py hunk.
 # Applies after 0034 and before 0013-0017.
 # Drop when: a 20.2.x release contains a backport of #69043.
 
@@ -71,13 +73,15 @@ Signed-off-by: Yael Azulay <yazulay@redhat.com>
 
 Ported to 20.2.5 (ceph-nix): the code hunks apply with offsets, except prepare_create(), which also takes
 the replacement of the carried-over ports from #68915 (daa0a2f018, tracker 76564); 20.2.5 has no
-tests/services/test_mgr.py, so the tests are in the new tests/test_mgr_ports.py.
+tests/services/test_mgr.py, so the tests are in the new tests/test_mgr_ports.py. Plus a ceph-nix test of the cephadm.py hunk in
+src/cephadm/tests/test_deploy.py (upstream has none).
 ---
  src/cephadm/cephadm.py                        | 13 ++++
+ src/cephadm/tests/test_deploy.py              | 34 +++++++++
  src/pybind/mgr/cephadm/serve.py               |  8 +++
  .../mgr/cephadm/services/cephadmservice.py    | 45 ++++++++----
  .../mgr/cephadm/tests/test_mgr_ports.py       | 71 +++++++++++++++++++
- 4 files changed, 122 insertions(+), 15 deletions(-)
+ 5 files changed, 156 insertions(+), 15 deletions(-)
  create mode 100644 src/pybind/mgr/cephadm/tests/test_mgr_ports.py
 
 diff --git a/src/cephadm/cephadm.py b/src/cephadm/cephadm.py
@@ -104,6 +108,52 @@ index 6191298..320fed6 100644
  
      if not os.path.exists(data_dir + '/unit.created'):
          with write_new(data_dir + '/unit.created', owner=(uid, gid)) as f:
+diff --git a/src/cephadm/tests/test_deploy.py b/src/cephadm/tests/test_deploy.py
+index 8e584d0..5edd49a 100644
+--- a/src/cephadm/tests/test_deploy.py
++++ b/src/cephadm/tests/test_deploy.py
+@@ -1,3 +1,4 @@
++import json
+ import os
+ import pathlib
+ import unittest
+@@ -651,3 +652,36 @@ def test_deploy_smb_container(cephadm_fs, funkypatch):
+     assert '-e SAMBA_CONTAINER_ID=smb1' in runfile_lines[-1]
+     assert '-e \'SAMBACC_CONFIG=["http://localhost:9876/smb.json"]\'' in runfile_lines[-1]
+     assert '--publish' in runfile_lines[-1]
++
++
++def test_reconfig_updates_unit_meta_ports(cephadm_fs, funkypatch):
++    # ceph-nix: a reconfig must record the ports it opens in unit.meta (read
++    # at boot by the firewalld shim of ceph-hosts and by `cephadm ls`)
++    _common_patches(funkypatch)
++    fsid = 'b01dbeef-701d-9abe-0000-e1e5a47004a7'
++    meta_path = f'/var/lib/ceph/{fsid}/nfs.fun/unit.meta'
++
++    def _deploy(ctx, reconfig, tcp_ports):
++        ctx.container_engine = mock_podman()
++        ctx.fsid = fsid
++        ctx.name = 'nfs.fun'
++        ctx.image = 'quay.io/ceph/ceph:latest'
++        ctx.reconfig = reconfig
++        ctx.tcp_ports = tcp_ports
++        ctx.config_blobs = {
++            'pool': 'foo',
++            'files': {'ganesha.conf': 'FAKE'},
++            'config': 'BALONEY',
++            'keyring': 'BUNKUS',
++        }
++        _cephadm._common_deploy(ctx)
++
++    with with_cephadm_ctx([]) as ctx:
++        _deploy(ctx, False, [2049])
++    with open(meta_path) as f:
++        assert json.load(f)['ports'] == [2049]
++
++    with with_cephadm_ctx([]) as ctx:
++        _deploy(ctx, True, [2049, 2050])
++    with open(meta_path) as f:
++        assert json.load(f)['ports'] == [2049, 2050]
 diff --git a/src/pybind/mgr/cephadm/serve.py b/src/pybind/mgr/cephadm/serve.py
 index f56b7b4..8e6ef4a 100644
 --- a/src/pybind/mgr/cephadm/serve.py
