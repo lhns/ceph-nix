@@ -1,6 +1,6 @@
 # mgr/cephadm, cephadm: a reconfig records the daemon's ports in unit.meta, and the mgr's ports follow its modules.
 # Upstream: ceph/ceph#69043 (main, merged 2026-06-30, commit 1966b0c917; port: no Tentacle backport PR found, 20.2.5 lacks
-# the code around the hunks). Umbrella carries #71866 (its backport). Tracker: https://tracker.ceph.com/issues/76565.
+# the code around the hunks). Umbrella carries #71866 (its backport). Trackers: https://tracker.ceph.com/issues/76565, 76564.
 # Why: `cephadm deploy --reconfig` opened new ports in the firewall but never wrote them to the daemon's
 # /var/lib/ceph/<fsid>/<daemon>/unit.meta (`ports` was written at the first deploy only), and the mgr's ports were not
 # reconfigured when a module (dashboard, prometheus) was enabled or disabled. A host that rebuilds its open ports from
@@ -9,8 +9,9 @@
 # generate_config() that stores them; serve.py updates the cached ports of a reconfigured mgr; prepare_create() reads the
 # ports from the mgr map (`_get_mgr_service_ports`). Ported: the code hunks apply with offsets, except prepare_create(),
 # where 20.2.5 still has `if ports: daemon_spec.ports = ports` and then appends the discovery port to the list rehydrated
-# from the cache (upstream replaced that earlier, tracker 76564); the port takes that replacement ("always replace") with
-# it, or a reconfig would write the discovery port to unit.meta twice. 20.2.5 has no tests/services/ and no test_mgr.py:
+# from the cache (upstream replaced that in #68915, daa0a2f018, tracker 76564, which Umbrella has in 21.2.0); the port takes
+# that replacement ("always replace") with it, or a reconfig with no module port up would write the discovery port to
+# unit.meta twice. 20.2.5 has no tests/services/ and no test_mgr.py:
 # the tests of upstream's test_mgr.py (prepare_create replaces the carried-over ports; get_dependencies follows the
 # modules) are in the new tests/test_mgr_ports.py.
 # Test: tests/test_mgr_ports.py (cephadm-pytest job, ADR 0015); without the patch the dependency test fails (no
@@ -19,23 +20,71 @@
 # Applies after 0034 and before 0013-0017.
 # Drop when: a 20.2.x release contains a backport of #69043.
 
-From: ceph-nix <ceph-nix@users.noreply.github.com>
-Date: Fri, 18 Dec 2026 12:00:00 +0100
-Subject: [PATCH] cephadm: keep mgr ports in sync when modules are
+From 1966b0c91755ab018dd9b43bfbdf72f9405f4761 Mon Sep 17 00:00:00 2001
+From: Yael Azulay <yaelazulay@redhat.com>
+Date: Thu, 21 May 2026 14:38:28 +0300
+Subject: [PATCH] cephadm: keep mgr ports in sync when modules are 
  enabled/disabled
 
-Port of ceph/ceph#69043 (1966b0c917) to 20.2.5.
+ceph orch ps  - was showing stale or incorrect port information for `mgr` daemons after enabling or disabling mgr modules (e.g., dashboard, prometheus).
+This fix ensures the displayed ports always reflect the actual active module endpoints.
 
-A reconfig now updates the ports in the daemon's unit.meta, the mgr
-service stores its module ports as dependencies so the serve loop
-reconfigures it when a module is enabled or disabled, the cached mgr
-ports follow, and prepare_create() reads the ports from the mgr map and
-always replaces the carried-over list.
+Code Fixes:
+-----------
+Changes in src/pybind/mgr/cephadm/services/cephadmservice.py:
+- Extract and refactor _get_mgr_service_ports:
+	The logic for reading active mgr module ports was inline inside prepare_create, using check_mon_command({'prefix': 'mgr services'}). It was extracted into a static helper method and refactored to read directly from mgr.get('mgr_map')['services'] instead -- which is faster and consistent with how get_dependencies reads the same data. The method is now shared by both prepare_create (existing use) and get_dependencies (new use).
+
+- Extract `_get_mgr_service_ports`:
+	The logic for reading active mgr module ports from `mgr_map['services']` was inline inside `prepare_create`. It was extracted into a static helper method so it can be reused by both `prepare_create` (existing use) and `get_dependencies` (new use). Returns the port numbers currently registered by active mgr modules (e.g., `[8443, 9283]`).
+
+-  Override `get_dependencies` in `MgrService`:
+	The base class returns `[]` for all Ceph daemons. The serve loop compares `get_dependencies()` output against `last_deps` (saved after the previous reconfig). If they differ, a reconfig is triggered. By overriding this method in `MgrService`, we make the serve loop aware of mgr port changes. Returns a sorted list such as `['port:8443', 'port:9283', 'sd_port:8765']`.
+
+- Override `generate_config` in `MgrService`:
+	After a reconfig completes, the result of `generate_config` is saved as `last_deps`. The inherited implementation returns `[]` as deps. If `[]` is saved but `get_dependencies` returns `['port:8443', 'sd_port:8765']`, they would always differ, causing an infinite reconfig loop. This override ensures that what is saved as `last_deps` matches what `get_dependencies` will return in the next iteration.
+
+Changes in `src/pybind/mgr/cephadm/serve.py`:
+
+- Update mgr cache on reconfig:
+	The existing logic skipped the cache update for all Ceph daemon reconfigs. A new `elif` branch for mgr reconfigs fetches the existing cached `DaemonDescription`, updates only its `ports` field, and saves it back. This makes `ceph orch ps` reflect the correct ports immediately after a reconfig, without showing a misleading "starting" status.
+
+Changes in `src/cephadm/cephadm.py`:
+
+- Update `unit.meta` on reconfig:
+	`unit.meta` is a per-daemon file on the host that stores metadata including ports.  It is read periodically by `cephadm ls` and fed back into the orchestrator cache. Previously it was only written on initial deployment, so every periodic cache refresh would overwrite the corrected ports with stale data from `unit.meta`. This change updates the `ports` field in `unit.meta` during reconfig, ensuring the cache refresh confirms the correct state rather than reverting it.
+
+Changes to src/pybind/mgr/cephadm/tests/services/test_mgr.py:
+
+- Updated _prepare helper:
+	The original mocked check_mon_command to feed services data to prepare_create. Since our _get_mgr_service_ports now reads from mgr.get('mgr_map') instead of check_mon_command, the mock was replaced with mock_store_set('_ceph_get', 'mgr_map', ...) which sets the data in the right place.
+
+- Added test_get_dependencies_changes_when_module_enabled:
+   A new test that verifies get_dependencies returns different dep strings before and after a module is enabled. This directly tests the core sync mechanism -- the serve loop compares get_dependencies output against last_deps to detect port changes and trigger a reconfig.
+
+to run new tests:
+cd src/pybind/mgr
+tox -e py3 -- cephadm/tests/services/test_mgr.py -v
+
+Fixes: https://tracker.ceph.com/issues/76565
+Signed-off-by: Yael Azulay <yazulay@redhat.com>
+
+Ported to 20.2.5 (ceph-nix): the code hunks apply with offsets, except prepare_create(), which also takes
+the replacement of the carried-over ports from #68915 (daa0a2f018, tracker 76564); 20.2.5 has no
+tests/services/test_mgr.py, so the tests are in the new tests/test_mgr_ports.py.
 ---
+ src/cephadm/cephadm.py                        | 13 ++++
+ src/pybind/mgr/cephadm/serve.py               |  8 +++
+ .../mgr/cephadm/services/cephadmservice.py    | 45 ++++++++----
+ .../mgr/cephadm/tests/test_mgr_ports.py       | 71 +++++++++++++++++++
+ 4 files changed, 122 insertions(+), 15 deletions(-)
+ create mode 100644 src/pybind/mgr/cephadm/tests/test_mgr_ports.py
+
 diff --git a/src/cephadm/cephadm.py b/src/cephadm/cephadm.py
+index 6191298..320fed6 100644
 --- a/src/cephadm/cephadm.py
 +++ b/src/cephadm/cephadm.py
-@@ -998,6 +998,19 @@
+@@ -998,6 +998,19 @@ def deploy_daemon(
                  )
              else:
                  raise RuntimeError('attempting to deploy a daemon without a container image')
@@ -56,9 +105,10 @@ diff --git a/src/cephadm/cephadm.py b/src/cephadm/cephadm.py
      if not os.path.exists(data_dir + '/unit.created'):
          with write_new(data_dir + '/unit.created', owner=(uid, gid)) as f:
 diff --git a/src/pybind/mgr/cephadm/serve.py b/src/pybind/mgr/cephadm/serve.py
+index f56b7b4..8e6ef4a 100644
 --- a/src/pybind/mgr/cephadm/serve.py
 +++ b/src/pybind/mgr/cephadm/serve.py
-@@ -1512,6 +1512,14 @@
+@@ -1512,6 +1512,14 @@ class CephadmServe:
                              sd.update_pending_daemon_config(True)
                          self.mgr.cache.add_daemon(daemon_spec.host, sd)
                      self.mgr.cache.invalidate_host_daemons(daemon_spec.host)
@@ -74,9 +124,10 @@ diff --git a/src/pybind/mgr/cephadm/serve.py b/src/pybind/mgr/cephadm/serve.py
                  if daemon_spec.daemon_type != 'agent':
                      self.mgr.cache.update_daemon_config_deps(
 diff --git a/src/pybind/mgr/cephadm/services/cephadmservice.py b/src/pybind/mgr/cephadm/services/cephadmservice.py
+index 060de85..06fe0eb 100644
 --- a/src/pybind/mgr/cephadm/services/cephadmservice.py
 +++ b/src/pybind/mgr/cephadm/services/cephadmservice.py
-@@ -851,6 +851,30 @@
+@@ -851,6 +851,30 @@ class MgrService(CephService):
              # are not a concern.
              return True
  
@@ -107,7 +158,7 @@ diff --git a/src/pybind/mgr/cephadm/services/cephadmservice.py b/src/pybind/mgr/
      def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
          """
          Create a new manager instance on a host.
-@@ -870,21 +894,12 @@
+@@ -870,21 +894,12 @@ class MgrService(CephService):
          # user has decided to use different dashboard ports in each server
          # If this is the case then the dashboard port opened will be only the used
          # as default.
@@ -137,6 +188,7 @@ diff --git a/src/pybind/mgr/cephadm/services/cephadmservice.py b/src/pybind/mgr/
          daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
 diff --git a/src/pybind/mgr/cephadm/tests/test_mgr_ports.py b/src/pybind/mgr/cephadm/tests/test_mgr_ports.py
 new file mode 100644
+index 0000000..183072c
 --- /dev/null
 +++ b/src/pybind/mgr/cephadm/tests/test_mgr_ports.py
 @@ -0,0 +1,71 @@
