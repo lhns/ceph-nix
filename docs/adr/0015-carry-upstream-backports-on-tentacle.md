@@ -162,7 +162,12 @@ run 49305582292: `FAILED ceph_assert(p != pg_slots.end())` in `register_and_wake
 fresh OSD taking PG creates by peering while the autoscaler split a new pool to 256). Upstream has the same code on
 main, `umbrella` and `tentacle` and no fix (tracker 56770, open; 36304, 54589). The patch carries a test hook,
 `osd_debug_shard_map_advance_delay` (dev, default 0): not a feature switch, only the VM test sets it. Tested by
-`test-pg-split-race` (both tracks, in vm-tests): RESULTS.
+`test-pg-split-race` (both tracks, in vm-tests), 12 cycles with the delay at 1 s, the same sequence (seed) in each
+run. Without the fix (the hook only, Umbrella) the delayed OSD asserted in 8 of 12 cycles (run 50296777115) and 7 of 12
+(run 50328710742); in the latter, at level 20, cycle 0 shows the window: `consume_map(46)` primed and began the delay,
+15 ms later `_process` created 3.73 from an e45 notify on the e45 shard map, and after the shard advance its split into
+3.f3 found no primed slot. With the fix: 0 asserts on both tracks (runs 50316840290 and 50328627040), the fix primed 32
+(Umbrella) and 100 (Tentacle) children in the window in the latter.
 
 | Patch | Upstream | Why |
 | --- | --- | --- |
