@@ -157,25 +157,20 @@ unpatched runs 49319892547 and 49353275794 (the final test; `expect = "race"`, m
 |---|---|---|
 | 0027, 0028, 0029 | yes | `adjust_pgs`, the premerge code of `PeeringState` and `OSDService`'s merge bookkeeping are the same in 21.2.0 (offsets only; `assert` vs `ceph_assert` lines are outside the hunks), so the same files apply with no fuzz. The VM test runs on both tracks (`test-pg-merge-race-umbrella`) |
 
-The PG-split race fix, list `splitRaceFixes`, applied last on both tracks. An OSD aborted once in vm-tests (Umbrella,
-run 49305582292: `FAILED ceph_assert(p != pg_slots.end())` in `register_and_wake_split_child` from `_finish_splits`, a
-fresh OSD taking PG creates by peering while the autoscaler split a new pool to 256). Upstream has the same code on
-main, `umbrella` and `tentacle` and no fix (tracker 56770, open; 36304, 54589). The patch carries a test hook,
-`osd_debug_shard_map_advance_delay` (dev, default 0): not a feature switch, only the VM test sets it. Tested by
-`test-pg-split-race` (both tracks, in vm-tests), 12 cycles with the delay at 1 s, the same sequence (seed) in each
-run. Without the fix (the hook only, Umbrella) the delayed OSD asserted in 8 of 12 cycles (run 50296777115) and 7 of 12
-(run 50328710742); in the latter, at level 20, cycle 0 shows the window: `consume_map(46)` primed and began the delay,
-15 ms later `_process` created 3.73 from an e45 notify on the e45 shard map, and after the shard advance its split into
-3.f3 found no primed slot. With the fix: 0 asserts on both tracks (runs 50316840290 and 50328627040), the fix primed 32
-(Umbrella) and 100 (Tentacle) children in the window in the latter.
+The PG-split race fix, list `splitRaceFixes`, applied last on both tracks. It carries the test hook
+`osd_debug_shard_map_advance_delay` (dev, default 0), which only `test-pg-split-race` sets; not a feature switch.
+A/B with that test (delay 1 s, 12 split cycles, same sequence): the hook alone (Umbrella) asserted in 8 and 7 of 12
+cycles (runs 50296777115, 50328710742; the level-20 dump of the latter shows the parent created from an e45 notify
+15 ms into the e46 window); with the fix, 0 asserts on both tracks (runs 50316840290, 50328627040), and with 4 merge
+cycles added no assert or liveness failure, about 180 merge-pool PG creates in the window per track (run 50367489765).
 
 | Patch | Upstream | Why |
 | --- | --- | --- |
-| `0036-osd-prime-split-children-of-pgs-created-during-a-map-change` | own; tracker 56770 (open, no fix); not filed (owner decision) | `OSD::consume_map()` primes the split children of the PGs it finds in the shards and only then advances the shard maps; a PG created in between by a peering message (on the old shard map) never had its children primed, and its split aborted the OSD. Now the create site identifies the children up to the published map and primes every shard as of it, under the new PG's lock. Test: `test-pg-split-race` with the delay hook (fails on an assert, and if the fix never primed a child in the window). Drop when upstream fixes the race in a release of the track |
+| `0036-osd-prime-split-children-of-pgs-created-during-a-map-change` | own; same assert as tracker 56770 (open, another path); not filed (owner decision) | a PG created by peering between `OSD::consume_map()`'s priming of split children and its shard map advance missed the priming, and its split aborted the OSD (`register_and_wake_split_child`). The create site now primes the children up to the published map. Test: `test-pg-split-race`. Drop when upstream fixes the race in a release of the track |
 
 | Patch | Umbrella | Why |
 |---|---|---|
-| 0036 | yes | `consume_map()`, `prime_splits()` and the create path of `_process()` are the same in 21.2.0 (offsets only), so the same file applies with no fuzz; the VM test runs on both tracks (`test-pg-split-race-umbrella`) |
+| 0036 | yes | the same code in 21.2.0; the same file applies with no fuzz; the VM test runs on both tracks |
 
 ## Consequences
 

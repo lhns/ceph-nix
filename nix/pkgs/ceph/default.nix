@@ -125,10 +125,8 @@ let
     ./patches/common/0029-osd-back-off-premerge-that-waits-for-backfill.patch
   ];
 
-  # Own OSD fix of both tracks (ADR 0015, 0036), applied last: a PG created by a peering message while the OSD consumes
-  # a split epoch gets its split children primed up to the published map (the _finish_splits pg_slots assert). Also the
-  # test hook osd_debug_shard_map_advance_delay (dev, default 0) of the VM test pg-split-race. The same file applies to
-  # 20.2.5 and 21.2.0.
+  # Own OSD fix of both tracks (ADR 0015, 0036), applied last: split children of a PG created during a map change are
+  # primed (the _finish_splits pg_slots abort), with the test hook of pg-split-race. The same file applies to both.
   splitRaceFixes = [
     ./patches/common/0036-osd-prime-split-children-of-pgs-created-during-a-map-change.patch
   ];

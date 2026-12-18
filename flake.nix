@@ -28,8 +28,7 @@
       # `ceph-src.patches` that are files of this repository. nixpkgs' own patches are not in the list.
       appliedPatches = ceph: map toString (builtins.filter builtins.isPath ceph.src.patches);
 
-      # the abort's dump then holds the OSD's recent debug_osd 10 lines (slot priming, split children)
-      # the in-memory log is dumped with an abort; the delayed OSD of a cycle runs at 1/20; 0036 logs at 1
+      # an abort dumps the in-memory log (the delayed OSD's at 20); 0036 logs at 1
       splitRaceConf = ''
         debug_osd = 1/10
         log_max_recent = 100000
@@ -80,8 +79,7 @@
           driver = ./nix/tests/ec-optimized/driver.py;
           files."workload.py" = ./nix/tests/ec-optimized/workload.py;
         };
-        # The _finish_splits abort (pg_slots assert) and its fix, patch 0036: the OSD that comes back in each cycle sleeps
-        # `delay` seconds between priming split children and advancing its shard maps (jobs of vm-tests).
+        # The _finish_splits abort and its fix 0036, with the hook's delay on the OSD that comes in (jobs of vm-tests).
         test-pg-split-race = import ./nix/tests/osd-cluster.nix {
           inherit pkgs self;
           name = "pg-split-race";

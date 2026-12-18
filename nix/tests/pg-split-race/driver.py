@@ -1,23 +1,15 @@
-# Driver of pg-split-race (appended to osd-cluster/cluster.py): the regression test of patch 0036, the abort
-# `OSDShard::register_and_wake_split_child: ceph_assert(p != pg_slots.end())` from `OSD::_finish_splits`, seen once on
-# a freshly added OSD while the autoscaler split a new pool from 1 to 129 and then 256 PGs during remapping: a PG
-# created by a peering message between OSD::consume_map's priming of split children and its shard map advance missed
-# the priming.
-# Each cycle creates a pool with one PG and some objects, then raises pg_num_actual and pgp_num_actual in quick steps
-# (1 -> 17 -> 129 -> 256; the mgr is stopped meanwhile so that it does not move them back towards the target), while
-# one OSD is restarted (PGs loaded from disk), another comes back in just before the split to 256 (PGs instantiated on
-# it by peering), snapshots on a side pool add osdmap epochs, and the previous cycle's pool is deleted (PG removal).
-# The OSD that comes back in runs with the test hook osd_debug_shard_map_advance_delay (`delay` seconds, 0036), which
-# widens the window so that its PG creates land in it, with its in-memory log at debug_osd 20 (all OSDs log level 1,
-# where the fix logs, to the file). After `cycles`
-# cycles the test fails if any OSD asserted (the in-memory log is dumped with an abort, so a hit shows the create and
-# the priming), and with a delay also if the fix never primed a child beyond the shard map (the window was not hit).
-# Liveness (a primed slot whose split never comes parks its ops for good): after each cycle the pool must be
-# active+clean within a bound, the delayed OSD must have no blocked ops and the cluster no slow ops, and objects
-# written to the pool must read back.
-# Then `merge_cycles` merge cycles: a 64-PG pool with data goes to 8 PGs (the mgr lowers pgp_num and merges pair by
-# pair) while the delayed OSD (file log at level 20) is marked in and out, so its PG creates by peering meet the merge
-# epochs; the same liveness checks, and the creates of the pool's PGs inside a delay window are counted.
+# Driver of pg-split-race (appended to osd-cluster/cluster.py), the regression test of patch 0036: a PG created by a
+# peering message between OSD::consume_map's priming of split children and its shard map advance missed the priming,
+# and its split aborted the OSD in register_and_wake_split_child (seen once on a freshly added OSD while the
+# autoscaler split a new pool).
+# Split cycles: a 1-PG pool with objects goes 1 -> 17 -> 129 -> 256 by pg_num_actual/pgp_num_actual (mgr stopped),
+# while one OSD is restarted, another comes back in right before the split to 256, snapshots on a side pool add
+# epochs and the previous pool is deleted. Merge cycles: a 64-PG pool with objects goes to 8 by the mgr while the
+# delayed OSD is marked in and out. The OSD coming in runs with the hook osd_debug_shard_map_advance_delay (`delay`
+# seconds) and its in-memory log at 20 (dumped with an abort); 0036's line ("priming split child") is at level 1.
+# Fails on any OSD assert; on a liveness failure after a cycle (pool not clean in time, blocked ops on the delayed
+# OSD, slow ops, objects not read back: a primed slot whose split never comes parks its ops); and, with a delay, if
+# the fix never primed a child in the window. Merge cycles report the creates of their pool's PGs inside a window.
 import random
 
 CYCLES = P["cycles"]
@@ -45,7 +37,7 @@ def check_crashes(cycle):
             hits.append((cycle, o))
             print(f"HIT cycle {cycle} osd.{o}")
             print(S.succeed(
-                f"grep -nE 'FAILED (ceph_)?assert|register_and_wake_split_child|priming|unprime|clearing"
+                f"grep -nE 'FAILED (ceph_)?assert|register_and_wake_split_child|priming|unprime"
                 f"|_finish_splits|should create|split_pgs|splitting|publish done|delaying the shard map'"
                 f" /var/log/ceph/ceph-osd.{o}.log | tail -n 400"))
             S.succeed(f"systemctl is-active ceph-osd-{o} || true")
@@ -93,7 +85,8 @@ def wait_clean(cycle, name, what, timeout, pred=None):
         return True
     except Exception:
         check_crashes(cycle)
-        print(S.succeed(f"ceph -s; ceph health detail; ceph pg ls-by-pool {name} | grep -v 'active+clean' | head -n 40"))
+        print(S.succeed("ceph -s; ceph health detail; "
+                        f"ceph pg ls-by-pool {name} | grep -v 'active+clean' | head -n 40"))
         stuck.append((cycle, f"not {what} within {timeout} s"))
         return False
 
