@@ -1,0 +1,97 @@
+# osd: a PG created by a peering message while the OSD consumes a split epoch gets its split children primed up to
+# the published map, so _finish_splits() finds their slots.
+# Own patch; not filed upstream (owner decision). Same assert as tracker 56770 (open, no fix), whose logs show another
+# path (a restarted OSD missing old maps). Upstream main, umbrella and tentacle have the same code (2026-12-18).
+# Why: OSD::consume_map() publishes the map, primes the split children of the PGs in the shards, then advances the
+# shard maps. A PG that _process() creates in between, on the old shard map, missed the priming; when it split,
+# register_and_wake_split_child() aborted the OSD (`p != pg_slots.end()`, or `!slot->waiting_for_split.empty()`).
+# Seen once in vm-tests: a fresh OSD taking PG creates while the autoscaler split a new pool.
+# Change: the create site identifies the children up to the published map (never older than the shard map: the
+# shards advance only to a published map) and primes every shard as of it, under the new PG's lock; the PG cannot
+# advance past its shard map, so it cannot split first. Level-1 log "priming split child" when it primes past the
+# shard map. Test hook osd_debug_shard_map_advance_delay (dev, default 0): a sleep before the shard map advance.
+# Merges: the create site still primes no merge participants (upstream's FIXME in consume_map). A merge needs both
+# PGs clean on their current mapping, so a participant this OSD creates by peering belongs to a pair not yet ready;
+# the test's merge cycles had about 180 such creates in the window per track and no assert or hang.
+# Test: nix/tests/pg-split-race (both tracks) with the hook on the OSD coming in: no assert, every pool clean in time,
+# no blocked or slow ops, objects read back, and the fix primed children in the window. Without the fix it asserts in
+# 7-8 of 12 cycles (ADR 0015).
+# Drop when: upstream fixes the race in a release of the track.
+# Conflicts: applies with `patch -p1 -F0` to v20.2.5 and v21.2.0 after the other patches (offsets only).
+
+diff --git a/src/common/options/osd.yaml.in b/src/common/options/osd.yaml.in
+--- a/src/common/options/osd.yaml.in
++++ b/src/common/options/osd.yaml.in
+@@ -907,6 +907,11 @@ options:
+   level: dev
+   default: false
+   with_legacy: true
++- name: osd_debug_shard_map_advance_delay
++  type: float
++  level: dev
++  desc: Test hook. Seconds to sleep in OSD::consume_map between priming split children and advancing the shard maps
++  default: 0
+ # shutdown the OSD if stuatus flipping more than max_markdown_count times in recent max_markdown_period seconds
+ - name: osd_max_markdown_period
+   type: int
+diff --git a/src/osd/OSD.cc b/src/osd/OSD.cc
+--- a/src/osd/OSD.cc
++++ b/src/osd/OSD.cc
+@@ -9263,6 +9263,17 @@ void OSD::consume_map()
+ 
+   service.prune_pg_created();
+ 
++  // test hook: widens the window in which _process() creates PGs on the old
++  // shard map
++  if (double delay = cct->_conf.get_val<double>(
++	"osd_debug_shard_map_advance_delay"); delay > 0) {
++    dout(1) << __func__ << " " << osdmap->get_epoch()
++	    << " delaying the shard map advance by " << delay << "s" << dendl;
++    utime_t t;
++    t.set_from_double(delay);
++    t.sleep();
++  }
++
+   unsigned pushes_to_free = 0;
+   for (auto& shard : shards) {
+     shard->consume_map(osdmap, &pushes_to_free);
+@@ -11321,6 +11332,7 @@ void OSD::ShardedOpWQ::_process(uint32_t thread_index, uint32_t shard_index, hea
+   dout(20) << __func__ << " " << qi << " pg " << pg << dendl;
+   set<pair<spg_t,epoch_t>> new_children;
+   OSDMapRef osdmap;
++  OSDMapRef split_map;
+ 
+   while (!pg) {
+     // should this pg shard exist on this osd in this (or a later) epoch?
+@@ -11356,9 +11368,20 @@ void OSD::ShardedOpWQ::_process(uint32_t thread_index, uint32_t shard_index, hea
+ 	      sdata->_attach_pg(slot, pg.get());
+ 	      sdata->_wake_pg_slot(token, slot);
+ 
+-	      // identify split children between create epoch and shard epoch.
++	      // identify split children up to the published map, not just the
++	      // shard map: OSD::consume_map() primes the children of the pgs in
++	      // the shards before it advances the shard maps, and missed this
++	      // one.  The pg stays locked until every shard is primed.
++	      split_map = osd->service.get_osdmap();
+ 	      osd->service.identify_splits_and_merges(
+-		pg->get_osdmap(), osdmap, pg->pg_id, &new_children, nullptr);
++		pg->get_osdmap(), split_map, pg->pg_id, &new_children, nullptr);
++	      for (auto& [child, epoch] : new_children) {
++		if (epoch > osdmap->get_epoch()) {
++		  dout(1) << __func__ << " " << token << " created on shard e"
++			  << osdmap->get_epoch() << ", priming split child "
++			  << child << " of e" << epoch << dendl;
++		}
++	      }
+ 	      sdata->_prime_splits(&new_children);
+ 	      // distribute remaining split children to other shards below!
+ 	      break;
+@@ -11416,7 +11439,7 @@ void OSD::ShardedOpWQ::_process(uint32_t thread_index, uint32_t shard_index, hea
+ 
+   if (!new_children.empty()) {
+     for (auto shard : osd->shards) {
+-      shard->prime_splits(osdmap, &new_children);
++      shard->prime_splits(split_map, &new_children);
+     }
+     ceph_assert(new_children.empty());
+   }

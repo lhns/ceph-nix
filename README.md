@@ -22,7 +22,8 @@ Work in progress. Decisions are in [`docs/adr/`](docs/adr). The ceph-csi counter
 - OSD-path VM tests on one VM with BlueStore OSDs: the PG-merge race fix (`.#test-pg-merge-race`, ADR 0020) and an
   EC 2+2 pool with `allow_ec_optimizations` (`.#test-ec-optimized`: partial overwrites, a self-managed snapshot and
   its trim, CLS calls while OSDs are marked down, a deep scrub, every object compared with what was written).
-  `.#test-pg-split-race` (PG splits under OSD out/in, restarts and pool deletion) runs on demand only.
+  `.#test-pg-split-race`: the `_finish_splits` abort and its fix (patch 0036), splits and merges while an OSD comes
+  in, with the race window widened by a test hook.
 - `tests/cephadm.sh`: a cephadm cluster on the image, the functional checks on real mounts.
 - Upgrades: upstream v20.2.5 to ours (`upgrade.sh`), ours Tentacle to Umbrella (`migrate`), and the same between
   upstream's images (`migrate-control`) as the reference; the data written before (an EC pool, an optimized EC pool,

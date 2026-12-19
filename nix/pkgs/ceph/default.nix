@@ -31,7 +31,7 @@ let
 
   # Fixes that Tentacle carries until a 20.2.x release has them (ADR 0015): upstream fixes that 20.2.5 lacks
   # (0001-0005; 0018, a port of an open PR; 0019-0020, open PRs; 0021, a commit on main; 0022, an open backport; 0023, a
-  # port of a commit on main; 0026, an open backport; 0034, a merged backport) and patches of our own (0006-0012, 0024). Added to nixpkgs' ceph-src patches, so they
+  # port of a commit on main; 0026, an open backport; 0034, a merged backport; 0037, a port of a commit on main) and patches of our own (0006-0012, 0024). Added to nixpkgs' ceph-src patches, so they
   # reach the whole build: the OSD, the mgr's cephadm module and the cephadm of image and host (nix/pkgs/cephadm.nix
   # reads it from the ceph output).
   tentacleBackports = [
@@ -56,6 +56,7 @@ let
     ./patches/tentacle/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
     ./patches/tentacle/0026-mon-retry-pings-to-dead-peers.patch
     ./patches/tentacle/0034-bluefs-log-seq-reservation.patch
+    ./patches/tentacle/0037-cephadm-reconfig-unit-meta-ports.patch
   ];
 
   # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
@@ -68,7 +69,8 @@ let
   # branch after 21.2.0: the optimized-EC coroutine use-after-free, the Objecter split-op deadlock, ok-to-stop's
   # acting-set check (these three Umbrella only) and the BlueFS log seq race (Tentacle has its own backport's file). 0035
   # (Umbrella only, upstream's umbrella branch after 21.2.0) stores mgmt-gateway's TLS deps with the spec, which ends
-  # 21.2.0's reconfigure loop of mgmt-gateway and oauth2-proxy; 20.2.5 has no TLS deps.
+  # 21.2.0's reconfigure loop of mgmt-gateway and oauth2-proxy; 20.2.5 has no TLS deps. 0037 is upstream's Umbrella backport
+  # of the unit.meta ports fix (merged on `umbrella` after 21.2.0; Tentacle's file is the port of the main commit).
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/common/0005-mds-rogue-reference-to-purging-inode.patch
@@ -91,6 +93,7 @@ let
     ./patches/umbrella/0033-mgr-ok-to-stop-counts-every-acting-osd.patch
     ./patches/umbrella/0034-bluefs-log-seq-reservation.patch
     ./patches/umbrella/0035-cephadm-mgmt-gateway-persist-tls-deps.patch
+    ./patches/umbrella/0037-cephadm-reconfig-unit-meta-ports.patch
   ];
 
   # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a
@@ -123,6 +126,12 @@ let
     ./patches/common/0027-mgr-skip-nopgchange-pools-in-adjust-pgs.patch
     ./patches/common/0028-mgr-merge-only-on-stats-of-the-current-mapping.patch
     ./patches/common/0029-osd-back-off-premerge-that-waits-for-backfill.patch
+  ];
+
+  # Own OSD fix of both tracks (ADR 0015, 0036), applied last: split children of a PG created during a map change are
+  # primed (the _finish_splits pg_slots abort), with the test hook of pg-split-race. The same file applies to both.
+  splitRaceFixes = [
+    ./patches/common/0036-osd-prime-split-children-of-pgs-created-during-a-map-change.patch
   ];
 
   umbrellaScope = final: prev: {
@@ -158,7 +167,8 @@ in
               ++ deviceLightPatches
               ++ cephadmUpgradeFixes
               ++ mgrPrometheusFixes
-              ++ mergeRaceFixes;
+              ++ mergeRaceFixes
+              ++ splitRaceFixes;
           });
         })
       ]
@@ -177,7 +187,8 @@ in
               ++ deviceLightPatches
               ++ cephadmUpgradeFixes
               ++ mgrPrometheusFixes
-              ++ mergeRaceFixes;
+              ++ mergeRaceFixes
+              ++ splitRaceFixes;
           });
         })
         umbrellaScope
