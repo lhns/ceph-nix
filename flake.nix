@@ -93,7 +93,8 @@
           driver = ./nix/tests/ec-optimized/driver.py;
           files."workload.py" = ./nix/tests/ec-optimized/workload.py;
         };
-        # 6 split cycles in the vm-tests matrix (unfixed, 6-8 of 12 cycles asserted); 12 on dispatch (`-long`)
+        # 6 split cycles in the vm-tests matrix (unfixed, 6-8 of 12 cycles asserted, so a run misses it about 0.4 % of
+        # the time); 12 on dispatch (`-long`, e.g. after a change to the OSD's split or map code)
         test-pg-split-race = splitRace "tentacle" 6;
         test-pg-split-race-umbrella = splitRace "umbrella" 6;
         test-pg-split-race-long = splitRace "tentacle" 12;
