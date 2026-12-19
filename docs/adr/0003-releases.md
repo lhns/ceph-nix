@@ -20,6 +20,13 @@ are never overwritten. Each GitHub release records the image digest (manifest an
   cluster on upstream 20.2.4 switch to our image at the same version (`ceph orch upgrade`), then upgrade to
   Umbrella. Both must pass the same parity and functional tests before release.
 
+## Amendment (2026-12): no "skip ci" marker in branch commits
+
+The release gate counts only push runs of `ceph` and `vm-tests` on main. A squash merge keeps the branch's commit
+messages in its body, and GitHub skips push workflows when the pushed commit's message contains such a marker
+anywhere, so one branch commit with it left main without push runs (#83) and the release had to wait for another
+merge. Keep the marker out of branch commits, or give the squash commit a clean body.
+
 ## Amendment (2026-11)
 
 Tentacle follows upstream's patch releases before anything is published: the first release is `v20.2.5-<n>`, and the
