@@ -50,13 +50,15 @@ jobs:
         # test:track. About 15 minutes: test-cephfs-stat-stall fails if the MDS stalls a stat (patch 0019); one track
         # suffices, the MDS code is shared. About 30 minutes: test-pg-merge-race, the PG-merge race and its fix (0027-0029,
         # ADR 0020). test-ec-optimized: an EC pool with allow_ec_optimizations (data, snapshot trim, CLS, deep scrub).
-        # About an hour: test-pg-split-race, the _finish_splits abort and its fix (0036); 12 cycles: test-pg-split-race-long.
+        # About an hour: test-pg-split-race, the _finish_splits abort and its fix (0036); 12 cycles on dispatch:
+        # test-pg-split-race-long.
         run: |
           default="test-ceph-cpu:tentacle test-ceph-client:tentacle test-ceph-host:tentacle
             test-cephfs-stat-stall:tentacle test-pg-merge-race:tentacle test-ec-optimized:tentacle
             test-pg-split-race:tentacle
             test-ceph-cpu-umbrella:umbrella test-ceph-client-umbrella:umbrella test-ceph-host-umbrella:umbrella
-            test-pg-merge-race-umbrella:umbrella test-ec-optimized-umbrella:umbrella test-pg-split-race-umbrella:umbrella"
+            test-pg-merge-race-umbrella:umbrella test-ec-optimized-umbrella:umbrella
+            test-pg-split-race-umbrella:umbrella"
           include=$(jq -cn --arg t "${TESTS:-$default}" --argjson n "$REPEAT" '
             [$t | splits("\\s+") | select(length > 0) | split(":") as [$test, $track]
              | range($n) as $i | {test: $test, track: $track, run: ($i + 1)}]')
