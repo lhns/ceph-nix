@@ -28,11 +28,25 @@
       # `ceph-src.patches` that are files of this repository. nixpkgs' own patches are not in the list.
       appliedPatches = ceph: map toString (builtins.filter builtins.isPath ceph.src.patches);
 
-      # an abort dumps the in-memory log (the delayed OSD's at 20); 0036 logs at 1
-      splitRaceConf = ''
-        debug_osd = 1/10
-        log_max_recent = 100000
-      '';
+      # The _finish_splits abort and its fix 0036, with the hook's delay on the OSD that comes in. An abort dumps the
+      # in-memory log (the delayed OSD's at 20); 0036 logs at 1.
+      splitRace =
+        track: cycles:
+        import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self track;
+          name = "pg-split-race";
+          driver = ./nix/tests/pg-split-race/driver.py;
+          osds = 5;
+          params = {
+            inherit cycles;
+            merge_cycles = 4;
+            delay = 1.0;
+          };
+          extraConf = ''
+            debug_osd = 1/10
+            log_max_recent = 100000
+          '';
+        };
     in
     {
       formatter.${system} = pkgs.nixfmt;
@@ -79,32 +93,11 @@
           driver = ./nix/tests/ec-optimized/driver.py;
           files."workload.py" = ./nix/tests/ec-optimized/workload.py;
         };
-        # The _finish_splits abort and its fix 0036, with the hook's delay on the OSD that comes in (jobs of vm-tests).
-        test-pg-split-race = import ./nix/tests/osd-cluster.nix {
-          inherit pkgs self;
-          name = "pg-split-race";
-          driver = ./nix/tests/pg-split-race/driver.py;
-          osds = 5;
-          params = {
-            cycles = 12;
-            merge_cycles = 4;
-            delay = 1.0;
-          };
-          extraConf = splitRaceConf;
-        };
-        test-pg-split-race-umbrella = import ./nix/tests/osd-cluster.nix {
-          inherit pkgs self;
-          track = "umbrella";
-          name = "pg-split-race";
-          driver = ./nix/tests/pg-split-race/driver.py;
-          osds = 5;
-          params = {
-            cycles = 12;
-            merge_cycles = 4;
-            delay = 1.0;
-          };
-          extraConf = splitRaceConf;
-        };
+        # 6 split cycles in the vm-tests matrix (unfixed, 6-8 of 12 cycles asserted); 12 on dispatch (`-long`)
+        test-pg-split-race = splitRace "tentacle" 6;
+        test-pg-split-race-umbrella = splitRace "umbrella" 6;
+        test-pg-split-race-long = splitRace "tentacle" 12;
+        test-pg-split-race-long-umbrella = splitRace "umbrella" 12;
         # The host's CLI tools (client.enable), per track; needs the Ceph build like the others, but boots one small VM.
         test-ceph-client = import ./nix/tests/ceph-client.nix { inherit pkgs self; };
         test-ceph-client-umbrella = import ./nix/tests/ceph-client.nix {

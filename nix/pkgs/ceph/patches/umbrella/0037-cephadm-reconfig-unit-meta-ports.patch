@@ -4,7 +4,7 @@
 # Why: `cephadm deploy --reconfig` opened new ports in the firewall but never wrote them to the daemon's
 # /var/lib/ceph/<fsid>/<daemon>/unit.meta (`ports` was written at the first deploy only), and the mgr's ports were not
 # reconfigured when a module (dashboard, prometheus) was enabled or disabled. A host that rebuilds its open ports from
-# unit.meta at boot (the firewalld shim of ceph-hosts, ADR 0008 there) then closes the ports a reconfig opened.
+# unit.meta at boot (a host-side firewalld shim) then closes the ports a reconfig opened.
 # Change: cephadm.py writes `ports` to unit.meta on reconfig; MgrService gets get_dependencies() (`port:N` of the mgr
 # map's services and `sd_port:N`) and a generate_config() that stores them, so the serve loop reconfigures the mgr when
 # a module's port changes; serve.py updates the cached ports of a reconfigured mgr; prepare_create() reads the ports from
@@ -244,7 +244,7 @@ diff --git a/src/cephadm/tests/test_deploy.py b/src/cephadm/tests/test_deploy.py
 +
 +def test_reconfig_updates_unit_meta_ports(cephadm_fs, funkypatch):
 +    # ceph-nix: a reconfig must record the ports it opens in unit.meta (read
-+    # at boot by the firewalld shim of ceph-hosts and by `cephadm ls`)
++    # at boot by a host-side firewalld shim and by `cephadm ls`)
 +    _common_patches(funkypatch)
 +    fsid = 'b01dbeef-701d-9abe-0000-e1e5a47004a7'
 +    meta_path = f'/var/lib/ceph/{fsid}/nfs.fun/unit.meta'
