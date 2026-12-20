@@ -304,14 +304,15 @@ sudo umount /mnt/nfs
 endstep
 
 step "nfs: cephadm's Monitoring_Port is served, QoS is built in"
-# cephadm writes Monitoring_Port (both tracks) and Cqos_Port (21.2) into ganesha.conf; Ganesha 9.16, ours and upstream's,
-# has no cluster QoS (Cqos_Port is unknown to it until V16.0), every other parameter must be known. The exporter has
-# no other switch: 5.9 builds it with prometheus-cpp, 9.16 needs Enable_Metrics, which its default turns on here.
+# cephadm writes Monitoring_Port (both tracks) and Cqos_Port (21.2) into ganesha.conf. Ganesha warns about other
+# parameters and blocks too (5.9: allow_set_io_flusher_fail; FSAL blocks not yet loaded), as upstream's does; only the
+# exporter's and QoS' own must be known. Cqos_Port is not: Ganesha 9.16, ours and upstream's, has no cluster QoS.
+# The exporter has no other switch: 5.9 builds it with prometheus-cpp, 9.16 needs Enable_Metrics, on by default here.
 nfs_log() { sudo podman logs "$(sudo podman ps -q --filter name=nfs.nfs1 | head -n1)" 2>&1; }
 fsid=$(tbx ceph fsid)
 sudo sh -c "grep -q 'Monitoring_Port = 9587;' /var/lib/ceph/$fsid/nfs.*/etc/ganesha/ganesha.conf"
 nfs_log >"$art/nfs-ganesha.log"
-unknown_config() { grep -E 'Unknown (parameter|block)' "$1" | grep -v 'Cqos_Port' || true; }
+unknown_config() { grep -E 'Unknown (parameter|block) \((Monitoring_[A-Za-z]+|Enable_Metrics|QOS_BLOCK)\)' "$1" || true; }
 [ -z "$(unknown_config "$art/nfs-ganesha.log")" ] || { unknown_config "$art/nfs-ganesha.log"; exit 1; }
 nfs_metrics() { curl -sf --max-time 10 "http://$ip:9587/metrics" >"$art/nfs-metrics.txt" && grep -q '^# TYPE ' "$art/nfs-metrics.txt"; }
 wait_for 60 "ganesha exporter on 9587" nfs_metrics || { ss -ltnp | grep -E ':(2049|9587|31311)\b' || true; tail -n 40 "$art/nfs-ganesha.log"; false; }
