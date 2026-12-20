@@ -3,7 +3,8 @@
 # must not restart any daemon, a reboot of both nodes, and an OSD on an LV on an Open CAS device. Also the services
 # of tests/cephadm.sh on a CPU without AVX2 (rgw with S3, NFS and iSCSI from the other node, dashboard REST API,
 # rbd-mirror, cephfs-mirror, ceph-exporter), checked again after the reboot. Also patch 0030: the mgr prometheus module
-# restarts its engine for a change of its port, not for another module's option.
+# restarts its engine for a change of its port, not for another module's option. And patch 0039: `ceph orch upgrade
+# check` of the image passes on these x86-64-v2 hosts (the image's label replaces upstream's v3 for 21.x).
 #
 # Slow (about 42 to 52 minutes, 2 GB image), so it is a package run by .github/workflows/vm-tests.yml, not a check.
 {
@@ -301,6 +302,7 @@ pkgs.testers.runNixOSTest {
       ip2 = "${nodes.node2.networking.primaryIPAddress}"
       hosts = [node1, node2]
       AES_WORKAROUND = ${if aesWorkaround then "True" else "False"}
+      UPSTREAM = ${if upstream then "True" else "False"}
       NVME_SERIAL = "N1OSD3"
 
 
@@ -731,6 +733,15 @@ pkgs.testers.runNixOSTest {
               print(f"RESULT OSDs per host: {per_host}")
               assert per_host == {"node1": 3, "node2": 2}, per_host
               ceph("orch ps")
+
+          if not UPSTREAM:
+              with subtest("upgrade check: the image declares x86-64-v2, which these hosts have (0039)"):
+                  facts = json.loads(node1.succeed("cephadm gather-facts 2>/dev/null"))
+                  assert facts["cpu_isa_level"] == "x86-64-v2", facts.get("cpu_isa_level")
+                  # unpatched, the mgr refuses 21.x here (x86-64-v3 by release); the label replaces that
+                  out = quiet("ceph orch upgrade check --image $(cat /etc/ceph-nix/image)")
+                  print(out)
+                  assert "Incompatible" not in out and '"target_version"' in out, out
 
           with subtest("device health: SMART of the NVMe OSD through sudo"):
               # The OSD runs as uid ceph and calls `sudo smartctl`; without sudo the metrics are {"error": "smartctl failed"}.

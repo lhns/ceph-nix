@@ -33,6 +33,8 @@ Work in progress. Decisions are in [`docs/adr/`](docs/adr). The ceph-csi counter
 - CPU negative control: upstream's image is refused on an Ivy Bridge CPU model and runs on Haswell; ours runs on both,
   and on Nehalem (no AVX, no PCLMULQDQ), each with Ceph's dispatched crc32c checked on every buffer alignment
   (`tests/cpu.sh`, `tests/crc32c.py`).
+  Ours declares x86-64-v2 in its label `CEPH_MIN_X86_64_ISA_LEVEL`, which the upgrade CPU check of our
+  cephadm uses instead of upstream's x86-64-v3 for 21.x (patch 0039, ADR 0015).
 - ceph-csi's acceptance e2e on Rook with the image; Trivy: CRITICAL findings with a fix fail the build
   ([ADR 0006](docs/adr/0006-test-strategy.md)).
 

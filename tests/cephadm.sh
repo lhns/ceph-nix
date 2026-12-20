@@ -43,6 +43,9 @@ sudo podman push --tls-verify=false "$tool_image"
 sudo podman run --rm --entrypoint cat "$tool_image" /usr/sbin/cephadm >"$work/cephadm"
 chmod +x "$work/cephadm"
 sudo "$work/cephadm" version
+# what the mgr's upgrade check reads (patch 0039): inspect-image reports the image's labels, with the declared CPU level
+sudo "$work/cephadm" --image "$tool_image" inspect-image | tee "$work/inspect.json"
+jq -e '.labels.CEPH_MIN_X86_64_ISA_LEVEL == "x86-64-v2"' "$work/inspect.json"
 endstep
 
 step "device-light and blink-disk: logic with a fake lsmcli and ceph, on loop devices"

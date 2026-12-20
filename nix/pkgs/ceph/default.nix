@@ -107,12 +107,14 @@ let
     ./patches/common/0014-mgr-device-light-errors.patch
   ];
 
-  # Own cephadm fixes of both tracks (ADR 0015, 0015-0017): no key in cephadm.log, `upgrade start --limit` applies within
-  # a batch, mgr/mon keys rotated only while insecure. The same files apply to 20.2.5 and 21.2.0; the tests are part of them.
+  # Own cephadm fixes of both tracks (ADR 0015, 0015-0017, 0039): no key in cephadm.log, `upgrade start --limit` applies
+  # within a batch, mgr/mon keys rotated only while insecure, the upgrade CPU check takes the level the image declares.
+  # The same files apply to 20.2.5 and 21.2.0; the tests are part of them.
   cephadmUpgradeFixes = [
     ./patches/common/0015-cephadm-redact-keys-in-deploy-log.patch
     ./patches/common/0016-cephadm-upgrade-limit-within-batch.patch
     ./patches/common/0017-cephadm-rotate-mgr-mon-keys-only-if-insecure.patch
+    ./patches/common/0039-cephadm-upgrade-cpu-check-reads-image-label.patch
   ];
 
   # Own mgr fix of both tracks (ADR 0015, 0030): the prometheus module restarts its HTTP engine only when one of its own
