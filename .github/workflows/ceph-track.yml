@@ -116,7 +116,7 @@ jobs:
         run: tests/cpu.sh "${{ needs.build.outputs.tag }}" IvyBridge pass smoke-bin/smoke
       - name: ours on Nehalem (plain x86-64-v2, no AVX)
         run: tests/cpu.sh "${{ needs.build.outputs.tag }}" Nehalem pass smoke-bin/smoke
-      # cephadm's upgrade check (patch 0039) trusts this label, so it must name the level proven by the step above
+      # the label cephadm's upgrade check trusts (nix/images/ceph.nix) names the level proven above
       - name: ours declares x86-64-v2
         run: |
           level=$(docker image inspect -f '{{index .Config.Labels "CEPH_MIN_X86_64_ISA_LEVEL"}}' "${{ needs.build.outputs.tag }}")
