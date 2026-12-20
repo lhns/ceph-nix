@@ -2,6 +2,7 @@
 # Runs an image's binaries under qemu-user with a restricted CPU model (CPUID and instruction set), ADR 0006.
 #   cpu.sh IMAGE CPU pass [SMOKE_BINARY]   every program must run
 #   cpu.sh IMAGE CPU fail [SMOKE_BINARY]   every program must be refused by glibc for lacking x86-64-v3, and nothing else
+# Then tests/crc32c.py runs Ceph's dispatched crc32c with the image's Python (both modes; it must exit 0 under pass).
 # Needs qemu-x86_64-static. A missing program fails the run. SMOKE_BINARY (tests/smoke.c, nix/pkgs/ceph-smoke.nix) is
 # not part of our image: it is bind-mounted read-only and run the same way, and a missing file fails the run. Its
 # loader and RUNPATH are store paths of the image's closure. Upstream images get no fourth argument.
@@ -113,6 +114,20 @@ for entry in "${cmds[@]}"; do
 	fi
 	check "$prog" "${words[@]:1}" -- "${target[@]}"
 done
+
+# Ceph's crc32c through its CPU dispatch (tests/crc32c.py): the --version runs above checksum nothing, and 21.2.0
+# crashed in the dispatch's no-PCLMUL path (Nehalem here) at the first message (patch 0038). Bind-mounted like the
+# smoke binary; it must exit 0.
+# shellcheck disable=SC2207
+target=($(resolve /usr/bin/python3))
+mounts=(-v "$here/crc32c.py:/ceph-nix-crc32c.py:ro")
+strict=1
+if [ ${#target[@]} -eq 0 ]; then
+	printf '### crc32c.py  [%s] MISSING python3\n' "$cpu"
+	rc=1
+else
+	check crc32c.py /ceph-nix-crc32c.py -- "${target[@]}"
+fi
 
 if [ -n "$smoke" ]; then
 	if [ ! -f "$smoke" ]; then

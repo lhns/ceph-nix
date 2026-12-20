@@ -23,12 +23,16 @@ Work in progress. Decisions are in [`docs/adr/`](docs/adr). The ceph-csi counter
   EC 2+2 pool with `allow_ec_optimizations` (`.#test-ec-optimized`: partial overwrites, a self-managed snapshot and
   its trim, CLS calls while OSDs are marked down, a deep scrub, every object compared with what was written).
   `.#test-pg-split-race`: the `_finish_splits` abort and its fix (patch 0036), splits and merges while an OSD comes
-  in, with the race window widened by a test hook.
+  in, with the race window widened by a test hook. `.#test-crc32c-no-pclmul`: a mon, a mgr and two OSDs on qemu's
+  default CPU model with SSE 4.2 and AVX2 but no PCLMULQDQ (as a Proxmox VE guest may have it), crc32c on every
+  buffer alignment and objects written and read back (patch 0038).
 - `tests/cephadm.sh`: a cephadm cluster on the image, the functional checks on real mounts.
 - Upgrades: upstream v20.2.5 to ours (`upgrade.sh`), ours Tentacle to Umbrella (`migrate`), and the same between
   upstream's images (`migrate-control`) as the reference; the data written before (an EC pool, an optimized EC pool,
   RBD, CephFS, NFS) is read back after.
-- CPU negative control: upstream's image is refused on an Ivy Bridge CPU model and runs on Haswell; ours runs on both.
+- CPU negative control: upstream's image is refused on an Ivy Bridge CPU model and runs on Haswell; ours runs on both,
+  and on Nehalem (no AVX, no PCLMULQDQ), each with Ceph's dispatched crc32c checked on every buffer alignment
+  (`tests/cpu.sh`, `tests/crc32c.py`).
 - ceph-csi's acceptance e2e on Rook with the image; Trivy: CRITICAL findings with a fix fail the build
   ([ADR 0006](docs/adr/0006-test-strategy.md)).
 
