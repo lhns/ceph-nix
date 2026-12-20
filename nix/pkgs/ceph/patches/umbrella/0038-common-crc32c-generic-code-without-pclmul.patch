@@ -1,0 +1,145 @@
+# common/crc32c: on x86 CPUs with SSE 4.2 but without PCLMULQDQ, use the table-driven crc32c instead of the SSE 4.2
+# wrapper that reads past short buffers.
+# Upstream: ceph/ceph#75371 (Umbrella backport, open), commit 5867cc36073 (cherry-pick of main's 4eeb787ba87,
+# ceph/ceph#74182, merged to main 2026-11-24, after 21.2.0). Tracker: https://tracker.ceph.com/issues/83440. Unchanged
+# (applies to 21.2.0 with no offset).
+# Why: f1ffb15b74e (ISA-L 2.32.0, in 21.2.0) dropped crc32_iscsi_00 and with it the `len < 16` fallback of
+# ceph_crc32c_intel_fast(), the dispatch's choice for SSE 4.2 without PCLMUL. Its tail handling then underflows the
+# length for a buffer that ends more bytes past an 8-byte boundary than it is long (3 bytes at offset 4), and
+# crc32_iscsi_01 reads about 4 GiB past it: ceph-mon, ceph-mgr, the CLI and librados clients segfault in their messenger
+# threads at the first frames (msgr v2 frame crc). Hit on Proxmox VE guests with qemu's default CPU model plus SSE 4.2
+# and AVX2 ("QEMU Virtual CPU version 2.5+", no PCLMULQDQ) on the upgrade to Umbrella. crc32_iscsi_01 uses PCLMULQDQ
+# itself, so the fix does not route these CPUs back to it: they get the generic code (slower than 20.2.5's SSE 4.2 code
+# there, correct). CPUs with PCLMUL (and the AVX-512 VPCLMUL path) are unchanged. Umbrella only: 20.2.5 still has
+# crc32_iscsi_00 and the fallback.
+# Test: the VM test crc32c-no-pclmul (both tracks: a mon, a mgr and OSDs on such a CPU model; without the patch
+# Umbrella's bootstrap fails) and tests/crc32c.py under tests/cpu.sh's Nehalem model (the dispatched crc32c on every
+# alignment).
+# Drop when: a 21.2.x release contains #75371 (or 4eeb787ba87).
+
+From 5867cc360736b15ee9090a84bc5c02cffe90b375 Mon Sep 17 00:00:00 2001
+From: Thomas Lamprecht <t.lamprecht@proxmox.com>
+Date: Sun, 22 Nov 2026 19:57:50 +0100
+Subject: [PATCH] common/crc32c: use the generic code on x86 CPUs without
+ PCLMUL
+
+Since f1ffb15b74e1 ("common: update crc32c to support ISA-L 2.32.0"),
+both SSE 4.2 variants call crc32_iscsi_01.  On a CPU with SSE 4.2 but
+without PCLMUL, ceph_crc32c_intel_fast() handles the unaligned tail of
+a buffer on its own: the fallback for buffers shorter than 16 bytes
+went away together with crc32_iscsi_00.  So if a buffer ends more bytes
+past an 8-byte boundary than it is long, for example 3 bytes at offset
+4, the length underflows and the routine reads about 4GiB past the
+buffer.
+
+ceph-mon, ceph-mgr and librados clients then segfault in their
+messenger threads right after they start or connect.  This hits VMs
+whose CPU model hides PCLMUL, like the x86-64-v2 based models of
+Proxmox VE.  crc32_iscsi_01 uses PCLMULQDQ itself, too, which works in
+such VMs only because hiding a CPUID flag does not disable the
+instruction.
+
+So use the SSE 4.2 code only if the CPU has PCLMUL as well, and the
+generic table-driven code otherwise.  That is slower than the SSE 4.2
+code used before ISA-L 2.32.0, but correct.  CPUs with PCLMUL keep
+using the same code as before.
+
+Fixes: https://tracker.ceph.com/issues/83440
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+Signed-off-by: Kefu Chai <k.chai@proxmox.com>
+(cherry picked from commit 4eeb787ba8778ffb34e296b19308f679668ad067)
+---
+ src/common/crc32c.cc           |  8 +++-----
+ src/common/crc32c_intel_fast.c | 25 +------------------------
+ src/common/crc32c_intel_fast.h |  6 ------
+ 3 files changed, 4 insertions(+), 35 deletions(-)
+
+diff --git a/src/common/crc32c.cc b/src/common/crc32c.cc
+index f6f29987c35b..567a2793d4a3 100644
+--- a/src/common/crc32c.cc
++++ b/src/common/crc32c.cc
+@@ -30,11 +30,9 @@ ceph_crc32c_func_t ceph_choose_crc32(void)
+   if (ceph_arch_intel_avx512_vpclmul && ceph_crc32c_intel_fast_avx512_vpclmul_exists()) {
+     return ceph_crc32c_intel_fast_avx512_vpclmul;
+   }
+-  if (ceph_arch_intel_sse42 && ceph_crc32c_intel_fast_exists()) {
+-    if (ceph_arch_intel_pclmul) {
+-      return ceph_crc32c_intel_fast_pclmul;
+-    }
+-    return ceph_crc32c_intel_fast;
++  // crc32_iscsi_01 uses PCLMULQDQ as well as SSE 4.2.
++  if (ceph_arch_intel_sse42 && ceph_arch_intel_pclmul && ceph_crc32c_intel_fast_exists()) {
++    return ceph_crc32c_intel_fast_pclmul;
+   }
+ #elif defined(__arm__) || defined(__aarch64__)
+ # if defined(HAVE_ARMV8_CRC)
+diff --git a/src/common/crc32c_intel_fast.c b/src/common/crc32c_intel_fast.c
+index 922eb420955c..8c54b23a9edc 100644
+--- a/src/common/crc32c_intel_fast.c
++++ b/src/common/crc32c_intel_fast.c
+@@ -1,5 +1,5 @@
+ #include "acconfig.h"
+-#include "common/crc32c_intel_baseline.h"
++#include "include/int_types.h"
+ 
+ extern unsigned int crc32_iscsi_01(unsigned char const *buffer, uint64_t len, uint64_t crc) asm("crc32_iscsi_01");
+ extern unsigned int crc32_iscsi_by16_10(unsigned char const *buffer, uint64_t len, uint64_t crc) asm("crc32_iscsi_by16_10");
+@@ -47,24 +47,6 @@ uint32_t ceph_crc32c_intel_fast_pclmul(uint32_t crc, unsigned char const *buffer
+ 	return crc32_iscsi_01(buffer, len, crc);
+ }
+ 
+-uint32_t ceph_crc32c_intel_fast(uint32_t crc, unsigned char const *buffer, unsigned len)
+-{
+-	uint32_t v;
+-	unsigned left;
+-
+-	if (!buffer)
+-	{
+-	  return crc32_iscsi_zero_00(buffer, len, crc);
+-	}
+-
+-	left = ((unsigned long)buffer + len) & 7;
+-	len -= left;
+-	v = crc32_iscsi_01(buffer, len, crc);
+-	if (left)
+-		v = ceph_crc32c_intel_baseline(v, buffer + len, left);
+-	return v;
+-}
+-
+ int ceph_crc32c_intel_fast_exists(void)
+ {
+ 	return 1;
+@@ -82,9 +64,4 @@ uint32_t ceph_crc32c_intel_fast_pclmul(uint32_t crc, unsigned char const *buffer
+ 	return 0;
+ }
+ 
+-uint32_t ceph_crc32c_intel_fast(uint32_t crc, unsigned char const *buffer, unsigned len)
+-{
+-	return 0;
+-}
+-
+ #endif
+diff --git a/src/common/crc32c_intel_fast.h b/src/common/crc32c_intel_fast.h
+index 8886a9ac5a17..38fb049fe45f 100644
+--- a/src/common/crc32c_intel_fast.h
++++ b/src/common/crc32c_intel_fast.h
+@@ -13,7 +13,6 @@ extern int ceph_crc32c_intel_fast_avx512_vpclmul_exists(void);
+ 
+ extern uint32_t ceph_crc32c_intel_fast_avx512_vpclmul(uint32_t crc, unsigned char const *buffer, unsigned len);
+ extern uint32_t ceph_crc32c_intel_fast_pclmul(uint32_t crc, unsigned char const *buffer, unsigned len);
+-extern uint32_t ceph_crc32c_intel_fast(uint32_t crc, unsigned char const *buffer, unsigned len);
+ 
+ #else
+ 
+@@ -27,11 +26,6 @@ static inline uint32_t ceph_crc32c_intel_fast_pclmul(uint32_t crc, unsigned char
+ 	return 0;
+ }
+ 
+-static inline uint32_t ceph_crc32c_intel_fast(uint32_t crc, unsigned char const *buffer, unsigned len)
+-{
+-	return 0;
+-}
+-
+ #endif
+ 
+ #ifdef __cplusplus

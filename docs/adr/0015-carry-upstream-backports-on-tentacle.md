@@ -19,8 +19,9 @@ the build (the store path of a patch is its content and base name).
 
 - Tentacle: `tentacleBackports` (0001-0005, 0018-0023, 0026, 0034 and 0037, the upstream fixes; 0006-0012 and 0024 own), `deviceLightPatches` (0013,
   0014) and `cephadmUpgradeFixes` (0015-0017).
-- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024, 0026 and 0031-0035 and 0037, what 21.2.0 still lacks, with the
-  variants in `patches/umbrella/`; 0031-0033 and 0035 are Umbrella-only fixes from upstream's `umbrella` branch, 0034
+- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024, 0026, 0031-0035, 0037 and 0038, what 21.2.0 still lacks, with the
+  variants in `patches/umbrella/`; 0031-0033 and 0035 are Umbrella-only fixes from upstream's `umbrella` branch, 0038 an
+  Umbrella-only open backport, 0034
   and 0037 are the Umbrella files of fixes Tentacle carries too: the BlueFS fix and the unit.meta ports fix), then the same
   `deviceLightPatches` and `cephadmUpgradeFixes` as Tentacle.
 - Both: `mgrPrometheusFixes` (0030), after `cephadmUpgradeFixes`, the same file on both tracks.
@@ -105,6 +106,7 @@ Umbrella (21.2.0), per patch:
 | 0034 | yes, upstream backport, variant | #71594 (merged on `umbrella` after 21.2.0, four commits in order); Tentacle carries the same fix from its own backport #71593 (`patches/tentacle/`), since the Umbrella file does not apply to 20.2.5. Applies unchanged |
 | 0035 | yes, upstream backport, variant | Umbrella only: not present in 20.2.5. #72063 (Umbrella backport of main's ef640b202c69, merged on `umbrella` after 21.2.0; commit 382765ee2c5, tracker 77242) fixes d3f3bcbcf42, which made the TLS fields dependencies of mgmt-gateway and oauth2-proxy in 21.2.0: `generate_config()` stored the deps without the spec, so the serve loop reconfigured mgmt-gateway every cycle and an upgrade pass that reaches it never completed. 20.2.5's `get_dependencies()` has no TLS deps. Code hunks unchanged; the test's import hunk is ported (0007 and 0022 already add `import pytest` and a cephadmservice import). Applies after 0006-0008 and 0022 |
 | 0037 | yes, upstream backport, variant | #71866 (Umbrella backport of main's 1966b0c917, merged on `umbrella` after 21.2.0; commit 597e38b482f; tracker 76565), the same fix as Tentacle's port of #69043. Applies unchanged (offsets only); 21.2.0 already replaces the carried-over ports in `prepare_create()` and has `tests/services/test_mgr.py`, which the commit adapts. Applies after 0035 and before 0013-0017 |
+| 0038 | yes, upstream backport | Umbrella only: #75371 (open Umbrella backport of main's 4eeb787ba87, #74182, merged to main 2026-11-24 after 21.2.0; tracker 83440) fixes f1ffb15b74e (ISA-L 2.32.0, in 21.2.0), which dropped `crc32_iscsi_00` and the short-buffer fallback of `ceph_crc32c_intel_fast()`, the dispatch's choice on x86 with SSE 4.2 but no PCLMULQDQ: its length underflows on short buffers ending past an 8-byte boundary and the mon, mgr, CLI and clients segfault at their first messenger frames (a Proxmox VE guest on qemu's default CPU model plus SSE 4.2/AVX2). Such CPUs now get the table-driven code. Open, but it stops a production upgrade. 20.2.5 still has `crc32_iscsi_00` and the fallback. Applies unchanged; tested by the VM test `crc32c-no-pclmul` (both tracks) and `tests/crc32c.py` under `cpu.sh`'s Nehalem model |
 
 The other fixes on upstream's `umbrella` branch after 21.2.0 (216 commits, reviewed 2026-12-16; 0035 was missed there and
 added on 2026-12-18 after a test upgrade with mgmt-gateway hit its loop; 0037, #71866, merged 2026-10-29, was added the same
