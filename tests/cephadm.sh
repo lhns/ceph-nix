@@ -319,7 +319,8 @@ wait_for 60 "ganesha exporter on 9587" nfs_metrics || { ss -ltnp | grep -E ':(20
 # the exporter has counted the RPCs of the I/O above
 awk '$1 ~ /(^|_)rpcs_received_total/ { n += $NF } END { exit !(n > 0) }' "$art/nfs-metrics.txt"
 if tbx ceph --version | grep -q 'ceph version 21\.'; then
-	# an export's QOS_BLOCK is ENABLE_QOS code, as in upstream's image: without it Ganesha rejects the block
+	# the QOS_BLOCKs of the cluster and of an export are ENABLE_QOS code, as in upstream's image: without it Ganesha rejects the block
+	tbx ceph nfs cluster qos enable bandwidth_control nfs1 PerShare --max_export_write_bw 100MB --max_export_read_bw 100MB
 	tbx ceph nfs export qos enable bandwidth_control nfs1 /cephfs --max_export_write_bw 100MB --max_export_read_bw 100MB
 	tbx ceph nfs export qos get nfs1 /cephfs
 	wait_for 120 "nfs mount with QoS" mount_nfs
