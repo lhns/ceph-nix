@@ -271,7 +271,7 @@ diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.
 +    """The level an image declares (IMAGE_X86_64_ISA_LEVEL_LABEL), unparsed;
 +    None if it declares none.
 +    """
-+    return (labels or {}).get(IMAGE_X86_64_ISA_LEVEL_LABEL)
++    return labels.get(IMAGE_X86_64_ISA_LEVEL_LABEL) if labels else None
 +
 +
  def x86_64_isa_level_to_int(level: Optional[str]) -> Optional[int]:
