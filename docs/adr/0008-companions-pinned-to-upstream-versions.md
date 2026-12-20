@@ -29,3 +29,17 @@ too small, a heap overflow that fortify aborts on every RGW export load when cep
 
 Tentacle 20.2.5: upstream's image ships the same companion versions as 20.2.4 (`rpm -q`: `nfs-ganesha-5.9-2`,
 `tcmu-runner-1.5.2`, `ceph-iscsi-3.9`, `libstoragemgmt-1.10.1`), so nothing changes here.
+
+## Amendment (2026-12): Ganesha's exporter and QoS as in upstream's image
+
+cephadm writes `Monitoring_Port = 9587` (both tracks) and, on 21.2, `Cqos_Port` into ganesha.conf. Our Ganesha did not
+serve 9587: 5.9 was built without `USE_MONITORING` (it needs prometheus-cpp; upstream's image ships it, 1.1.0), so it
+did not even know the parameter. 9.16 has the exporter built in, but starts it only with `Enable_Metrics`, which
+defaults to false and which the 20.2.5 and 21.2.x templates never set (Ceph main sets it from the new spec option
+`enable_nfs_metrics`; 21.2 has none). Now: 5.9 is built with prometheus-cpp; 9.16 defaults `Enable_Metrics` to true
+(a one-line source change, an explicit `false` still wins), so the 21.2 scrape target on 9587 is up. Also on 9.16:
+`ENABLE_QOS=ON`, which upstream's image has (the `QOS_BLOCK` of exports, `ceph nfs export|cluster qos`).
+
+Not changed: cluster QoS (`Cqos_Port`, port 31311). Ganesha 9.16 does not have it, upstream's v21.2.0 and v21.2.1
+images do not either (they log the same "Unknown parameter"); it first appears in V16.0. That would break the pin
+above, so Ganesha keeps ignoring the parameter, harmlessly.

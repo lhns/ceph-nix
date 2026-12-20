@@ -1,7 +1,10 @@
 # NFS-Ganesha pinned to the release upstream's quay.io/ceph/ceph image ships for this Ceph release (ADR 0008:
 # 5.9 for Tentacle 20.2.5, 9.16 for Umbrella 21.2.0), not nixpkgs' 9.13. A different Ganesha major changes the
 # rados_cluster recovery behaviour: after `ceph orch upgrade` the export stayed in grace forever (tests/upgrade.sh).
-# Same FSALs and options as upstream's RPM: FSAL_CEPH, FSAL_RGW, RADOS_RECOV, RADOS_URLS.
+# Same FSALs and options as upstream's RPM: FSAL_CEPH, FSAL_RGW, RADOS_RECOV, RADOS_URLS, the Prometheus exporter
+# (USE_MONITORING; 5.9 builds it only with prometheus-cpp, 9.x bundles its own) and, on 9.x, QoS (ENABLE_QOS: the
+# QOS_BLOCK of exports and `ceph nfs cluster qos`). Cluster QoS (`Cqos_Port`, which cephadm 21.2 always writes) is not
+# in 9.16, nor in upstream's image: it first appears in V16.0.
 # Both use the nTIRPC submodule of their release: nixpkgs' ntirpc is a different version.
 {
   pkgs,
@@ -11,6 +14,7 @@
 let
   inherit (pkgs) lib;
   nixpkgsGanesha = pkgs.nfs-ganesha;
+  ganesha9 = lib.versionAtLeast version "9";
   hashes = {
     "5.9" = "sha256-cqX69vc9wPklguqXMnp75zai6vtBrl6IgfwFbNHaKBA=";
     "9.16" = "sha256-OkKQ5z9lsKu2NxW7TuBg2ag4bI6DK5e2ZGVby3zN0W0=";
@@ -55,6 +59,7 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     "-DENABLE_VFS_POSIX_ACL=ON"
     "-DUSE_ACL_MAPPING=ON"
     "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON"
+    "-DUSE_MONITORING=ON"
     "-DUSE_MAN_PAGE=ON"
     "-DUSE_RADOS_RECOV=ON"
     "-DRADOS_URLS=ON"
@@ -65,7 +70,10 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     "-DDBUS_LIBRARY_DIRS=${lib.getLib pkgs.dbus}/lib"
     "-DDBUS_INCLUDE_DIRS=${lib.getDev pkgs.dbus}/include/dbus-1.0\;${lib.getLib pkgs.dbus}/lib/dbus-1.0/include"
     "-DDBUS_LIBRARIES=dbus-1"
-  ];
+  ]
+  ++ lib.optionals ganesha9 [ "-DENABLE_QOS=ON" ]
+  # 5.9 turns monitoring off, with only a warning, unless this variable is set (the config file of prometheus-cpp does not)
+  ++ lib.optionals (!ganesha9) [ "-Dprometheus-cpp_INCLUDE_DIR=${lib.getDev pkgs.prometheus-cpp}/include" ];
 
   nativeBuildInputs = with pkgs; [
     cmake
@@ -89,7 +97,8 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     util-linux.dev
     libnsl
     ceph
-  ];
+  ]
+  ++ lib.optional (!ganesha9) pkgs.prometheus-cpp;
 
   postPatch = ''
     substituteInPlace src/tools/mount.9P --replace-fail "/bin/mount" "/usr/bin/env mount"
@@ -97,7 +106,14 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     sed -i 's|GANESHA_CONFIG_PATH "@SYSCONFDIR@/ganesha/ganesha.conf"|GANESHA_CONFIG_PATH "/etc/ganesha/ganesha.conf"|' src/include/config-h.in.cmake
     grep -q 'GANESHA_CONFIG_PATH "/etc/ganesha/ganesha.conf"' src/include/config-h.in.cmake
   ''
-  + lib.optionalString (lib.versionOlder version "9") ''
+  + lib.optionalString ganesha9 ''
+    # cephadm 21.2 writes Monitoring_Port (and its daemon's port list has 9587) but not Enable_Metrics, which defaults to
+    # false and keeps the exporter off; 21.2 has no spec option for it (Ceph main added enable_nfs_metrics). An explicit
+    # `Enable_Metrics = false` still wins.
+    sed -i 's|CONF_ITEM_BOOL("Enable_Metrics", false,|CONF_ITEM_BOOL("Enable_Metrics", true,|' src/support/nfs_read_conf.c
+    grep -q 'CONF_ITEM_BOOL("Enable_Metrics", true,' src/support/nfs_read_conf.c
+  ''
+  + lib.optionalString (!ganesha9) ''
     # 5.9 sizes the "--cluster=<name>" buffer as strlen+8, but the prefix alone is 10 chars + NUL: a heap overflow
     # on every RGW export load when a cluster name is set (cephadm sets it). Fixed in 9.x (+11); fortify aborts on it.
     substituteInPlace src/FSAL/FSAL_RGW/main.c \
@@ -109,6 +125,16 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     for f in $out/bin/* $(find $out/lib -name '*.so*' -type f); do
       patchelf --add-rpath $out/lib "$f" 2>/dev/null || true
     done
+  '';
+
+  # a silently disabled feature must fail the build, not a VM test
+  doInstallCheck = true;
+  installCheckPhase = ''
+    lib=$(readlink -f $out/lib/libganesha_nfsd.so)
+    for s in Monitoring_Port ${lib.optionalString ganesha9 "Enable_Metrics enable_qos"}; do
+      grep -aq "$s" "$lib" || { echo "$lib lacks the config item $s"; exit 1; }
+    done
+    ${lib.optionalString ganesha9 "[ -e $out/lib/libganesha_monitoring.so ]"}
   '';
 
   postInstall = ''
