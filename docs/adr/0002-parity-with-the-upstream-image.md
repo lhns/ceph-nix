@@ -66,7 +66,8 @@ Audit of 2026-11: `ceph.spec.in` at each image's `CEPH_SHA1` (Tentacle v20.2.4 `
   only build change in `ceph.spec.in` from 20.2.4 to 20.2.5, besides the new `rgw-policy-test` tool.
 - Source patches of both tracks (ADR 0017): 0013 (the mgr's by-path link of a device) and 0014 (`ceph device light`
   reports a failed blink) and, for cephadm (ADR 0015), 0015 (no cephx key in `cephadm.log`), 0016 (`upgrade start
-  --limit` within an `ok-to-stop` batch) and 0017 (mgr/mon keys rotated only while insecure);
+  --limit` within an `ok-to-stop` batch), 0017 (mgr/mon keys rotated only while insecure) and 0039 (the upgrade CPU
+  check takes the level the image declares in its label `CEPH_MIN_X86_64_ISA_LEVEL`, which only our image has);
   `/usr/libexec/ceph-nix/device-light` and `blink-disk` are files of ours (README, "Disk locate LED").
 - Source patches (ADR 0015; Umbrella carries 0001, 0005-0012, 0018-0022 and 0024 as marked there): the purged-snaps
   scrub rewrite

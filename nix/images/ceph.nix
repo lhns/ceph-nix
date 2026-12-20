@@ -329,6 +329,9 @@ pkgs.dockerTools.streamLayeredImage {
       "org.opencontainers.image.licenses" = "LGPL-2.1-or-later AND GPL-2.0-only";
       "ceph" = "True";
       "CEPH_REF" = cephRef;
+      # The CPU level the binaries need, which cephadm's upgrade check reads (patch 0039, ADR 0015). The cpu job of
+      # ceph-track.yml runs the image on Nehalem (x86-64-v2) and checks this label.
+      "CEPH_MIN_X86_64_ISA_LEVEL" = "x86-64-v2";
     };
   };
 }

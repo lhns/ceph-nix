@@ -18,7 +18,7 @@ Umbrella variant keeps its Tentacle file's name; moving a file between folders k
 the build (the store path of a patch is its content and base name).
 
 - Tentacle: `tentacleBackports` (0001-0005, 0018-0023, 0026, 0034 and 0037, the upstream fixes; 0006-0012 and 0024 own), `deviceLightPatches` (0013,
-  0014) and `cephadmUpgradeFixes` (0015-0017).
+  0014) and `cephadmUpgradeFixes` (0015-0017, 0039).
 - Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024, 0026, 0031-0035, 0037 and 0038, what 21.2.0 still lacks, with the
   variants in `patches/umbrella/`; 0031-0033 and 0035 are Umbrella-only fixes from upstream's `umbrella` branch, 0038 an
   Umbrella-only open backport, 0034
@@ -51,7 +51,7 @@ The Tentacle tables follow (the patches carried from upstream, then our own); th
 | `0037-cephadm-reconfig-unit-meta-ports` | ceph/ceph#69043 commit 1966b0c917 (merged to main 2026-06-30), no Tentacle backport PR found; Umbrella has #71866; tracker 76565. A port: 20.2.5 lacks `tests/services/` and the `prepare_create()` replacement of the carried-over ports (ceph/ceph#68915, tracker 76564, in 21.2.0), which the port takes with it | `cephadm deploy --reconfig` opened new ports in the firewall but never wrote them to the daemon's `unit.meta` (`ports` was written at the first deploy only), and the mgr's ports were not reconfigured when a module was enabled or disabled. A host that rebuilds its open ports from `unit.meta` at boot (a host-side firewalld shim) lost the ports a reconfig had opened. The mgr service now stores `port:N`/`sd_port:N` as dependencies (so the serve loop reconfigures it when a module's port changes), the reconfig writes `ports` to `unit.meta`, the cached mgr ports follow. Tests: the upstream ones, in the new `tests/test_mgr_ports.py`, and ours for the `unit.meta` write (`test_reconfig_updates_unit_meta_ports` in `src/cephadm/tests/test_deploy.py`, also on Umbrella; upstream has none). Drop when a 20.2.x release has a backport of #69043 |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
-test of ours in each of 0006-0011, 0014-0017, 0024 and 0030 (run by `cephadm-pytest`; the header says how it fails without the patch).
+test of ours in each of 0006-0011, 0014-0017, 0024, 0030 and 0039 (run by `cephadm-pytest`; the header says how it fails without the patch).
 0012's test is C++ and not built (`WITH_TESTS=false`); 0013 has none (the ceph-host VM test checks it):
 
 | Patch | Upstream | Why |
@@ -68,6 +68,7 @@ test of ours in each of 0006-0011, 0014-0017, 0024 and 0030 (run by `cephadm-pyt
 | `0015-cephadm-redact-keys-in-deploy-log` | none found (2026-12) | `cephadm deploy-from` logged the whole deploy config at debug level, so the daemon keyring with its cephx key went to `/var/log/ceph/cephadm.log` on every deploy; `key = ...` and secret-named fields are now `<redacted>` |
 | `0016-cephadm-upgrade-limit-within-batch` | none; ceph/ceph#74751 (open, tracker 77093) fixes only the count lost across an mgr respawn | `upgrade start --limit 1` redeployed a whole `ok-to-stop` batch (9 OSDs, "limited to 1 daemons (-8 remaining)"): the limit was checked before the redeploy loop, not within it. The list is cut at the first daemon over the limit; redeploy-only entries do not count |
 | `0017-cephadm-rotate-mgr-mon-keys-only-if-insecure` | none found; the OSD/MDS equivalent is 0004 (#71810) | every `upgrade start` rotated the mgr keys and the shared mon key and restarted all mgrs and mons once the mons were on the target image (its done-list lives in the upgrade state). Now only entities named by `AUTH_INSECURE_SERVICE_KEY_TYPE` (`mgr.<id>`, `mon.`) are rotated and redeployed; the cipher step is unchanged |
+| `0039-cephadm-upgrade-cpu-check-reads-image-label` | none; no upstream image or PR declares its CPU level (21.2.0 and main, 2026-12) | the upgrade check refused 21.x on hosts below x86-64-v3, right for upstream's images but not for ours, built for x86-64-v2; the only way through was turning the check off. The image declares its level in the label `CEPH_MIN_X86_64_ISA_LEVEL`, which replaces the per-release table; no label keeps the table, a malformed one refuses. No new option |
 | `0024-cephadm-monitoring-peers-and-urls-by-ip` | none found (2026-12); upstream main still uses `get_fqdn()` for the alertmanager peers and the Loki URLs. ceph/ceph#74220 (open) changes the prometheus SD URLs in `prometheus.yml`, not these | the monitoring stack named peers by `get_fqdn()`: the alertmanager cluster peers (`--cluster.peer`, an argument in `unit.run`), the Grafana Loki datasource, promtail's Loki client and the stored/recomputed dashboard API URLs of Grafana, Alertmanager and Prometheus, plus the snmp-gateway URLs, now use `dd.ip` or the inventory address (IPv6 bracketed by `build_url`). Each store/compare pair of the dashboard URLs is changed on both sides. Not changed: `domain` and every `host_fqdn(s)` for certificates, `get_dashboard_urls()`, `get_fqdn()` itself. Test: `tests/test_monitoring_ip_addrs.py` plus the updated expectations of the existing tests |
 | `0025-blkdev-stacked-devices` | none; not filed upstream (owner decision, ADR 0014); dm-only logic from ceph/ceph#25672 | `get_raw_devices()` followed `slaves` only through `dm-*`, so an OSD on Open-CAS, md or bcache reported no `device_ids` and was missing from `ceph device ls` and the SMART scrape. Applied first on both tracks (`common.nix`); a plain commit-message patch without a `#` header, its own ADR carries the details |
 | `0030-mgr-prometheus-restart-engine-only-on-own-settings` | none found (2026-12; main's serve loop is the same). Tracker 83362 (open, target v20.2.6, no PR) reports it for dashboard logins and suggests this fix; not filed by us (a tracker text is drafted in the PR that added the patch) | `config_notify()` comes for any mgr or global option of any module and when the mgr's mon session re-delivers its config; the serve loop restarted the HTTP engine on each, so `/metrics` was down about 20 s 1-2 times a day (balancer, dashboard, `container_image`, mon elections) and snaptrim-guard went blind. Now it restarts only when what the engine was started with differs: `server_addr`, `server_port`, `scrape_interval`, `stale_cache_strategy`, the scheme from `orch get-security-config` (re-read on every notification, so the mgmt-gateway switch to https still restarts it) and the cephadm root CA (each `generate-certificates` call issues a new certificate, so the CA identifies it). The scrape options are now reread on each start, so their restart applies them. Test: `tests/test_prometheus_engine_restart.py` (cephadm-pytest; its serve-loop test fails without the patch) and the ceph-host VM test (both tracks: `mgr/balancer/mode` keeps the engine, `mgr/prometheus/server_port` moves it). Drop when a release of the track restarts the engine only for its own settings (ceph/ceph#74288, open, only stops the dashboard login's option write) |
@@ -90,6 +91,7 @@ Umbrella (21.2.0), per patch:
 | 0015 | yes | the log line and `context_getters.py` are the same in 21.2.0 (offsets only); applies unchanged |
 | 0016 | yes | the cut is made at the start of `_upgrade_daemons`, which is the same in 21.2.0; `_to_upgrade` differs there (`ok-to-upgrade` batches) but is not touched, so the cap covers those batches too |
 | 0017 | yes | `_rotate_mgr_mon_auth_keys` is the same in 21.2.0 (offsets only); 21.2.0 has no `.get('checks', {})` guard, so the patch reads the health check with its own `or {}` |
+| 0039 | yes | the same code in 21.2.0 apart from context; the `upgrade.py` hunks have two lines of context so one file applies to both |
 | 0018 | yes, upstream commit | 21.2.0 has the same cow (#62682's option defaults to the old behaviour); the commit applies unchanged (offset only) in `patches/umbrella/`, Tentacle's file is the port |
 | 0019 | yes | #73192 is open (against main), not in 21.2.0; `_do_cap_update()`, `check_inode_max_size()` and `handle_reqrdlock()` are the same there. Applies unchanged (offsets only). The stat-stall VM test runs on Tentacle only |
 | 0020 | yes | #73698 is open (against main), not in 21.2.0, whose `flag_reservations_failure()` requeues the wiped target the same way. Applies unchanged (offset only) |
@@ -124,7 +126,7 @@ Rules:
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 brings none; 0005's is a
   teuthology test, not run here). CI builds with `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run.
   The `cephadm-pytest` job (ceph-nix #42) runs the cephadm and mgr cephadm unit tests on the patched source: the tests
-  of 0002, 0003, 0006-0011, 0015-0017, 0022-0024, 0030 (`tests/test_prometheus_engine_restart.py`), 0035 and 0037 (`tests/test_mgr_ports.py` on Tentacle, `tests/services/test_mgr.py` on Umbrella), the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
+  of 0002, 0003, 0006-0011, 0015-0017, 0022-0024, 0030, 0039 (`tests/test_prometheus_engine_restart.py`), 0035 and 0037 (`tests/test_mgr_ports.py` on Tentacle, `tests/services/test_mgr.py` on Umbrella), the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
   0014's two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by
   the ceph-host VM test) are not run by it. The functional tests (`tests/cephadm.sh`, VM tests) deploy with the patched
   cephadm and run OSDs with the patched code.
@@ -145,7 +147,7 @@ Rules:
   explicit). Where 21.2.0 moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied
   instead of the file in `patches/tentacle/`; the fix is the same. Checked against the 21.2.0 sources: each patch
   applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
-  not in these lists; 0005, 0009, 0010, 0012, 0013-0017, 0019-0021 and 0030 are the same file on both tracks
+  not in these lists; 0005, 0009, 0010, 0012, 0013-0017, 0019-0021, 0030 and 0039 are the same file on both tracks
   (`patches/common/`).
 
 The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped
