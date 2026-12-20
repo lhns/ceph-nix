@@ -111,9 +111,8 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     grep -q 'GANESHA_CONFIG_PATH "/etc/ganesha/ganesha.conf"' src/include/config-h.in.cmake
   ''
   + lib.optionalString ganesha9 ''
-    # cephadm 21.2 writes Monitoring_Port (and its daemon's port list has 9587) but not Enable_Metrics, which defaults to
-    # false and keeps the exporter off; 21.2 has no spec option for it (Ceph main added enable_nfs_metrics). An explicit
-    # `Enable_Metrics = false` still wins.
+    # The exporter starts only with Enable_Metrics (default false), which cephadm 21.2 never writes although it
+    # opens 9587 for it. Default it on; an explicit `Enable_Metrics = false` still wins.
     sed -i 's|CONF_ITEM_BOOL("Enable_Metrics", false,|CONF_ITEM_BOOL("Enable_Metrics", true,|' src/support/nfs_read_conf.c
     grep -q 'CONF_ITEM_BOOL("Enable_Metrics", true,' src/support/nfs_read_conf.c
   ''
@@ -134,11 +133,11 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
   # a silently disabled feature must fail the build, not a VM test
   doInstallCheck = true;
   installCheckPhase = ''
-    lib=$(readlink -f $out/lib/libganesha_nfsd.so)
+    nfsd=$(readlink -f "$out/lib/libganesha_nfsd.so")
     for s in Monitoring_Port ${lib.optionalString ganesha9 "Enable_Metrics enable_qos"}; do
-      grep -aq "$s" "$lib" || { echo "$lib lacks the config item $s"; exit 1; }
+      grep -aq "$s" "$nfsd" || { echo "$nfsd lacks the config item $s"; exit 1; }
     done
-    ${lib.optionalString ganesha9 "[ -e $out/lib/libganesha_monitoring.so ]"}
+    ${lib.optionalString ganesha9 "test -e $out/lib/libganesha_monitoring.so"}
   '';
 
   postInstall = ''

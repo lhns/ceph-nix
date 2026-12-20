@@ -32,14 +32,10 @@ Tentacle 20.2.5: upstream's image ships the same companion versions as 20.2.4 (`
 
 ## Amendment (2026-12): Ganesha's exporter and QoS as in upstream's image
 
-cephadm writes `Monitoring_Port = 9587` (both tracks) and, on 21.2, `Cqos_Port` into ganesha.conf. Our Ganesha did not
-serve 9587: 5.9 was built without `USE_MONITORING` (it needs prometheus-cpp; upstream's image ships it, 1.1.0), so it
-did not even know the parameter. 9.16 has the exporter built in, but starts it only with `Enable_Metrics`, which
-defaults to false and which the 20.2.5 and 21.2.x templates never set (Ceph main sets it from the new spec option
-`enable_nfs_metrics`; 21.2 has none). Now: 5.9 is built with prometheus-cpp; 9.16 defaults `Enable_Metrics` to true
-(a one-line source change, an explicit `false` still wins), so the 21.2 scrape target on 9587 is up. Also on 9.16:
-`ENABLE_QOS=ON`, which upstream's image has (the `QOS_BLOCK` of exports, `ceph nfs export|cluster qos`).
+cephadm writes `Monitoring_Port` (20.2.5, 21.2) and `Cqos_Port` (21.2) into ganesha.conf. We did not serve 9587:
+5.9 was built without monitoring (upstream builds it with prometheus-cpp), and 9.16 starts the exporter only with
+`Enable_Metrics`, which defaults to false and which no 20.2.5/21.2 template sets. Now 5.9 has prometheus-cpp and 9.16
+defaults `Enable_Metrics` to true (an explicit false still wins); 9.16 also gets `ENABLE_QOS`, as upstream's has.
 
-Not changed: cluster QoS (`Cqos_Port`, port 31311). Ganesha 9.16 does not have it, upstream's v21.2.0 and v21.2.1
-images do not either (they log the same "Unknown parameter"); it first appears in V16.0. That would break the pin
-above, so Ganesha keeps ignoring the parameter, harmlessly.
+Cluster QoS (`Cqos_Port`) stays out: it is not in 9.16, nor in upstream's 21.2 images (same "Unknown parameter",
+harmless), and first ships in Ganesha V16.0, which would break the pin.
