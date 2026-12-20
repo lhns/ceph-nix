@@ -10,7 +10,7 @@ SCRAPE_INTERVAL = 5
 WARMUP = 90  # s of load before sampling (module start, caches and allocator settle)
 SAMPLES = 24
 SAMPLE_STEP = 15  # s; 6 minutes of samples
-THRESHOLD_MB_PER_MIN = 8
+THRESHOLD_MB_PER_MIN = 8  # measured in CI: unfixed Umbrella 31.5, Tentacle (control) 1.3
 
 with subtest("the map cache is on (Umbrella) and prometheus collects quickly"):
     if P["track"] == "umbrella":
