@@ -47,6 +47,21 @@
             log_max_recent = 100000
           '';
         };
+
+      # A mon, a mgr and two OSDs on qemu's default CPU model plus the flags of a Proxmox VE guest that lacks PCLMULQDQ
+      # (SSE 4.2, AVX2, AES): 21.2.0's crc32c crashed there (patch 0038).
+      crc32cNoPclmul =
+        track:
+        import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self track;
+          name = "crc32c-no-pclmul";
+          driver = ./nix/tests/crc32c-no-pclmul/driver.py;
+          files."crc32c.py" = ./tests/crc32c.py;
+          osds = 2;
+          memorySize = 4096;
+          globalTimeout = 3600;
+          cpu = "qemu64,-svm,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16,+movbe,+x2apic,+aes,+xsave,+avx,+f16c,+fma,+abm,+bmi1,+bmi2,+avx2";
+        };
     in
     {
       formatter.${system} = pkgs.nixfmt;
@@ -99,6 +114,9 @@
         test-pg-split-race-umbrella = splitRace "umbrella" 6;
         test-pg-split-race-long = splitRace "tentacle" 12;
         test-pg-split-race-long-umbrella = splitRace "umbrella" 12;
+        # crc32c on a CPU without PCLMULQDQ (patch 0038), both tracks (jobs of .github/workflows/vm-tests.yml).
+        test-crc32c-no-pclmul = crc32cNoPclmul "tentacle";
+        test-crc32c-no-pclmul-umbrella = crc32cNoPclmul "umbrella";
         # The host's CLI tools (client.enable), per track; needs the Ceph build like the others, but boots one small VM.
         test-ceph-client = import ./nix/tests/ceph-client.nix { inherit pkgs self; };
         test-ceph-client-umbrella = import ./nix/tests/ceph-client.nix {

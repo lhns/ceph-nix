@@ -71,6 +71,8 @@ let
   # (Umbrella only, upstream's umbrella branch after 21.2.0) stores mgmt-gateway's TLS deps with the spec, which ends
   # 21.2.0's reconfigure loop of mgmt-gateway and oauth2-proxy; 20.2.5 has no TLS deps. 0037 is upstream's Umbrella backport
   # of the unit.meta ports fix (merged on `umbrella` after 21.2.0; Tentacle's file is the port of the main commit).
+  # 0038 (Umbrella only, the open Umbrella backport) gives x86 CPUs without PCLMULQDQ the generic crc32c: 21.2.0's SSE
+  # 4.2 path there reads past short buffers and every daemon and client segfaults; 20.2.5 still has the old code.
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/common/0005-mds-rogue-reference-to-purging-inode.patch
@@ -94,6 +96,7 @@ let
     ./patches/umbrella/0034-bluefs-log-seq-reservation.patch
     ./patches/umbrella/0035-cephadm-mgmt-gateway-persist-tls-deps.patch
     ./patches/umbrella/0037-cephadm-reconfig-unit-meta-ports.patch
+    ./patches/umbrella/0038-common-crc32c-generic-code-without-pclmul.patch
   ];
 
   # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a

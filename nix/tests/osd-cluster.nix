@@ -20,6 +20,8 @@
   # files placed under /etc/<name>/ in the VM (Python helpers run there with the rados module, `/run/pyrados`)
   files ? { },
   memorySize ? 8192,
+  # a qemu `-cpu` model for the VM (default: the NixOS test driver's)
+  cpu ? null,
   globalTimeout ? 3 * 3600,
 }:
 let
@@ -51,6 +53,7 @@ pkgs.testers.runNixOSTest {
       cores = 4;
       inherit memorySize;
       diskSize = 16384;
+      qemu.options = lib.mkIf (cpu != null) (lib.mkAfter [ "-cpu ${cpu}" ]);
     };
     environment.etc = lib.mapAttrs' (n: f: lib.nameValuePair "${name}/${n}" { source = f; }) files // {
       "ceph/ceph.conf".text = ''
