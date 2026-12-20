@@ -73,7 +73,9 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
   ]
   ++ lib.optionals ganesha9 [ "-DENABLE_QOS=ON" ]
   # 5.9 turns monitoring off, with only a warning, unless this variable is set (the config file of prometheus-cpp does not)
-  ++ lib.optionals (!ganesha9) [ "-Dprometheus-cpp_INCLUDE_DIR=${lib.getDev pkgs.prometheus-cpp}/include" ];
+  ++ lib.optionals (!ganesha9) [
+    "-Dprometheus-cpp_INCLUDE_DIR=${lib.getDev pkgs.prometheus-cpp}/include"
+  ];
 
   nativeBuildInputs = with pkgs; [
     cmake
@@ -84,21 +86,23 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     dbus
   ];
 
-  buildInputs = with pkgs; [
-    acl
-    krb5
-    xfsprogs
-    btrfs-progs
-    jemalloc
-    dbus.lib
-    libcap
-    liburcu
-    nfs-utils
-    util-linux.dev
-    libnsl
-    ceph
-  ]
-  ++ lib.optional (!ganesha9) pkgs.prometheus-cpp;
+  buildInputs =
+    with pkgs;
+    [
+      acl
+      krb5
+      xfsprogs
+      btrfs-progs
+      jemalloc
+      dbus.lib
+      libcap
+      liburcu
+      nfs-utils
+      util-linux.dev
+      libnsl
+      ceph
+    ]
+    ++ lib.optional (!ganesha9) pkgs.prometheus-cpp;
 
   postPatch = ''
     substituteInPlace src/tools/mount.9P --replace-fail "/bin/mount" "/usr/bin/env mount"
