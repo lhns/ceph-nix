@@ -61,8 +61,15 @@ Not verified:
 
 `nixosModules.ceph-host` makes a NixOS machine a Ceph host run by cephadm (see
 [ADR 0004](docs/adr/0004-ceph-on-nixos-via-cephadm.md)): podman, LVM, chrony, a patched cephadm, a writable
-`/etc/systemd/system` overlay, the FHS paths cephadm needs, SSH for the orchestrator and the Ceph firewall ports.
+`/etc/systemd/system` overlay, the FHS paths cephadm needs, SSH for the orchestrator, and a `firewall-cmd` shim through
+which cephadm opens its daemons' ports in the NixOS firewall ([ADR 0021](docs/adr/0021-cephadm-ports-through-a-firewalld-shim.md)).
 Compose it with your own base (it does not bring networking, a bootloader or users).
+
+cephadm opens the ports it announces (dashboard, exporters, monitoring, NFS, ...) to `firewall.clusterSource` only, and
+records them in each daemon's `unit.meta`, from which the set is rebuilt at boot. The firewall needs the nftables
+backend. What clients outside that source reach is yours to declare in `networking.firewall`: at least the mon ports and
+the 6800-7300 range, and NFS 2049 on NFS hosts. cephadm's `--add-service` for an undeclared one only warns in the
+journal (tag `cephadm-firewall`).
 
 `client.enable` (default true) also puts the CLI tools on the host: `ceph`, `rados`, `rbd`, `osdmaptool`, `crushtool`,
 `monmaptool` and `mount.ceph` (for `fileSystems` of type `ceph` too), from `packages.x86_64-linux.ceph-client-tentacle` or
@@ -79,7 +86,11 @@ and `/etc/ceph` are yours. The test is `nix build .#test-ceph-client`.
     cephadmPackage = ceph-nix.packages.x86_64-linux.cephadm-tentacle.host; # required: cephadm-umbrella.host for Umbrella
     client.package = ceph-nix.packages.x86_64-linux.ceph-client-tentacle; # required: ceph-client-umbrella for Umbrella
     # clientKernelModules = true;           # rbd/ceph kernel modules, for hosts that map or mount
+    firewall.clusterSource = "192.0.2.0/24"; # required: the cluster network, allowed to reach cephadm's ports
   };
+  networking.nftables.enable = true;
+  networking.firewall.allowedTCPPorts = [ 3300 6789 ]; # mon, for clients
+  networking.firewall.allowedTCPPortRanges = [ { from = 6800; to = 7300; } ]; # osd, mgr, mds
 }
 ```
 

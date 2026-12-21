@@ -1,6 +1,6 @@
 # 4. Run Ceph on NixOS via cephadm with our image
 
-Status: Accepted (2026-10)
+Status: Accepted (2026-10); the firewall ports (`openFirewall`) are superseded by [0021](0021-cephadm-ports-through-a-firewalld-shim.md)
 
 ## Context
 

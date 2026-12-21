@@ -5,7 +5,9 @@
 # rbd-mirror, cephfs-mirror, ceph-exporter), checked again after the reboot. Also patch 0030: the mgr prometheus module
 # restarts its engine for a change of its port, not for another module's option. And patch 0039: `ceph orch upgrade
 # check` of the image passes on these x86-64-v2 hosts (the image's label replaces upstream's v3 for 21.x).
-# And the host's logrotate.service makes the daemons reopen their rotated log files (cephadm's postrotate HUP).
+# And the host's logrotate.service makes the daemons reopen their rotated log files (cephadm's postrotate HUP). cephadm
+# opens its daemons' ports through the module's firewall-cmd shim (ADR 0021), and in the end no unit's journal may hold
+# "command not found".
 #
 # Slow (about 42 to 52 minutes, 2 GB image), so it is a package run by .github/workflows/vm-tests.yml, not a check.
 {
@@ -103,6 +105,17 @@ let
     print(hashlib.md5(data).hexdigest())
   '';
 
+  # The ports the daemons' unit.meta files record on a host: what cephadm-firewall-refill fills the set with (ADR 0021).
+  recordedPorts = pkgs.writeText "recorded-ports.py" ''
+    import glob, json
+
+    ports = set()
+    for path in glob.glob("/var/lib/ceph/*/*/unit.meta"):
+        with open(path) as f:
+            ports.update(json.load(f).get("ports") or [])
+    print(json.dumps(sorted(ports)))
+  '';
+
   # iSCSI initiator name of node1 (the client); node2 hosts the gateway
   initiator = "iqn.2004-10.org.nixos:node1";
 
@@ -133,7 +146,21 @@ let
       cephadmPackage = cephadm.host;
       client.package = packages."ceph-client-${track}";
       orchestratorKeys = [ keys.snakeOilPublicKey ];
+      # cephadm opens its daemons' ports to the test network through the firewall-cmd shim (ADR 0021)
+      firewall.clusterSource = "192.168.1.0/24";
     };
+    networking.nftables.enable = true;
+    # What a site declares open to all: the mon and the 6800-7300 range (the shim's services ceph-mon and ceph)
+    networking.firewall.allowedTCPPorts = [
+      3300
+      6789
+    ];
+    networking.firewall.allowedTCPPortRanges = [
+      {
+        from = 6800;
+        to = 7300;
+      }
+    ];
     virtualisation.containers.registries.insecure = [ registry ];
     # Test VMs ship without switch-to-configuration.
     system.switch.enable = true;
@@ -339,6 +366,7 @@ pkgs.testers.runNixOSTest {
           for m in hosts:
               run(m, "systemctl list-units 'ceph*' --all --no-pager")
               run(m, "journalctl -u 'ceph*' --no-pager -n 150")
+              run(m, "nft list set inet nixos-fw cephadm-ports; journalctl -t cephadm-firewall --no-pager -n 50")
 
 
       def jsonq(cmd):
@@ -645,6 +673,15 @@ pkgs.testers.runNixOSTest {
 
 
 
+      def cephadm_ports(m):
+          """(the live set cephadm-ports, the ports the host's unit.meta files record)"""
+          listing = json.loads(m.succeed("nft -j list set inet nixos-fw cephadm-ports"))
+          live = {e for i in listing["nftables"] for e in i.get("set", {}).get("elem", [])}
+          recorded = set(json.loads(m.succeed("python3 ${recordedPorts}")))
+          print(f"[{m.name}] cephadm-ports {sorted(live)}, recorded in unit.meta {sorted(recorded)}")
+          return live, recorded
+
+
       ec_md5 = lambda: quiet("bash -c 'rados -p ecpool get obj - | md5sum'")
 
       for m in hosts:
@@ -922,6 +959,12 @@ pkgs.testers.runNixOSTest {
               wait_healthy(6)
               ceph("orch ps")
 
+          with subtest("cephadm opened its daemons' ports through the firewall-cmd shim"):
+              for m in hosts:
+                  ok(m, "grep -c 'firewalld ready' /var/log/ceph/cephadm.log")
+                  live, recorded = cephadm_ports(m)
+                  assert recorded and recorded <= live, (m.name, sorted(recorded - live))
+
           with subtest("mgr prometheus: another module's option does not restart its engine, its port does (0030)"):
               ceph("mgr module enable prometheus")
 
@@ -1056,11 +1099,27 @@ pkgs.testers.runNixOSTest {
               wait_until("dashboard health", lambda: dashboard_health() or True, 300)
               wait_until("ceph-exporter metrics", lambda: exporters() or True, 120)
               wait_healthy(6)
+              # the boot filled the set from unit.meta, and only from it
+              for m in hosts:
+                  live, recorded = cephadm_ports(m)
+                  assert live == recorded, (m.name, sorted(live ^ recorded))
 
           with subtest("switch-to-configuration after the reboot"):
               for m in [node2, node1]:
                   switch(m)
               wait_healthy(6)
+
+          # Last, so it covers every subtest before it: a tool missing from a unit's PATH logs "command not found" in
+          # the unit's journal (logrotate's killall and pkill did, #91), whichever unit it is.
+          with subtest("no unit logged 'command not found'"):
+              hits = []
+              for m in hosts:
+                  boots = m.succeed("journalctl --list-boots --no-pager -q").strip().splitlines()
+                  assert len(boots) >= 2, (m.name, boots)  # persistent journal: the boot before the reboot is read too
+                  out = m.execute("journalctl --no-pager -q -o with-unit | grep -F 'command not found'")[1]
+                  hits += [f"[{m.name}] {line}" for line in out.splitlines()]
+              print("\n".join(hits))
+              assert not hits, f"{len(hits)} journal lines with 'command not found'"
       except Exception:
           diagnostics()
           raise
