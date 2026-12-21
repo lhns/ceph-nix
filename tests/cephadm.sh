@@ -308,7 +308,9 @@ step "nfs: cephadm's Monitoring_Port is served, QoS is built in"
 # parameters and blocks too (5.9: allow_set_io_flusher_fail; FSAL blocks not yet loaded), as upstream's does; only the
 # exporter's and QoS' own must be known. Cqos_Port is not: Ganesha 9.16, ours and upstream's, has no cluster QoS.
 # The exporter has no other switch: 5.9 builds it with prometheus-cpp, 9.16 needs Enable_Metrics, on by default here.
-nfs_log() { sudo podman logs "$(sudo podman ps -q --filter name=nfs.nfs1 | head -n1)" 2>&1; }
+# the daemon may be restarting (a QoS change reloads it): wait for its container
+nfs_container() { sudo podman ps -q --filter name=nfs.nfs1 | head -n1 | grep .; }
+nfs_log() { wait_for 120 "nfs container" nfs_container >&2 && sudo podman logs "$(nfs_container)" 2>&1; }
 fsid=$(tbx ceph fsid)
 sudo sh -c "grep -q 'Monitoring_Port = 9587;' /var/lib/ceph/$fsid/nfs.*/etc/ganesha/ganesha.conf"
 nfs_log >"$art/nfs-ganesha.log"
