@@ -5,6 +5,7 @@
 # rbd-mirror, cephfs-mirror, ceph-exporter), checked again after the reboot. Also patch 0030: the mgr prometheus module
 # restarts its engine for a change of its port, not for another module's option. And patch 0039: `ceph orch upgrade
 # check` of the image passes on these x86-64-v2 hosts (the image's label replaces upstream's v3 for 21.x).
+# And the host's logrotate.service makes the daemons reopen their rotated log files (cephadm's postrotate HUP).
 #
 # Slow (about 42 to 52 minutes, 2 GB image), so it is a package run by .github/workflows/vm-tests.yml, not a check.
 {
@@ -733,6 +734,24 @@ pkgs.testers.runNixOSTest {
               print(f"RESULT OSDs per host: {per_host}")
               assert per_host == {"node1": 3, "node2": 2}, per_host
               ceph("orch ps")
+
+          with subtest("logrotate.service makes the daemons reopen their log files"):
+              # Through the unit itself: a root shell has pkill, the unit's PATH did not.
+              logdir = f"/var/log/ceph/{quiet('ceph fsid')}"
+              mon_log = f"{logdir}/ceph-mon.node1.log"
+              ceph("config set global log_to_file true")
+              wait_until("mon log file", lambda: node1.succeed(f"test -s {mon_log}") is not None, 120)
+              # Due today: a state file that says it was last rotated long ago.
+              node1.succeed(
+                  f"printf 'logrotate state -- version 2\\n\"{mon_log}\" 2000-1-1-0:0:0\\n' > /var/lib/logrotate.status"
+              )
+              ok(node1, "systemctl start logrotate.service")
+              node1.succeed(f"test -s {mon_log}.1.gz")
+              node1.fail("journalctl -u logrotate.service --no-pager | grep 'command not found'")
+              mon_fds = "ls -l /proc/$(pgrep -xo ceph-mon)/fd"
+              wait_until("mon reopened its log",
+                         lambda: node1.succeed(f"test -f {mon_log} && ! {mon_fds} | grep -q '(deleted)'") is not None, 60)
+              ceph("config rm global log_to_file")
 
           if not UPSTREAM:
               with subtest("upgrade check: the image declares x86-64-v2, which these hosts have (0039)"):
