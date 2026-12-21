@@ -107,6 +107,7 @@ upgrade_wait() {
 	return 1
 }
 # HEALTH_OK apart from the known nfs-ganesha stray (stray_check_now raises it before the upgrade)
+export ALLOW_KNOWN_STRAY=1
 health_ok_stray() { local allowed=; health_ok_allowed; }
 settle() { # settle SECONDS [health_fn]: 3 OSDs up and healthy
 	wait_for 600 "3 OSDs up" osds_up
@@ -276,6 +277,8 @@ endstep
 
 step "after: health, versions, images"
 settle 900 health_ok_allowed
+# our image carries the stray-check fix: the redeployed NFS daemons must not be flagged any more
+(unset ALLOW_KNOWN_STRAY; stray_check_now)
 tbx ceph -s
 tbx ceph health detail || true
 echo "== warnings still present (allowed: ${allowed:-none})"

@@ -362,21 +362,6 @@ pkgs.testers.runNixOSTest {
               time.sleep(interval)
 
 
-      # Ceph 21.2.0 registers Ganesha in the service map as nfs-ganesha/nfs.<rank>, which cephadm's stray check never
-      # matches, so after every mgr start it raises CEPHADM_STRAY_DAEMON for it (see known_stray in tests/lib.sh).
-      KNOWN_STRAY = re.compile(r"^stray daemon nfs-ganesha[.]nfs[.][0-9]+ on host ")
-
-
-      def only_known_stray():
-          for name, c in jsonq("ceph health detail -f json").get("checks", {}).items():
-              if c.get("muted"):
-                  continue
-              msgs = [d["message"] for d in c.get("detail", [])]
-              if name != "CEPHADM_STRAY_DAEMON" or not msgs or not all(KNOWN_STRAY.match(m) for m in msgs):
-                  return False
-          return True
-
-
       def wait_healthy(osds, timeout=2400, fatal=True):
           start = time.time()
           last = None
@@ -391,7 +376,7 @@ pkgs.testers.runNixOSTest {
                       print(f"[{int(time.time() - start)}s] {summary}")
                       last = summary
                   if om["num_up_osds"] == osds and om["num_in_osds"] == osds and (
-                      health == "HEALTH_OK" or (health == "HEALTH_WARN" and only_known_stray())
+                      health == "HEALTH_OK"
                   ):
                       return True
               time.sleep(20)
