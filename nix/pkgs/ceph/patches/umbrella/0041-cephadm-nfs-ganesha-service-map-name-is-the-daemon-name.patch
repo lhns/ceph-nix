@@ -1,0 +1,100 @@
+# mgr/cephadm: Ganesha registers in the service map under the cephadm daemon's name, and the stray check takes it as is.
+# Upstream: ceph/ceph main ec7f78322 ("mgr/cephadm: don't flag registered nfs-ganesha daemons as stray", Venky Shankar,
+# tracker 83603, PR 74343) on top of a257b9ee4 ("mgr/cephadm: register NFS daemons in service map", tracker 80536,
+# PR 72505), which changed the CEPH block's nodeid from the rank to the daemon id. Neither is in a 21.2.x release.
+# Ours is the combination, written against 21.2.0 (its CEPH block already has register_service; nodeid was the rank).
+# Why: 21.2.0 writes `CEPH { register_service = true; nodeid = "<rank>"; }`, so Ganesha 9.x registers as
+# nfs-ganesha/nfs.<rank>; _check_for_strays names it nfs-ganesha.nfs.<rank>, which never equals the daemon
+# nfs.<cluster>.<rank>.<gen>.<host>.<suffix>: CEPHADM_STRAY_DAEMON after every mgr (re)start. Upstream's v21.2.0 image does
+# the same. Tentacle's template has no CEPH block, so only Umbrella is affected.
+# Change: nodeid in the CEPH block is the cephadm daemon id (context key ceph_nodeid), so the registered id nfs.<daemon id>
+# is the daemon's name, and _service_reference_name returns it unchanged. RADOS_KV's nodeid (the grace table) is untouched.
+# Test: test_check_for_stray_daemons (two nfs-ganesha cases, as upstream's) in tests/test_cephadm.py; test_ingress.py's
+# expected ganesha.conf follows; tests/cephadm.sh (stray_check_now) checks the registered name is a daemon of cephadm's
+# and that no CEPHADM_STRAY_DAEMON is raised after a mgr failover; it failed before this patch.
+# Drop when: a 21.2.x release contains ec7f78322 and a257b9ee4.
+
+diff --git a/src/pybind/mgr/cephadm/serve.py b/src/pybind/mgr/cephadm/serve.py
+index 54257a4..89cfb31 100644
+--- a/src/pybind/mgr/cephadm/serve.py
++++ b/src/pybind/mgr/cephadm/serve.py
+@@ -543,6 +543,13 @@ class CephadmServe:
+             self.mgr.last_stray_daemon_check = datetime_now()
+ 
+     def _service_reference_name(self, service_type: str, daemon_id: str) -> str:
++        if service_type == 'nfs-ganesha':
++            # NFS-Ganesha registers itself in the service map (CEPH block
++            # with register_service = true and nodeid = <cephadm daemon id>
++            # in ganesha.conf) as type 'nfs-ganesha' with id 'nfs.<nodeid>',
++            # which is already the cephadm daemon name.
++            return daemon_id
++
+         if service_type not in ['rbd-mirror', 'cephfs-mirror', 'rgw', 'rgw-nfs']:
+             name = f'{service_type}.{daemon_id}'
+             return name
+diff --git a/src/pybind/mgr/cephadm/services/nfs.py b/src/pybind/mgr/cephadm/services/nfs.py
+index 123a5b8..6328059 100644
+--- a/src/pybind/mgr/cephadm/services/nfs.py
++++ b/src/pybind/mgr/cephadm/services/nfs.py
+@@ -270,7 +270,9 @@ class NFSService(CephService):
+                 "tls_debug": spec.tls_debug,
+                 "ceph_nodes": ceph_nodes,
+                 "protocols": "3, 4" if spec.enable_nfsv3 else "4",
+-                "use_old_nodeid": False if nodeid.isdigit() else True
++                "use_old_nodeid": False if nodeid.isdigit() else True,
++                # the name Ganesha registers under in the service map ("nfs.<this>"), the cephadm daemon's own
++                "ceph_nodeid": daemon_id,
+             }
+             if spec.enable_haproxy_protocol:
+                 context["haproxy_hosts"] = self._haproxy_hosts()
+diff --git a/src/pybind/mgr/cephadm/templates/services/nfs/ganesha.conf.j2 b/src/pybind/mgr/cephadm/templates/services/nfs/ganesha.conf.j2
+index d6b2a24..8339c27 100644
+--- a/src/pybind/mgr/cephadm/templates/services/nfs/ganesha.conf.j2
++++ b/src/pybind/mgr/cephadm/templates/services/nfs/ganesha.conf.j2
+@@ -64,7 +64,7 @@ CEPH {
+         use_old_uuid = false;
+ 
+         register_service = true;
+-        nodeid = "{{ nodeid }}";
++        nodeid = "{{ ceph_nodeid }}";
+ }
+ 
+ RGW {
+diff --git a/src/pybind/mgr/cephadm/tests/services/test_ingress.py b/src/pybind/mgr/cephadm/tests/services/test_ingress.py
+index 62586dc..a74839f 100644
+--- a/src/pybind/mgr/cephadm/tests/services/test_ingress.py
++++ b/src/pybind/mgr/cephadm/tests/services/test_ingress.py
+@@ -1233,7 +1233,7 @@ class TestIngressService:
+             '        use_old_uuid = false;\n'
+             '\n'
+             '        register_service = true;\n'
+-            '        nodeid = "0";\n'
++            '        nodeid = "foo.test.0.0";\n'
+             '}\n'
+             '\n'
+             'RGW {\n'
+diff --git a/src/pybind/mgr/cephadm/tests/test_cephadm.py b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+index 94f8bdb..bf6950d 100644
+--- a/src/pybind/mgr/cephadm/tests/test_cephadm.py
++++ b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+@@ -1181,6 +1181,20 @@ class TestCephadm(object):
+                 [('nfs', 'foo2.host2')],
+                 {'14649': {'id': 'nfs.foo-rgw.host1-rgw'}, '14650': {'id': 'nfs.foo2.host2-rgw'}},
+             ),
++            # nfs-ganesha registers in the service map as nfs.<cephadm daemon id>
++            (
++                [('nfs-ganesha', 'nfs.foo.0.0.host1.abcdef')],
++                [('nfs', 'foo.0.0.host1.abcdef')],
++                [],
++                {},
++            ),
++            (
++                [('nfs-ganesha', 'nfs.foo.0.0.host1.abcdef'),
++                 ('nfs-ganesha', 'nfs.foo.1.0.host2.ghijkl')],
++                [('nfs', 'foo.0.0.host1.abcdef')],
++                [('nfs', 'foo.1.0.host2.ghijkl')],
++                {},
++            ),
+         ]
+     )
+     def test_check_for_stray_daemons(

@@ -100,6 +100,7 @@ let
     ./patches/umbrella/0037-cephadm-reconfig-unit-meta-ports.patch
     ./patches/umbrella/0038-common-crc32c-generic-code-without-pclmul.patch
     ./patches/umbrella/0040-mgr-free-erased-mgrmapcache-python-objects.patch
+    ./patches/umbrella/0041-cephadm-nfs-ganesha-service-map-name-is-the-daemon-name.patch
   ];
 
   # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a
