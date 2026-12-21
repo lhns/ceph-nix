@@ -1,0 +1,417 @@
+# mgr: free erased MgrMapCache python objects, so the active mgr stops growing under the prometheus module.
+# Upstream: ceph/ceph#73338 (Umbrella backport, merged on `umbrella` 2026-11-09, after 21.2.0), commits 134d23fea6e (fix)
+# and 42d665357a9 (refcount unit tests); main's PR is #72727. Tracker: https://tracker.ceph.com/issues/81794. Unchanged
+# (applies to 21.2.0 with no offset).
+# Why: in 21.2.0 MgrMapCache<PyObject*>::erase() and insert() release erased, replaced and evicted entries with
+# Py_AddPendingCall(), which only queues for the main interpreter's main thread; ceph-mgr's main thread never runs
+# Python, so the queue is never drained and every invalidated entry leaks. The prometheus module reads get('pg_dump') etc.
+# every scrape_interval and each pg or osd map change invalidates them: ~35 MB per collection with 2276 PGs in
+# production (~140 MB/min), ~11 MB/min on a 194-PG lab. `mgr_map_cache_enabled false` stops it. 20.2.5 has the old TTL
+# cache (default off) and is not affected. Umbrella only.
+# Not carried: #73426 (main-only cleanup, "make map cache ownership explicit").
+# Test: the VM test mgr-mapcache-leak (both tracks; the active mgr's RSS slope under prometheus collection) and the
+# upstream unit tests of this patch (not built here: WITH_TESTS=false).
+# Drop when: a 21.2.x release contains #73338.
+
+From 134d23fea6e1674c229420d33923bf00c09429a6 Mon Sep 17 00:00:00 2001
+From: Nitzan Mordechai <nmordech@ibm.com>
+Date: Thu, 15 Oct 2026 09:42:01 +0000
+Subject: [PATCH 1/2] mgr: free erased MgrMapCache python objects
+
+MgrMapCache<PyObject*>::erase() and insert() dropped erased, replaced
+and evicted entries through Py_AddPendingCall(). That only queues the
+call for the main thread of the main interpreter, and the ceph-mgr main
+thread never runs Python, so the queue is never drained; once it is
+full the call fails and erase() ignored the failure. Either way every
+erased entry kept its reference. With prometheus scraping a 10K PG
+cluster, each invalidated pg_dump leaked about 90MB and the mgr grew
+~400MB per minute.
+
+erase() runs from notify paths that hold ActivePyModules::lock without
+the GIL, so queue the objects there and drop them on the next get() or
+insert(), which already require the GIL. insert() now drops replaced
+and evicted entries directly.
+
+Fixes: https://tracker.ceph.com/issues/81794
+Signed-off-by: Nitzan Mordechai <nmordech@ibm.com>
+Assisted-by: Claude
+(cherry picked from commit 7de9561653dec8dd5ee29a0616d6711d908ce193)
+---
+ src/mgr/MgrMapCache.cc | 47 ++++++++++++++++++++++++++++--------------
+ src/mgr/MgrMapCache.h  |  6 ++++++
+ 2 files changed, 38 insertions(+), 15 deletions(-)
+
+diff --git a/src/mgr/MgrMapCache.cc b/src/mgr/MgrMapCache.cc
+index de5c5cadb821..07a8efc5d493 100644
+--- a/src/mgr/MgrMapCache.cc
++++ b/src/mgr/MgrMapCache.cc
+@@ -155,10 +155,23 @@ MgrMapCache<PyObject*>::~MgrMapCache() {
+   this->clear();
+ }
+ 
++// Called with the GIL held. erase() runs from notify paths that hold
++// ActivePyModules::lock without the GIL, so it only queues the object.
++void MgrMapCache<PyObject*>::release_pending() {
++  std::vector<PyObject*> objs;
++  {
++    std::lock_guard l(release_lock);
++    objs.swap(to_release);
++  }
++  for (auto* o : objs) Py_DECREF(o);
++}
++
+ PyObject* MgrMapCache<PyObject*>::get(std::string_view k) {
++  if (!PyGILState_Check())
++    return nullptr;
++  release_pending();
+   if (!this->is_enabled() ||
+-      !this->is_cacheable(k) ||
+-      !PyGILState_Check())
++      !this->is_cacheable(k))
+         return nullptr;
+   std::shared_lock l(this->m);
+   auto it = this->cache_data.find(k);
+@@ -167,14 +180,18 @@ PyObject* MgrMapCache<PyObject*>::get(std::string_view k) {
+     return nullptr;
+   }
+   PyObject* o = it->second.val;
+-  Py_INCREF(o);  // INCREF under lock: no window for erase() to drop refcount to zero
++  Py_INCREF(o);  // under the lock, so erase() can't extract and queue o until we hold our ref
+   it->second.hits.fetch_add(1, std::memory_order_relaxed);
+   this->mark_hit();
+   return o;
+ }
+ 
+ void MgrMapCache<PyObject*>::insert(std::string_view key, PyObject* value) {
+-  if (!this->can_write_cache(key) || !PyGILState_Check()) {
++  if (!PyGILState_Check()) {
++    return;
++  }
++  release_pending();
++  if (!this->can_write_cache(key)) {
+     return;
+   }
+ 
+@@ -187,16 +204,8 @@ void MgrMapCache<PyObject*>::insert(std::string_view key, PyObject* value) {
+     return;
+   }
+ 
+-  auto schedule_decref = [](PyObject* obj) {
+-    if (!obj) return;
+-    if (Py_AddPendingCall(+[](void* p){ Py_DECREF((PyObject*)p); return 0; }, obj) != 0) {
+-      PyGILState_STATE st = PyGILState_Ensure();
+-      Py_DECREF(obj);
+-      PyGILState_Release(st);
+-    }
+-  };
+-  if (res.replaced.has_value()) schedule_decref(res.replaced.value());
+-  if (res.evicted.has_value())  schedule_decref(res.evicted.value());
++  if (res.replaced.has_value()) Py_XDECREF(res.replaced.value());
++  if (res.evicted.has_value())  Py_XDECREF(res.evicted.value());
+ 
+   dout(20) << ": inserted key: " << key << " py count: "
+            << Py_REFCNT(value) << " hit/miss:"
+@@ -209,7 +218,10 @@ void MgrMapCache<PyObject*>::erase(std::string_view key) noexcept {
+   PyObject* o = nullptr;
+   if (!this->extract(key, &o)) return;
+ 
+-  Py_AddPendingCall(+[](void* p){ Py_DECREF((PyObject*)p); return 0; }, o);
++  {
++    std::lock_guard l(release_lock);
++    to_release.push_back(o);
++  }
+   dout(20) << ": erased key: " << key
+            << " hit/miss:"
+            << CacheImp::get_hits() << "/"
+@@ -219,6 +231,11 @@ void MgrMapCache<PyObject*>::erase(std::string_view key) noexcept {
+ void MgrMapCache<PyObject*>::clear() noexcept {
+   std::vector<PyObject*> to_drop;
+   this->drain(to_drop);
++  {
++    std::lock_guard l(release_lock);
++    to_drop.insert(to_drop.end(), to_release.begin(), to_release.end());
++    to_release.clear();
++  }
+   if (to_drop.empty()) return;
+   PyGILState_STATE st = PyGILState_Ensure();
+   for (auto* o : to_drop) Py_DECREF(o);
+diff --git a/src/mgr/MgrMapCache.h b/src/mgr/MgrMapCache.h
+index 04b167c396e4..6fb0f684ae88 100644
+--- a/src/mgr/MgrMapCache.h
++++ b/src/mgr/MgrMapCache.h
+@@ -15,6 +15,7 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <mutex>
+ #include <optional>
+ #include <shared_mutex>
+ #include <string>
+@@ -184,6 +185,11 @@ class MgrMapCache<PyObject*> : public LFUCache<PyObject*>,
+     erase(key);
+   }
+ private:
++  // erased objects waiting for a caller that holds the GIL to drop them
++  std::mutex release_lock;
++  std::vector<PyObject*> to_release;
++  void release_pending();
++
+   std::vector<std::string> get_tracked_keys() const noexcept override { return {"mgr_map_cache_enabled"}; }
+   void handle_conf_change(const ConfigProxy& conf, const std::set<std::string>& changed) override;
+ };
+
+From 42d665357a9793e9586e49b60377b2d803123b1b Mon Sep 17 00:00:00 2001
+From: Nitzan Mordechai <nmordech@ibm.com>
+Date: Wed, 21 Oct 2026 12:49:55 +0000
+Subject: [PATCH 2/2] mgr/test: add MgrMapCache<PyObject*> refcount tests
+
+Check the refcount of cached python objects after insert, get,
+replace, evict, erase and clear. The erase tests release the GIL
+before erase(), as the notify paths do, and check that the object is
+only dropped on the next get() or insert(). These fail on the old
+Py_AddPendingCall() code.
+
+Give the test its own main() that calls global_init, since the
+MgrMapCache constructor reads g_conf().
+
+Fixes: https://tracker.ceph.com/issues/81794
+Signed-off-by: Nitzan Mordechai <nmordech@ibm.com>
+Assisted-by: Claude
+(cherry picked from commit 83d787074a7de66deb7e95c77cd06b99b55beb4c)
+---
+ src/test/mgr/CMakeLists.txt      |   2 +-
+ src/test/mgr/test_mgrmapcache.cc | 203 +++++++++++++++++++++++++++++++
+ 2 files changed, 204 insertions(+), 1 deletion(-)
+
+diff --git a/src/test/mgr/CMakeLists.txt b/src/test/mgr/CMakeLists.txt
+index 543bdee869a4..d09e8e15b6a2 100644
+--- a/src/test/mgr/CMakeLists.txt
++++ b/src/test/mgr/CMakeLists.txt
+@@ -78,7 +78,7 @@ add_executable(unittest_mgr_map_cache
+   test_mgrmapcache.cc
+   ${CMAKE_SOURCE_DIR}/src/mgr/MgrMapCache.cc)
+ add_ceph_unittest(unittest_mgr_map_cache)
+-target_link_libraries(unittest_mgr_map_cache ceph-common
++target_link_libraries(unittest_mgr_map_cache ceph-common global
+   Python3::Python ${CMAKE_DL_LIBS} ${GSSAPI_LIBRARIES})
+ 
+ #scripts
+diff --git a/src/test/mgr/test_mgrmapcache.cc b/src/test/mgr/test_mgrmapcache.cc
+index c9ff871849da..adfb4e2d30c6 100644
+--- a/src/test/mgr/test_mgrmapcache.cc
++++ b/src/test/mgr/test_mgrmapcache.cc
+@@ -17,7 +17,10 @@
+ #include <thread>
+ #include <vector>
+ 
++#include "common/ceph_argparse.h"
+ #include "common/perf_counters.h"
++#include "global/global_context.h"
++#include "global/global_init.h"
+ 
+ #include "mgr/mgr_perf_counters.h"
+ #include "mgr/MgrMapCache.h"
+@@ -219,3 +222,203 @@ TEST(LFUCache, ConcurrentReads) {
+   ASSERT_EQ(success_count, 10000);
+   ASSERT_EQ(c.get_hits(), 10000);
+ }
++
++// MgrMapCache<PyObject*> refcount tests. Each test holds the GIL.
++struct PyCache : public ::testing::Test {
++  static void SetUpTestSuite() {
++    if (!Py_IsInitialized()) {
++      Py_Initialize();
++    }
++  }
++  void SetUp() override {
++    gstate = PyGILState_Ensure();
++  }
++  void TearDown() override {
++    PyGILState_Release(gstate);
++  }
++private:
++  PyGILState_STATE gstate{};
++};
++
++TEST_F(PyCache, InsertAndGet) {
++  PyObject* o = PyList_New(0);
++  {
++    MgrMapCache<PyObject*> c;
++    c.insert("pg_dump", o);
++    ASSERT_EQ(Py_REFCNT(o), 2);
++    PyObject* got = c.get("pg_dump");
++    ASSERT_EQ(got, o);
++    ASSERT_EQ(Py_REFCNT(o), 3);
++    Py_DECREF(got);
++  }
++  // destructor drops the cache's ref
++  ASSERT_EQ(Py_REFCNT(o), 1);
++  Py_DECREF(o);
++}
++
++TEST_F(PyCache, ReplaceDropsOld) {
++  PyObject* a = PyList_New(0);
++  PyObject* b = PyList_New(0);
++  MgrMapCache<PyObject*> c;
++  c.insert("pg_dump", a);
++  c.insert("pg_dump", b);
++  ASSERT_EQ(Py_REFCNT(a), 1);
++  ASSERT_EQ(Py_REFCNT(b), 2);
++  c.clear();
++  ASSERT_EQ(Py_REFCNT(b), 1);
++  Py_DECREF(a);
++  Py_DECREF(b);
++}
++
++TEST_F(PyCache, EvictDropsOld) {
++  PyObject* a = PyList_New(0);
++  PyObject* b = PyList_New(0);
++  MgrMapCache<PyObject*> c{1};
++  c.insert("pg_dump", a);
++  c.insert("osd_map", b);
++  ASSERT_EQ(c.size(), 1);
++  ASSERT_EQ(Py_REFCNT(a), 1);
++  ASSERT_EQ(Py_REFCNT(b), 2);
++  c.clear();
++  Py_DECREF(a);
++  Py_DECREF(b);
++}
++
++// erase() runs without the GIL in the mgr, so it only queues the object.
++// The next get() or insert() must drop the cache's ref.
++TEST_F(PyCache, EraseReleasedOnGet) {
++  PyObject* o = PyList_New(0);
++  MgrMapCache<PyObject*> c;
++  c.insert("pg_dump", o);
++  ASSERT_EQ(Py_REFCNT(o), 2);
++
++  PyThreadState* ts = PyEval_SaveThread();
++  c.erase("pg_dump");
++  PyEval_RestoreThread(ts);
++  ASSERT_EQ(c.size(), 0);
++  ASSERT_EQ(Py_REFCNT(o), 2);
++
++  ASSERT_EQ(c.get("pg_dump"), nullptr);
++  ASSERT_EQ(Py_REFCNT(o), 1);
++  Py_DECREF(o);
++}
++
++TEST_F(PyCache, EraseReleasedOnInsert) {
++  PyObject* a = PyList_New(0);
++  PyObject* b = PyList_New(0);
++  MgrMapCache<PyObject*> c;
++  c.insert("pg_dump", a);
++
++  PyThreadState* ts = PyEval_SaveThread();
++  c.erase("pg_dump");
++  PyEval_RestoreThread(ts);
++  ASSERT_EQ(Py_REFCNT(a), 2);
++
++  c.insert("osd_map", b);
++  ASSERT_EQ(Py_REFCNT(a), 1);
++  ASSERT_EQ(Py_REFCNT(b), 2);
++  c.clear();
++  Py_DECREF(a);
++  Py_DECREF(b);
++}
++
++TEST_F(PyCache, ClearDropsCachedAndQueued) {
++  PyObject* a = PyList_New(0);
++  PyObject* b = PyList_New(0);
++  MgrMapCache<PyObject*> c;
++  c.insert("pg_dump", a);
++  c.insert("osd_map", b);
++
++  PyThreadState* ts = PyEval_SaveThread();
++  c.erase("pg_dump");
++  PyEval_RestoreThread(ts);
++
++  c.clear();
++  ASSERT_EQ(Py_REFCNT(a), 1);
++  ASSERT_EQ(Py_REFCNT(b), 1);
++  // nothing left to release twice
++  c.clear();
++  ASSERT_EQ(c.get("pg_dump"), nullptr);
++  ASSERT_EQ(Py_REFCNT(a), 1);
++  Py_DECREF(a);
++  Py_DECREF(b);
++}
++
++// Reproducer for https://tracker.ceph.com/issues/81794: prometheus builds a
++// new pg_dump each scrape, and every new PG map invalidates it.
++TEST_F(PyCache, InsertGetEraseLoop) {
++  constexpr int n = 1000;
++  MgrMapCache<PyObject*> c;
++  std::vector<PyObject*> objs;
++  for (int i = 0; i < n; ++i) {
++    PyObject* o = PyList_New(0);
++    objs.push_back(o);
++    c.insert("pg_dump", o);
++    PyObject* got = c.get("pg_dump");
++    ASSERT_EQ(got, o);
++    Py_DECREF(got);
++
++    PyThreadState* ts = PyEval_SaveThread();
++    c.erase("pg_dump");
++    PyEval_RestoreThread(ts);
++  }
++  // drain the last erase
++  ASSERT_EQ(c.get("pg_dump"), nullptr);
++  for (auto* o : objs) {
++    ASSERT_EQ(Py_REFCNT(o), 1);
++    Py_DECREF(o);
++  }
++}
++
++// insert() and get() take the GIL, erase() runs without it, like the
++// notify paths. Every ref the cache took must be dropped exactly once.
++TEST_F(PyCache, Concurrent) {
++  constexpr int iters = 2000;
++  PyObject* a = PyList_New(0);
++  PyObject* b = PyList_New(0);
++  MgrMapCache<PyObject*> c;
++
++  PyThreadState* ts = PyEval_SaveThread();
++  std::vector<std::thread> threads;
++  for (int t = 0; t < 2; ++t) {
++    threads.emplace_back([&c, a, b, t] {
++      for (int i = 0; i < iters; ++i) {
++        PyGILState_STATE st = PyGILState_Ensure();
++        c.insert(i % 2 ? "pg_dump" : "osd_map", t ? a : b);
++        PyGILState_Release(st);
++      }
++    });
++    threads.emplace_back([&c] {
++      for (int i = 0; i < iters; ++i) {
++        PyGILState_STATE st = PyGILState_Ensure();
++        PyObject* o = c.get(i % 2 ? "pg_dump" : "osd_map");
++        Py_XDECREF(o);
++        PyGILState_Release(st);
++      }
++    });
++    threads.emplace_back([&c] {
++      for (int i = 0; i < iters; ++i) {
++        c.erase(i % 2 ? "osd_map" : "pg_dump");
++      }
++    });
++  }
++  for (auto& th : threads) th.join();
++  PyEval_RestoreThread(ts);
++
++  c.clear();
++  ASSERT_EQ(Py_REFCNT(a), 1);
++  ASSERT_EQ(Py_REFCNT(b), 1);
++  Py_DECREF(a);
++  Py_DECREF(b);
++}
++
++int main(int argc, char **argv)
++{
++  auto args = argv_to_vec(argc, argv);
++  auto cct = global_init(nullptr, args, CEPH_ENTITY_TYPE_CLIENT,
++                         CODE_ENVIRONMENT_UTILITY,
++                         CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);
++  common_init_finish(g_ceph_context);
++  ::testing::InitGoogleTest(&argc, argv);
++  return RUN_ALL_TESTS();
++}

@@ -53,14 +53,17 @@ jobs:
         # ADR 0020). test-ec-optimized: an EC pool with allow_ec_optimizations (data, snapshot trim, CLS, deep scrub).
         # About an hour: test-pg-split-race, the _finish_splits abort and its fix (0036); 12 cycles on dispatch:
         # test-pg-split-race-long. About 15 minutes: test-crc32c-no-pclmul, a mon, a mgr and two OSDs on a CPU model
-        # without PCLMULQDQ (patch 0038).
+        # without PCLMULQDQ (patch 0038). About 20 minutes: test-mgr-mapcache-leak, the active mgr's RSS under prometheus
+        # collection for 6 minutes (patch 0040).
         run: |
           default="test-ceph-cpu:tentacle test-ceph-client:tentacle test-ceph-host:tentacle
             test-cephfs-stat-stall:tentacle test-pg-merge-race:tentacle test-ec-optimized:tentacle
             test-pg-split-race:tentacle test-crc32c-no-pclmul:tentacle
+            test-mgr-mapcache-leak:tentacle
             test-ceph-cpu-umbrella:umbrella test-ceph-client-umbrella:umbrella test-ceph-host-umbrella:umbrella
             test-pg-merge-race-umbrella:umbrella test-ec-optimized-umbrella:umbrella
-            test-pg-split-race-umbrella:umbrella test-crc32c-no-pclmul-umbrella:umbrella"
+            test-pg-split-race-umbrella:umbrella test-crc32c-no-pclmul-umbrella:umbrella
+            test-mgr-mapcache-leak-umbrella:umbrella"
           include=$(jq -cn --arg t "${TESTS:-$default}" --argjson n "$REPEAT" '
             [$t | splits("\\s+") | select(length > 0) | split(":") as [$test, $track]
              | range($n) as $i | {test: $test, track: $track, run: ($i + 1)}]')

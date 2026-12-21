@@ -25,7 +25,8 @@ Work in progress. Decisions are in [`docs/adr/`](docs/adr). The ceph-csi counter
   `.#test-pg-split-race`: the `_finish_splits` abort and its fix (patch 0036), splits and merges while an OSD comes
   in, with the race window widened by a test hook. `.#test-crc32c-no-pclmul`: a mon, a mgr and two OSDs on qemu's
   default CPU model with SSE 4.2 and AVX2 but no PCLMULQDQ (as a Proxmox VE guest may have it), crc32c on every
-  buffer alignment and objects written and read back (patch 0038).
+  buffer alignment and objects written and read back (patch 0038). `.#test-mgr-mapcache-leak`: a 256-PG pool under writes with
+  prometheus collecting every 5 s; the active mgr's memory must not grow (patch 0040).
 - `tests/cephadm.sh`: a cephadm cluster on the image, the functional checks on real mounts.
 - Upgrades: upstream v20.2.5 to ours (`upgrade.sh`), ours Tentacle to Umbrella (`migrate`), and the same between
   upstream's images (`migrate-control`) as the reference; the data written before (an EC pool, an optimized EC pool,

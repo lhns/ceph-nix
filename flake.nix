@@ -62,6 +62,19 @@
           globalTimeout = 3600;
           cpu = "qemu64,-svm,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16,+movbe,+x2apic,+aes,+xsave,+avx,+f16c,+fma,+abm,+bmi1,+bmi2,+avx2";
         };
+
+      # A mon, a mgr and three OSDs with a 256-PG pool, prometheus collecting every 5 s and writes in flight; the active
+      # mgr's RSS must not grow (patch 0040: 21.2.0 leaks every erased MgrMapCache entry).
+      mgrMapcacheLeak =
+        track:
+        import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self track;
+          name = "mgr-mapcache-leak";
+          driver = ./nix/tests/mgr-mapcache-leak/driver.py;
+          osds = 3;
+          memorySize = 6144;
+          globalTimeout = 3600;
+        };
     in
     {
       formatter.${system} = pkgs.nixfmt;
@@ -117,6 +130,9 @@
         # crc32c on a CPU without PCLMULQDQ (patch 0038), both tracks (jobs of .github/workflows/vm-tests.yml).
         test-crc32c-no-pclmul = crc32cNoPclmul "tentacle";
         test-crc32c-no-pclmul-umbrella = crc32cNoPclmul "umbrella";
+        # The active mgr's memory under prometheus collection (patch 0040), both tracks (Tentacle is the control).
+        test-mgr-mapcache-leak = mgrMapcacheLeak "tentacle";
+        test-mgr-mapcache-leak-umbrella = mgrMapcacheLeak "umbrella";
         # The host's CLI tools (client.enable), per track; needs the Ceph build like the others, but boots one small VM.
         test-ceph-client = import ./nix/tests/ceph-client.nix { inherit pkgs self; };
         test-ceph-client-umbrella = import ./nix/tests/ceph-client.nix {
