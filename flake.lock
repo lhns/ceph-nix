@@ -44,11 +44,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1793183032,
-        "narHash": "sha256-56mFMf8heLNfYhcgbrh4GpN5x+G9JOfTFXZC3n6w0qM=",
+        "lastModified": 1797616968,
+        "narHash": "sha256-pv6XUMHcBT2kuCpkmNAsArwMfWVDijc7woXOC/LqjFI=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "08d3a97586f6b6343b3b5e799980773629432610",
+        "rev": "048a61b1bf7f1d58f3103da0f7f4b2da8e5c261c",
         "type": "github"
       },
       "original": {
@@ -61,17 +61,17 @@
     "open-cas-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1784038481,
-        "narHash": "sha256-sBeDZU9LMc9SSPRQr0ZJ9A8dp6cPlQM7vmb1OMmMJOs=",
-        "ref": "refs/tags/v26.03.3+mode.2",
-        "rev": "ebe2be399414bef2aadd9e5dbbba408dc8533e9f",
-        "revCount": 2807,
+        "lastModified": 1797513684,
+        "narHash": "sha256-PueVG75V4zZq9fnHEkaKVhSXnfLF35fx9aUZzvvvWXo=",
+        "ref": "refs/tags/v26.03.3+mode.10",
+        "rev": "eb59f7b35cedda170ed67c159c0e3bb50f5beb38",
+        "revCount": 2878,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/lhns/open-cas-linux"
       },
       "original": {
-        "ref": "refs/tags/v26.03.3+mode.2",
+        "ref": "refs/tags/v26.03.3+mode.10",
         "submodules": true,
         "type": "git",
         "url": "https://github.com/lhns/open-cas-linux"
@@ -85,11 +85,11 @@
         "open-cas-src": "open-cas-src"
       },
       "locked": {
-        "lastModified": 1793454664,
-        "narHash": "sha256-4l7qf/YKjXyfn4szXvcBgV+G7qKFxktzAVhU4r+A6AE=",
+        "lastModified": 1797515403,
+        "narHash": "sha256-WssSqBtrkFKwee+cASeKwEH81w0BKx4jHmAdWAokirg=",
         "owner": "lhns",
         "repo": "opencas-nix",
-        "rev": "201a4230a3feea2452fd30530a959410f1486b52",
+        "rev": "ed43efe22ea3e945c00d3c0483937cdcb4003a29",
         "type": "github"
       },
       "original": {
