@@ -33,7 +33,7 @@ health_ok() { [ "$(sudo podman exec toolbox ceph health)" = HEALTH_OK ]; }
 # nfs-ganesha.nfs.<rank>) never matches that to the daemon nfs.<cluster>.<rank>.<gen>.<host>.<suffix>: after every mgr
 # (re)start CEPHADM_STRAY_DAEMON lists it. Upstream's own v21.2.0 image does the same, so a cluster that still runs
 # upstream's mgr (tests/upgrade.sh, ALLOW_KNOWN_STRAY=1) allows exactly that detail; our image carries the fix (0041).
-# (named nfs-ganesha.nfs.<rank> by upstream's mgr, nfs.<rank> by ours (0041) while the old daemon still registers so)
+# Upstream's mgr names the stray nfs-ganesha.nfs.<rank>; ours names it nfs.<rank> while an old daemon still registers so.
 known_stray='^stray daemon (nfs-ganesha[.])?nfs[.][0-9]+ on host '
 unexpected_checks() { # unexpected_checks [ALLOWED]: health checks outside ALLOWED (check names), the known stray aside if allowed
 	sudo podman exec toolbox ceph health detail -f json | jq -r --arg a "${1-}" --arg re "$known_stray" --arg ok "${ALLOW_KNOWN_STRAY-}" '
@@ -64,7 +64,7 @@ no_stray_daemon() { sudo podman exec toolbox ceph health detail -f json | jq -e 
 # (Tentacle, no registration) nothing to see. With ALLOW_KNOWN_STRAY the registered name is the known stray instead.
 stray_check_now() {
 	local reg i
-	reg=$(tbx ceph service dump -f json | jq -r '.services["nfs-ganesha"].daemons // {} | keys[] | select(. != "summary")')
+	reg=$(registered_names)
 	echo "nfs-ganesha in the service map: ${reg:-none}"
 	tbx ceph orch ps --daemon-type nfs
 	if [ -z "${ALLOW_KNOWN_STRAY-}" ]; then
