@@ -256,6 +256,13 @@ in
       settings.header.include = "/etc/logrotate.d";
       checkConfig = false; # the build sandbox has no /etc/logrotate.d
     };
+    # The postrotate of ceph-<fsid> HUPs the daemons with `killall ... || pkill ... || true`; killall fails
+    # when one of the names has no process, so both run. Without them in the unit's PATH the daemons kept
+    # writing to the rotated file, and its deletion took their logs with it.
+    systemd.services.logrotate.path = [
+      pkgs.psmisc
+      pkgs.procps
+    ];
 
     # Writable /etc/systemd/system. It is a symlink into the store on NixOS (also with etc.overlay),
     # so cephadm cannot write units there. Every activation drops the overlay before `etc` (so
