@@ -173,7 +173,9 @@
                     client.package = self.packages.${system}.ceph-client-tentacle;
                     clientKernelModules = true;
                     orchestratorKeys = [ "ssh-ed25519 AAAA test" ];
+                    firewall.clusterSource = "192.0.2.0/24";
                   };
+                  networking.nftables.enable = true;
                   boot.loader.grub.enable = false;
                   fileSystems."/" = {
                     device = "none";
@@ -196,6 +198,23 @@
         cephadm-pytest-umbrella = import ./nix/tests/cephadm-pytest.nix {
           inherit pkgs;
           ceph = self.packages.${system}.ceph-umbrella;
+          track = "umbrella";
+        };
+        # The firewall-cmd shim of the ceph-host module (ADR 0021): unit tests with nft faked, and VM tests that drive
+        # each track's real cephadmlib against it on the NixOS firewall (a download of the Ceph source, no Ceph build).
+        cephadm-firewall-shim =
+          pkgs.runCommand "cephadm-firewall-shim" { nativeBuildInputs = [ pkgs.python3 ]; }
+            ''
+              cd ${self}
+              python3 -I -B -m unittest discover -v -s nix/tests/cephadm-firewall
+              touch $out
+            '';
+        cephadm-firewall-tentacle = import ./nix/tests/cephadm-firewall.nix {
+          inherit pkgs self;
+          track = "tentacle";
+        };
+        cephadm-firewall-umbrella = import ./nix/tests/cephadm-firewall.nix {
+          inherit pkgs self;
           track = "umbrella";
         };
         # The patch files, the applied lists and ADR 0015 agree, and the scripts that check and render them work

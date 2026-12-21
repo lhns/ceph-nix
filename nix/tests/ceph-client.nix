@@ -23,7 +23,9 @@ pkgs.testers.runNixOSTest {
       image = "localhost/ceph-nix:${cephPkg.version}";
       cephadmPackage = packages."cephadm-${track}".host;
       client.package = client;
+      firewall.clusterSource = "192.168.1.0/24";
     };
+    networking.nftables.enable = true; # the module asserts it (the firewall-cmd shim's set)
     system.etc.overlay.enable = lib.mkForce false; # the module asserts it
     system.stateVersion = "26.05";
   };

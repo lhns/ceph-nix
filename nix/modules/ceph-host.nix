@@ -3,7 +3,8 @@
 # cephadm expects an FHS host: it writes units to /etc/systemd/system (a store symlink on NixOS),
 # and its units and the orchestrator's helper scripts call /bin/bash, /usr/bin/python3, LVM tools in
 # /usr/sbin and so on. This module provides those pieces; it does not import nixos-cloudinit or choose
-# a bootloader, networking or disks.
+# a bootloader, networking or disks. cephadm opens its daemons' ports through a firewall-cmd shim on the NixOS
+# firewall (cephadm-firewall.nix, ADR 0021).
 {
   config,
   lib,
@@ -79,6 +80,17 @@ let
   '';
 in
 {
+  imports = [
+    ./cephadm-firewall.nix
+    (lib.mkRemovedOptionModule [ "services" "ceph-host" "openFirewall" ] ''
+      cephadm now opens its daemons' ports itself, through a firewall-cmd shim, to
+      services.ceph-host.firewall.clusterSource only (ceph-nix ADR 0021). Declare in networking.firewall what clients
+      outside that source need: mon 3300 and 6789, the 6800-7300 range, NFS 2049. The shim reports the firewalld
+      services ceph-mon, ceph and nfs as enabled only when the host declares their ports, and warns in the journal
+      (tag cephadm-firewall) when cephadm asks for one that is not declared.
+    '')
+  ];
+
   options.services.ceph-host = {
     enable = lib.mkEnableOption "a Ceph host managed by cephadm";
 
@@ -111,12 +123,6 @@ in
         SSH public keys allowed to log in as root, e.g. the cluster's `/etc/ceph/ceph.pub`
         (cephadm manages other hosts as root over SSH).
       '';
-    };
-
-    openFirewall = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Open the Ceph ports (mon, osd/mgr/mds range, dashboard, exporters).";
     };
 
     client = {
@@ -205,23 +211,6 @@ in
       "rbd"
       "ceph"
     ];
-
-    networking.firewall = lib.mkIf cfg.openFirewall {
-      allowedTCPPorts = [
-        3300 # mon v2
-        6789 # mon v1
-        8443 # dashboard
-        8765 # mgr service discovery
-        9283 # mgr prometheus
-        9926 # ceph-exporter
-      ];
-      allowedTCPPortRanges = [
-        {
-          from = 6800;
-          to = 7300;
-        }
-      ];
-    };
 
     environment.variables.CEPHADM_IMAGE = cfg.image;
 

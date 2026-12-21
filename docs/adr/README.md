@@ -3,7 +3,7 @@
 - [0001](0001-build-ceph-from-source-with-nix.md) Build Ceph from source with Nix
 - [0002](0002-parity-with-the-upstream-image.md) Parity with the upstream Ceph image
 - [0003](0003-releases.md) Release each built image once, only when it changed (identity superseded by 0013)
-- [0004](0004-ceph-on-nixos-via-cephadm.md) Run Ceph on NixOS via cephadm with our image
+- [0004](0004-ceph-on-nixos-via-cephadm.md) Run Ceph on NixOS via cephadm with our image (firewall ports superseded by 0021)
 - [0005](0005-opencas-from-the-fork.md) OpenCAS from the fork as a flake input (superseded by 0009)
 - [0006](0006-test-strategy.md) Test strategy
 - [0007](0007-self-hosted-builder-and-cache.md) Self-hosted builder and binary cache (superseded by 0010)
@@ -19,3 +19,5 @@
 - [0017](0017-disk-locate-led.md) Disk locate LED: identity by by-id link, time-bound idle blinker, two mgr patches
 - [0018](0018-patch-tracking.md) Track the Ceph source patches: release body, consistency check, upstream re-check
 - [0019](0019-ceph-build-as-release-asset.md) The Ceph build as release assets (amends 0010 and 0011)
+- [0020](0020-fix-the-pg-merge-race-in-ceph.md) Fix the PG-merge race in Ceph and retire merge-guard
+- [0021](0021-cephadm-ports-through-a-firewalld-shim.md) cephadm opens its ports through a firewalld shim on the NixOS firewall
