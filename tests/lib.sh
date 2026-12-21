@@ -33,7 +33,8 @@ health_ok() { [ "$(sudo podman exec toolbox ceph health)" = HEALTH_OK ]; }
 # nfs-ganesha.nfs.<rank>) never matches that to the daemon nfs.<cluster>.<rank>.<gen>.<host>.<suffix>: after every mgr
 # (re)start CEPHADM_STRAY_DAEMON lists it. Upstream's own v21.2.0 image does the same, so a cluster that still runs
 # upstream's mgr (tests/upgrade.sh, ALLOW_KNOWN_STRAY=1) allows exactly that detail; our image carries the fix (0041).
-known_stray='^stray daemon nfs-ganesha[.]nfs[.][0-9]+ on host '
+# (named nfs-ganesha.nfs.<rank> by upstream's mgr, nfs.<rank> by ours (0041) while the old daemon still registers so)
+known_stray='^stray daemon (nfs-ganesha[.])?nfs[.][0-9]+ on host '
 unexpected_checks() { # unexpected_checks [ALLOWED]: health checks outside ALLOWED (check names), the known stray aside if allowed
 	sudo podman exec toolbox ceph health detail -f json | jq -r --arg a "${1-}" --arg re "$known_stray" --arg ok "${ALLOW_KNOWN_STRAY-}" '
 		.checks // {} | to_entries[]
@@ -49,22 +50,29 @@ known_stray_raised() {
 	sudo podman exec toolbox ceph health detail -f json | jq -e --arg re "$known_stray" \
 		'[.checks.CEPHADM_STRAY_DAEMON.detail[]?.message] | length > 0 and all(test($re))'
 }
+registered_names() { tbx ceph service dump -f json | jq -r '.services["nfs-ganesha"].daemons // {} | keys[] | select(. != "summary")'; }
+registered_names_managed() { # every registered name is a daemon_name of `ceph orch ps`
+	local ps d
+	ps=$(tbx ceph orch ps --daemon-type nfs -f json) || return 1
+	for d in $(registered_names); do
+		jq -e --arg d "$d" 'any(.[]; .daemon_name == $d)' <<<"$ps" >/dev/null || return 1
+	done
+}
 no_stray_daemon() { sudo podman exec toolbox ceph health detail -f json | jq -e '.checks.CEPHADM_STRAY_DAEMON == null' >/dev/null; }
 # Runs cephadm's stray check now (it runs at mgr start, then every 30 min) and checks it against the service map.
 # Ganesha registered there (Umbrella) must carry the name of a daemon cephadm manages and raise no stray, else
 # (Tentacle, no registration) nothing to see. With ALLOW_KNOWN_STRAY the registered name is the known stray instead.
 stray_check_now() {
-	local reg d i
+	local reg i
 	reg=$(tbx ceph service dump -f json | jq -r '.services["nfs-ganesha"].daemons // {} | keys[] | select(. != "summary")')
 	echo "nfs-ganesha in the service map: ${reg:-none}"
 	tbx ceph orch ps --daemon-type nfs
 	if [ -z "${ALLOW_KNOWN_STRAY-}" ]; then
-		for d in $reg; do
-			tbx ceph orch ps --daemon-type nfs -f json | jq -e --arg d "$d" 'any(.[]; .daemon_name == $d)' >/dev/null || {
-				echo "Ganesha registered as '$d', which is no daemon of cephadm's"
-				return 1
-			}
-		done
+		# a replaced daemon's registration leaves the map a little later (its session times out)
+		wait_for 240 "Ganesha's registered names to be daemons of cephadm's" registered_names_managed || {
+			echo "Ganesha registered as: $(registered_names)"
+			return 1
+		}
 	fi
 	tbx ceph mgr fail
 	sleep 10

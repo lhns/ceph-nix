@@ -95,6 +95,7 @@ jobs:
         env:
           ARTIFACT_DIR: ${{ github.workspace }}/upgrade-logs
           NFS_STALE_GRACE: "1"
+          TO_HAS_STRAY_FIX: "0" # upstream's 21.2.0 mgr flags Ganesha's service map entry as stray
         run: tests/upgrade.sh "$(jq -r .tentacle.ref tests/upstream-images.json)" upstream-21.tar
       - if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

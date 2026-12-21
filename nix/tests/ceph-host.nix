@@ -295,7 +295,6 @@ pkgs.testers.runNixOSTest {
     { nodes, ... }:
     ''
       import json
-      import re
       import time
 
       ip1 = "${nodes.node1.networking.primaryIPAddress}"

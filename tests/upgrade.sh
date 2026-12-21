@@ -10,6 +10,7 @@
 #                       a reference; empty = skip). Only meaningful at the same version: a downgrade is refused.
 #      UPGRADE_TIMEOUT  seconds to wait for each upgrade (default 3000)
 #      ARTIFACT_DIR     where logs go (default ./upgrade-logs); before/ and after/ hold the compared state
+#      TO_HAS_STRAY_FIX 0 when the target is upstream's image (migrate-control): its mgr still flags Ganesha as stray
 #      NFS_STALE_GRACE  1 for Tentacle -> Umbrella: expect the old ganesha's key in the grace table and apply the README
 #                       procedure that removes it; unset: no such key may exist
 # Health: HEALTH_OK before the upgrade, the known nfs-ganesha stray aside (tests/lib.sh: Ceph 21.2.0 raises it after
@@ -277,8 +278,8 @@ endstep
 
 step "after: health, versions, images"
 settle 900 health_ok_allowed
-# our image carries the stray-check fix: the redeployed NFS daemons must not be flagged any more
-(unset ALLOW_KNOWN_STRAY; stray_check_now)
+# our image carries the stray-check fix (not the control run, which upgrades to upstream's): the redeployed NFS daemons must not be flagged any more
+[ "${TO_HAS_STRAY_FIX-1}" != 1 ] || (unset ALLOW_KNOWN_STRAY; stray_check_now)
 tbx ceph -s
 tbx ceph health detail || true
 echo "== warnings still present (allowed: ${allowed:-none})"
