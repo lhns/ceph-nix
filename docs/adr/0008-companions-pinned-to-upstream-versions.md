@@ -29,3 +29,13 @@ too small, a heap overflow that fortify aborts on every RGW export load when cep
 
 Tentacle 20.2.5: upstream's image ships the same companion versions as 20.2.4 (`rpm -q`: `nfs-ganesha-5.9-2`,
 `tcmu-runner-1.5.2`, `ceph-iscsi-3.9`, `libstoragemgmt-1.10.1`), so nothing changes here.
+
+## Amendment (2026-12): Ganesha's exporter and QoS as in upstream's image
+
+cephadm writes `Monitoring_Port` (20.2.5, 21.2) and `Cqos_Port` (21.2) into ganesha.conf. We did not serve 9587:
+5.9 was built without monitoring (upstream builds it with prometheus-cpp), and 9.16 starts the exporter only with
+`Enable_Metrics`, which defaults to false and which no 20.2.5/21.2 template sets. Now 5.9 has prometheus-cpp and 9.16
+defaults `Enable_Metrics` to true (an explicit false still wins); 9.16 also gets `ENABLE_QOS`, as upstream's has.
+
+Cluster QoS (`Cqos_Port`) stays out: it is not in 9.16, nor in upstream's 21.2 images (same "Unknown parameter",
+harmless), and first ships in Ganesha V16.0, which would break the pin.

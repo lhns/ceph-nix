@@ -306,6 +306,40 @@ sudo sha256sum -c "$work/nfs.sum"
 sudo umount /mnt/nfs
 endstep
 
+step "nfs: cephadm's Monitoring_Port is served, QoS is built in"
+# cephadm writes Monitoring_Port (both tracks) and Cqos_Port (21.2) into ganesha.conf. Ganesha warns about other
+# parameters and blocks too (5.9: allow_set_io_flusher_fail; FSAL blocks not yet loaded), as upstream's does; only the
+# exporter's and QoS' own must be known. Cqos_Port is not: Ganesha 9.16, ours and upstream's, has no cluster QoS.
+# The exporter has no other switch: 5.9 builds it with prometheus-cpp, 9.16 needs Enable_Metrics, on by default here.
+# the daemon may be restarting (a QoS change reloads it): wait for its container
+nfs_container() { sudo podman ps -q --filter name=nfs.nfs1 | head -n1 | grep .; }
+nfs_log() { wait_for 120 "nfs container" nfs_container >&2 && sudo podman logs "$(nfs_container)" 2>&1; }
+fsid=$(tbx ceph fsid)
+sudo sh -c "grep -q 'Monitoring_Port = 9587;' /var/lib/ceph/$fsid/nfs.*/etc/ganesha/ganesha.conf"
+nfs_log >"$art/nfs-ganesha.log"
+unknown_config() { grep -E 'Unknown (parameter|block) \((Monitoring_[A-Za-z]+|Enable_Metrics|QOS_BLOCK)\)' "$1" || true; }
+[ -z "$(unknown_config "$art/nfs-ganesha.log")" ] || { unknown_config "$art/nfs-ganesha.log"; exit 1; }
+nfs_metrics() { curl -sf --max-time 10 "http://$ip:9587/metrics" >"$art/nfs-metrics.txt" && grep -q '^# TYPE ' "$art/nfs-metrics.txt"; }
+wait_for 60 "ganesha exporter on 9587" nfs_metrics || { ss -ltnp | grep -E ':(2049|9587|31311)\b' || true; tail -n 40 "$art/nfs-ganesha.log"; false; }
+# the exporter has counted the RPCs of the I/O above
+awk '$1 ~ /(^|_)rpcs_received_total/ { n += $NF } END { exit !(n > 0) }' "$art/nfs-metrics.txt"
+if tbx ceph --version | grep -q 'ceph version 21\.'; then
+	# the QOS_BLOCKs of the cluster and of an export are ENABLE_QOS code, as in upstream's image: without it Ganesha rejects the block
+	tbx ceph nfs cluster qos enable bandwidth_control nfs1 PerShare --max_export_write_bw 100MB --max_export_read_bw 100MB
+	tbx ceph nfs export qos enable bandwidth_control nfs1 /cephfs --max_export_write_bw 100MB --max_export_read_bw 100MB
+	tbx ceph nfs export qos get nfs1 /cephfs
+	wait_for 120 "nfs mount with QoS" mount_nfs
+	sudo dd if=/dev/urandom of=/mnt/nfs/qosfile bs=1M count=8 conv=fsync status=none
+	sudo sha256sum /mnt/nfs/qosfile >"$work/qos.sum"
+	sudo umount /mnt/nfs
+	mount_nfs
+	sudo sha256sum -c "$work/qos.sum"
+	sudo umount /mnt/nfs
+	nfs_log >"$art/nfs-ganesha-qos.log"
+	[ -z "$(unknown_config "$art/nfs-ganesha-qos.log")" ] || { unknown_config "$art/nfs-ganesha-qos.log"; exit 1; }
+fi
+endstep
+
 step "nfs: service map and cephadm's stray check (mgr failover)"
 stray_check_now
 endstep
