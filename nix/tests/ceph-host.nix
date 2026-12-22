@@ -725,9 +725,9 @@ pkgs.testers.runNixOSTest {
           if not UPSTREAM:
               with subtest("dashboard bundles carry the chart time axis fix (0042)"):
                   # the driver reads the package that the image is built from: every locale has the edited bundle
-                  dist = "${cephPkg}/**/dashboard/frontend/dist/browser/"
-                  locales = glob.glob(dist + "*/index.html", recursive=True)
-                  fixed = [f for f in glob.glob(dist + "*/*.js", recursive=True)
+                  dist = "${cephPkg.lib}/lib/ceph/mgr/dashboard/frontend/dist/browser/"
+                  locales = glob.glob(dist + "*/index.html")
+                  fixed = [f for f in glob.glob(dist + "*/*.js")
                            if "timeScale:{addSpaceOnEdges:0},legend" in open(f, encoding="utf-8").read()]
                   assert locales and len(fixed) == len(locales), (len(fixed), len(locales))
 
