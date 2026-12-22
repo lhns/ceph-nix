@@ -65,8 +65,9 @@ let
   # other context) and 0018 the upstream commit unchanged (Tentacle's is the port). 0022 is the open Umbrella backport
   # (ported: the test import differs in 21.2.0) and 0024's variant follows 21.2.0's code (a second Loki site) and tests;
   # 0019-0021 are the same files as Tentacle's (same code in 21.2.0); 0026 is the open Umbrella backport (its test
-  # context differs from Tentacle's); 0002-0004 and 0023 are in 21.2.0. 0031-0034 are fixes merged on upstream's umbrella
-  # branch after 21.2.0: the optimized-EC coroutine use-after-free, the Objecter split-op deadlock, ok-to-stop's
+  # context differs from Tentacle's); 0002-0004 and 0023 are in 21.2.0. 0031-0034 are fixes from upstream's umbrella
+  # branch after 21.2.0 (0031 also carries the open backport #73852): the optimized-EC coroutine lifecycle (use-after-free on an
+  # interval change, and the 128 KiB stack that every op ending without a yield leaked), the Objecter split-op deadlock, ok-to-stop's
   # acting-set check (these three Umbrella only) and the BlueFS log seq race (Tentacle has its own backport's file). 0035
   # (Umbrella only, upstream's umbrella branch after 21.2.0) stores mgmt-gateway's TLS deps with the spec, which ends
   # 21.2.0's reconfigure loop of mgmt-gateway and oauth2-proxy; 20.2.5 has no TLS deps. 0037 is upstream's Umbrella backport
@@ -92,7 +93,7 @@ let
     ./patches/umbrella/0022-cephadm-mgmt-gateway-dashboard-upstreams-by-ip.patch
     ./patches/umbrella/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
     ./patches/umbrella/0026-mon-retry-pings-to-dead-peers.patch
-    ./patches/umbrella/0031-osd-coroutine-use-after-free-on-interval-change.patch
+    ./patches/umbrella/0031-osd-ec-coroutine-lifecycle.patch
     ./patches/umbrella/0032-osdc-objecter-unlock-before-split-op-callback.patch
     ./patches/umbrella/0033-mgr-ok-to-stop-counts-every-acting-osd.patch
     ./patches/umbrella/0034-bluefs-log-seq-reservation.patch

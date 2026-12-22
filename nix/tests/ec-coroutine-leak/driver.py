@@ -1,7 +1,7 @@
 # Driver of ec-coroutine-leak (appended to osd-cluster/cluster.py). 21.2.0 runs a MOSDOp with a CEPH_OSD_OP_CALL on a
 # pool with allow_ec_optimizations as a boost coroutine with a 128 KiB stack; an op that finishes without yielding
 # (a CALL on a missing object ends with ENOENT, a method that does not read EC data) dropped the last reference to its
-# coroutine from inside it, so the stack was never freed (upstream tracker 81777, patch 0042). The in-use bytes of
+# coroutine from inside it, so the stack was never freed (upstream tracker 81777, patch 0031). The in-use bytes of
 # every OSD's tcmalloc (`heap stats`) must not grow with the number of CALLs. The same loop on an EC pool without
 # the flag is the control. Umbrella only: 20.2 has no coroutine path.
 import re

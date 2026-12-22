@@ -1,0 +1,507 @@
+# osd: the lifecycle of the coroutine of a CLS op on an optimized EC pool: no use-after-free on an interval change, and no
+# leaked 128 KiB stack when the op finishes.
+# Upstream: two Umbrella backports, taken unchanged and combined into one diff against 21.2.0:
+#   ceph/ceph#71980 (merged on `umbrella` after 21.2.0), commit 98ca8ba2a0b, cherry-pick of main's 94103bba51a8
+#     (tracker https://tracker.ceph.com/issues/79515), then
+#   ceph/ceph#73852 (open), commit b6da7fabed7, cherry-pick of main's a78e2f89211c (#73193, merged 2026-11-13;
+#     tracker https://tracker.ceph.com/issues/81777, backport tracker 83143). Written on top of #71980.
+# Why: 21.2.0 runs a MOSDOp with a CEPH_OSD_OP_CALL on a pool with allow_ec_optimizations as a boost coroutine with a
+# 128 KiB malloc'd stack (should_use_coroutine(); 20.2 has no such path). Our CephFS archive data pool has the flag.
+#  - The coroutine reset its own resumer from inside its body, and a read completion resumed a token that on_change() had
+#    already freed: a crash or memory corruption in the OSD when an interval changes under a CLS call (#71980).
+#  - on_coroutine_complete() drops the last reference to the coroutine from inside it; boost cannot unwind it then and its
+#    stack is never freed. #71980 fixed that only for ops that yield and are resumed from a read completion; every op that
+#    finishes without yielding (ENOENT on the CALL's object, a method that does not read) leaked 128 KiB. One OSD of a
+#    production cluster leaked 15+ GiB this way (#73852).
+# Change: the resume token is a shared_ptr, completions resume through a weak_ptr and skip a freed token, and on_change()
+# resets it before it cleans up. resume_coroutine() holds a reference across the resume, so the last release is on the
+# caller's stack; the op's coro_handles are cleared when the coroutine ends or is stopped (they point into the freed
+# stack); the op's own async reads are awaited inside the coroutine so a later sync read can still yield; stop_coroutine()
+# is split out of on_change() and also called from on_shutdown(). Not to be carried in parts: a freed stack leaves
+# dangling handles otherwise.
+# Test: the VM tests ec-optimized (CLS calls that read EC data while every OSD in turn is marked down; for #71980) and
+# ec-coroutine-leak (CLS calls on missing and existing objects, the OSDs' heap must not grow; it failed before #73852),
+# both Umbrella; upstream's unit test src/test/osd/test_ec_coroutines.cc is part of the patch (our build has tests off).
+# Drop when: a 21.x release contains both #71980 and #73852.
+
+diff --git a/src/osd/Coroutines.h b/src/osd/Coroutines.h
+index e3bbb0b..bebd1bb 100644
+--- a/src/osd/Coroutines.h
++++ b/src/osd/Coroutines.h
+@@ -18,10 +18,12 @@
+  *
+  * - yield_token_t (pull_type): Is used by a coroutine to suspend execution (yield)
+  * while waiting for an I/O operation to complete.
+- * - resume_token_t (push_type): Is used by the completion callback to
++ * - resume_token_t (push_type): Is used by the completion callback to resume execution
++ * once the I/O operations are complete.
+  */
+ 
+ #pragma once
++#include <memory>
+ #include <boost/coroutine2/all.hpp>
+ 
+ using yield_token_t = boost::coroutines2::coroutine<void>::pull_type;
+@@ -29,5 +31,22 @@ using resume_token_t = boost::coroutines2::coroutine<void>::push_type;
+ 
+ struct CoroHandles {
+   yield_token_t& yield;
+-  resume_token_t& resume;
+-};
+\ No newline at end of file
++  std::weak_ptr<resume_token_t> resume;
++};
++
++/**
++ * Resume a coroutine through a reference of our own.
++ *
++ * A coroutine that finishes drops its owner's reference from inside its
++ * own body (PrimaryLogPG::on_coroutine_complete()). When that is the
++ * last reference, the push_coroutine is destroyed while its coroutine
++ * still runs. Boost then cannot unwind the coroutine: it stays suspended
++ * at its final jump back, and its stack (128 KiB) is never freed, one
++ * stack for every coroutine op. Holding a reference across the resume
++ * makes the last release happen here, on the caller's stack, which
++ * unwinds the finished coroutine and frees its stack.
++ */
++inline void resume_coroutine(std::shared_ptr<resume_token_t> token)
++{
++  (*token)();
++}
+diff --git a/src/osd/ECBackend.cc b/src/osd/ECBackend.cc
+index 4378eec..44274fd 100644
+--- a/src/osd/ECBackend.cc
++++ b/src/osd/ECBackend.cc
+@@ -1236,29 +1236,34 @@ int ECBackend::objects_read_sync(
+   std::pair<ceph::buffer::list*, Context*>>> &to_read,
+   CoroHandles coro)
+ {
+-  int result = 0;
+-  bool done = false;
+-  bool waiting = false;
++  struct ReadState {
++    int result = 0;
++    bool done = false;
++    bool waiting = false;
++  };
++  auto state = std::make_shared<ReadState>();
+ 
+-  // Callback for the async read
+-  Context *on_finish = new LambdaContext([&, coro](int r) {
+-    result = r;
+-    done = true;
++  std::weak_ptr<resume_token_t> weak_resume = coro.resume;
++  Context *on_finish = new LambdaContext([state, weak_resume](int r) {
++    state->result = r;
++    state->done = true;
+ 
+-    if (waiting) {
+-      coro.resume();
++    if (state->waiting) {
++      if (auto locked = weak_resume.lock(); locked) {
++        (*locked)();
++      }
+     }
+   });
+ 
+   objects_read_async(hoid, object_size, to_read, on_finish, true);
+ 
+   // If the async read is not yet complete, yield and wait for it to complete
+-  if (!done) {
+-    waiting = true;
++  if (!state->done) {
++    state->waiting = true;
+     coro.yield();
+   }
+ 
+-  return result;
++  return state->result;
+ }
+ 
+ int ECBackend::objects_read_local(
+diff --git a/src/osd/PrimaryLogPG.cc b/src/osd/PrimaryLogPG.cc
+index a991f70..0de8063 100644
+--- a/src/osd/PrimaryLogPG.cc
++++ b/src/osd/PrimaryLogPG.cc
+@@ -322,6 +322,13 @@ void PrimaryLogPG::OpContext::finish_read(PrimaryLogPG *pg)
+     ceph_assert(pg->in_progress_async_reads.front().second == this);
+     pg->in_progress_async_reads.pop_front();
+ 
++    if (this == pg->active_coro_ctx && pg->coro_awaits_reads &&
++	pg->coro_resumer) {
++      // the op's coroutine waits for these reads: it runs the op again,
++      // where the op's sync reads can yield
++      resume_coroutine(pg->coro_resumer);
++      return;
++    }
+     // Restart the op context now that all reads have been
+     // completed. Read failures will be handled by the op finisher
+     pg->execute_ctx(this);
+@@ -2610,23 +2617,39 @@ void PrimaryLogPG::do_op(OpRequestRef& op)
+     OpRequest* op_raw = op.get();
+ 
+     // Spawn a coroutine to handle the message
+-    auto resumer = std::make_unique<resume_token_t>(
++    auto resumer = std::make_shared<resume_token_t>(
+       [this, op_raw](yield_token_t& yield) {
+-        op_raw->coro_handles.emplace(CoroHandles{ yield, *coro_resumer });
++        op_raw->coro_handles.emplace(CoroHandles{ yield, coro_resumer });
+         {
+           const OpRequestRef op_ref(op_raw);
+           do_op_impl(op_ref);
+         }
+ 
++        // Reads of the op that went async run it again when they
++        // complete. It must run again here, where a sync read (a CALL's
++        // cls_cxx_read) can yield; outside this coroutine one fails. An
++        // op before the CALL, such as a CHECKSUM, can start the async
++        // read before the CALL runs, so wait whether or not the op has
++        // made a sync read yet.
++        while (active_coro_ctx &&
++               !active_coro_ctx->async_reads_complete()) {
++          dout(20) << "do_op: coroutine op waits for its async reads"
++                   << dendl;
++          coro_awaits_reads = true;
++          yield();
++          coro_awaits_reads = false;
++          execute_ctx(active_coro_ctx);
++        }
++
+         // Cleanup
+-        coro_resumer = nullptr;
+         on_coroutine_complete();
+       });
+ 
+     coro_resumer = std::move(resumer);
+ 
+-    // Startup the coroutine
+-    (*coro_resumer)();
++    // Startup the coroutine. It may finish within this call; then the
++    // reference resume_coroutine() holds releases it from out here.
++    resume_coroutine(coro_resumer);
+   } else {
+     // Handle the message directly in the current thread
+     do_op_impl(op);
+@@ -2636,7 +2659,14 @@ void PrimaryLogPG::do_op(OpRequestRef& op)
+ void PrimaryLogPG::on_coroutine_complete()
+ {
+   ceph_assert(coro_op_in_flight);
++  coro_resumer = nullptr;
+   coro_op_in_flight = false;
++  // the handles point into this coroutine's stack, which is freed once
++  // it returns; the op's OpContext that runs again outside it (after an
++  // async read) must not find them and yield
++  if (active_coro_op) {
++    active_coro_op->coro_handles.reset();
++  }
+   active_coro_op = nullptr;
+ 
+   if (active_coro_ctx) {
+@@ -13225,6 +13255,12 @@ void PrimaryLogPG::on_shutdown()
+ {
+   dout(10) << __func__ << dendl;
+ 
++  // free a suspended coroutine while the PG is whole, before the backend
++  // cancels its reads; the ops it and its queue hold are dropped
++  stop_coroutine();
++  waiting_for_coro_op.clear();
++  active_coro_op = nullptr;
++
+   if (recovery_queued) {
+     recovery_queued = false;
+     osd->clear_queued_recovery(this);
+@@ -13329,29 +13365,44 @@ void PrimaryLogPG::on_activate_complete()
+   agent_setup();
+ }
+ 
+-void PrimaryLogPG::on_change(ObjectStore::Transaction &t)
++void PrimaryLogPG::stop_coroutine()
+ {
+-  dout(10) << __func__ << dendl;
++  if (coro_resumer == nullptr) {
++    return;
++  }
++  dout(20) << __func__ << ": Stopping active coroutine" << dendl;
++  // a suspended coroutine is unwound and its stack freed here, on our
++  // stack; its pending read completion finds the token gone and skips
++  // the resume. The op, which on_change() requeues, keeps no handles
++  // into that stack.
++  if (active_coro_op) {
++    active_coro_op->coro_handles.reset();
++  }
++  coro_awaits_reads = false;
++  coro_resumer = nullptr;
++  coro_op_in_flight = false;
+ 
+-  if (coro_resumer != nullptr) {
+-    dout(20) << __func__ << ": Stopping active coroutine" << dendl;
+-    if (active_coro_ctx) {
+-      dout(20) << __func__ << ": Cleaning up orphaned OpContext from coroutine" << dendl;
+-      // Remove from in_progress_async_reads if present
+-      for (auto it = in_progress_async_reads.begin();
+-          it != in_progress_async_reads.end(); ++it) {
+-        if (it->second == active_coro_ctx) {
+-          in_progress_async_reads.erase(it);
+-          break;
+-        }
++  if (active_coro_ctx) {
++    dout(20) << __func__ << ": Cleaning up orphaned OpContext from coroutine" << dendl;
++    // Remove from in_progress_async_reads if present
++    for (auto it = in_progress_async_reads.begin();
++        it != in_progress_async_reads.end(); ++it) {
++      if (it->second == active_coro_ctx) {
++        in_progress_async_reads.erase(it);
++        break;
+       }
+-      // Close the context to release all resources
+-      close_op_ctx(active_coro_ctx);
+-      active_coro_ctx = nullptr;
+     }
+-    coro_resumer = nullptr;
+-    coro_op_in_flight = false;
++    // Close the context to release all resources
++    close_op_ctx(active_coro_ctx);
++    active_coro_ctx = nullptr;
+   }
++}
++
++void PrimaryLogPG::on_change(ObjectStore::Transaction &t)
++{
++  dout(10) << __func__ << dendl;
++
++  stop_coroutine();
+ 
+   if (hit_set && hit_set->insert_count() == 0) {
+     dout(20) << " discarding empty hit_set" << dendl;
+diff --git a/src/osd/PrimaryLogPG.h b/src/osd/PrimaryLogPG.h
+index bff6b0b..9f440c0 100644
+--- a/src/osd/PrimaryLogPG.h
++++ b/src/osd/PrimaryLogPG.h
+@@ -940,10 +940,12 @@ public:
+ protected:
+ 
+   OpRequestRef active_coro_op = nullptr;
+-  std::unique_ptr<resume_token_t> coro_resumer = nullptr;
++  std::shared_ptr<resume_token_t> coro_resumer = nullptr;
+   bool coro_op_in_flight = false;
+   std::list<OpRequestRef> waiting_for_coro_op;
+   OpContext* active_coro_ctx = nullptr;
++  // true while the op's coroutine is suspended waiting for its async reads
++  bool coro_awaits_reads = false;
+ 
+   /**
+    * Grabs locks for OpContext, should be cleaned up in close_op_ctx
+@@ -1574,6 +1576,7 @@ public:
+   void do_op_impl(OpRequestRef op);
+   void do_op(OpRequestRef& op);
+   void on_coroutine_complete();
++  void stop_coroutine();
+   void record_write_error(OpRequestRef op, const hobject_t &soid,
+ 			  MOSDOpReply *orig_reply, int r,
+ 			  OpContext *ctx_for_op_returns=nullptr);
+diff --git a/src/test/osd/CMakeLists.txt b/src/test/osd/CMakeLists.txt
+index d878cf5..2bcf393 100644
+--- a/src/test/osd/CMakeLists.txt
++++ b/src/test/osd/CMakeLists.txt
+@@ -61,6 +61,13 @@ add_executable(unittest_osd_types
+ add_ceph_unittest(unittest_osd_types)
+ target_link_libraries(unittest_osd_types global)
+ 
++# unittest_ec_coroutines
++add_executable(unittest_ec_coroutines
++  test_ec_coroutines.cc
++  )
++add_ceph_unittest(unittest_ec_coroutines)
++target_link_libraries(unittest_ec_coroutines Boost::context)
++
+ # unittest_ecbackend_l (legacy EC)
+ add_executable(unittest_ecbackend_l
+   TestECBackendL.cc
+@@ -226,6 +233,7 @@ target_link_libraries(unittest_ec_omap_journal osd global ${BLKID_LIBRARIES})
+ # Not including unittest_osdmap, as it is slow. It is tested elsewhere.
+ set(OSD_UNITTESTS
+   unittest_backend_basics
++  unittest_ec_coroutines
+   unittest_ec_omap_journal
+   unittest_ec_transaction
+   unittest_ec_transaction_l
+diff --git a/src/test/osd/test_ec_coroutines.cc b/src/test/osd/test_ec_coroutines.cc
+new file mode 100644
+index 0000000..e9af17b
+--- /dev/null
++++ b/src/test/osd/test_ec_coroutines.cc
+@@ -0,0 +1,174 @@
++// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:nil -*-
++// vim: ts=8 sw=2 sts=2 expandtab
++
++/*
++ * The life cycle of an EC coroutine op, as PrimaryLogPG::do_op() runs
++ * it: coro_resumer owns the coroutine, the coroutine drops that
++ * reference from inside when it finishes (on_coroutine_complete()), and
++ * a read completion resumes it through a weak reference
++ * (ECBackend::objects_read_sync()). Every path must free the
++ * coroutine's stack; a stack allocator that counts live stacks checks
++ * that. And no path may leave the op handles into that stack.
++ *
++ * FakePG copies that life cycle; resume_coroutine() is the only OSD code
++ * here. LibRadosMiscECPP.ClassReadAfterAsyncRead runs the OSD's own.
++ */
++
++#include <gtest/gtest.h>
++
++#include <cerrno>
++#include <optional>
++
++#include <boost/context/fixedsize_stack.hpp>
++
++#include "osd/Coroutines.h"
++
++namespace {
++
++long live_stacks = 0;
++
++struct counting_stack {
++  boost::context::fixedsize_stack s;
++  boost::context::stack_context allocate() {
++    ++live_stacks;
++    return s.allocate();
++  }
++  void deallocate(boost::context::stack_context& sc) noexcept {
++    --live_stacks;
++    s.deallocate(sc);
++  }
++};
++
++struct witness {
++  int* destroyed;
++  ~witness() { ++*destroyed; }
++};
++
++struct FakePG {
++  std::shared_ptr<resume_token_t> coro_resumer;
++  std::optional<CoroHandles> handles;  // OpRequest::coro_handles
++  std::weak_ptr<resume_token_t> pending;  // a read's completion holds it
++  int finished = 0;
++  int locals_destroyed = 0;
++
++  // PrimaryLogPG::do_op()
++  void start(bool yields) {
++    coro_resumer = std::make_shared<resume_token_t>(counting_stack{},
++      [this, yields](yield_token_t& yield) {
++        witness w{&locals_destroyed};
++        handles.emplace(CoroHandles{yield, coro_resumer});
++        if (yields) {
++          sync_read();
++        }
++        ++finished;
++        // on_coroutine_complete()
++        handles.reset();
++        coro_resumer = nullptr;
++      });
++    resume_coroutine(coro_resumer);
++  }
++  // PrimaryLogPG::stop_coroutine()
++  void stop() {
++    handles.reset();
++    coro_resumer = nullptr;
++  }
++  // a read of the op: ECSwitch::objects_read_sync(), which yields on the
++  // handles, or fails without them
++  int sync_read() {
++    if (!handles) {
++      return -EOPNOTSUPP;
++    }
++    pending = handles->resume;
++    handles->yield();
++    return 0;
++  }
++  // the read completion of ECBackend::objects_read_sync()
++  void read_completes() {
++    if (auto locked = pending.lock(); locked) {
++      (*locked)();
++    }
++  }
++};
++
++} // anonymous namespace
++
++TEST(ECCoroutines, FinishWithoutYieldFreesStack)
++{
++  live_stacks = 0;
++  FakePG pg;
++  pg.start(false);
++  EXPECT_EQ(1, pg.finished);
++  EXPECT_EQ(nullptr, pg.coro_resumer);
++  EXPECT_EQ(0, live_stacks);
++}
++
++TEST(ECCoroutines, FinishAfterYieldFreesStack)
++{
++  live_stacks = 0;
++  FakePG pg;
++  pg.start(true);
++  EXPECT_EQ(0, pg.finished);
++  EXPECT_EQ(1, live_stacks);
++  pg.read_completes();
++  EXPECT_EQ(1, pg.finished);
++  EXPECT_EQ(0, live_stacks);
++}
++
++TEST(ECCoroutines, StoppedWhileSuspendedFreesStack)
++{
++  live_stacks = 0;
++  FakePG pg;
++  pg.start(true);
++  EXPECT_EQ(1, live_stacks);
++  pg.stop();
++  EXPECT_EQ(0, live_stacks);
++  EXPECT_EQ(1, pg.locals_destroyed);  // unwound, not abandoned
++  pg.read_completes();  // a late completion finds the token gone
++  EXPECT_EQ(0, pg.finished);
++  EXPECT_EQ(0, live_stacks);
++}
++
++TEST(ECCoroutines, ManyOpsKeepNoStacks)
++{
++  live_stacks = 0;
++  FakePG pg;
++  for (int i = 0; i < 10000; i++) {
++    bool yields = i % 3 == 0;
++    pg.start(yields);
++    if (yields) {
++      pg.read_completes();
++    }
++  }
++  EXPECT_EQ(10000, pg.finished);
++  EXPECT_EQ(10000, pg.locals_destroyed);
++  EXPECT_EQ(0, live_stacks);
++}
++
++TEST(ECCoroutines, NoHandlesOutliveTheCoroutine)
++{
++  // the op's OpContext can run again on the op thread after the
++  // coroutine ended (an async read of the same op completed): its reads
++  // must not yield on the freed stack
++  live_stacks = 0;
++  FakePG pg;
++  pg.start(true);
++  EXPECT_TRUE(pg.handles.has_value());
++  pg.read_completes();
++  EXPECT_EQ(1, pg.finished);
++  EXPECT_EQ(0, live_stacks);
++  EXPECT_FALSE(pg.handles.has_value());
++  EXPECT_EQ(-EOPNOTSUPP, pg.sync_read());
++
++  pg.start(false);
++  EXPECT_EQ(2, pg.finished);
++  EXPECT_FALSE(pg.handles.has_value());
++  EXPECT_EQ(-EOPNOTSUPP, pg.sync_read());
++
++  pg.start(true);
++  pg.stop();
++  EXPECT_EQ(0, live_stacks);
++  EXPECT_FALSE(pg.handles.has_value());
++  EXPECT_EQ(-EOPNOTSUPP, pg.sync_read());
++  pg.read_completes();
++  EXPECT_EQ(2, pg.finished);
++}

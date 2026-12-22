@@ -55,7 +55,7 @@ jobs:
         # test-pg-split-race-long. About 15 minutes: test-crc32c-no-pclmul, a mon, a mgr and two OSDs on a CPU model
         # without PCLMULQDQ (patch 0038). About 20 minutes: test-mgr-mapcache-leak, the active mgr's RSS under prometheus
         # collection for 6 minutes (patch 0040). About 10 minutes: test-ec-coroutine-leak-umbrella, 40000 CLS calls on an
-        # optimized EC pool, the OSDs' tcmalloc in use must not grow (patch 0042).
+        # optimized EC pool, the OSDs' tcmalloc in use must not grow (patch 0031).
         run: |
           default="test-ceph-cpu:tentacle test-ceph-client:tentacle test-ceph-host:tentacle
             test-cephfs-stat-stall:tentacle test-pg-merge-race:tentacle test-ec-optimized:tentacle
