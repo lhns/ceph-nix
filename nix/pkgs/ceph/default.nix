@@ -144,6 +144,24 @@ let
     ./patches/common/0036-osd-prime-split-children-of-pgs-created-during-a-map-change.patch
   ];
 
+  # Own dashboard fix of both tracks (ADR 0015, 0042): the area charts' time axis ends at the data. The tarball ships the
+  # dashboard prebuilt (ADR 0002), so besides the source patch (with its jest spec) the same edit goes into every locale's
+  # minified bundle: `timeScale: { addSpaceOnEdges: 0 }` in AreaChartComponent's chart options. The patched anchor is one
+  # place per locale; the build fails if a locale lacks it (a release that renames the minified code needs a new anchor).
+  dashboardChartFixes = [
+    ./patches/common/0042-dashboard-area-chart-time-axis-ends-at-the-data.patch
+  ];
+  dashboardChartBundle = ''
+    bundles=src/pybind/mgr/dashboard/frontend/dist/browser
+    anchor='{legend:{enabled:this.legendEnabled},axes:{bottom:{mapsTo:"date"'
+    files=$(grep -rlF --include='*.js' "$anchor" $bundles)
+    [ "$(echo "$files" | wc -l)" -eq "$(ls -d $bundles/*/ | wc -l)" ] \
+      || { echo "dashboard bundle: expected one area chart per locale, found: $files" >&2; exit 1; }
+    for f in $files; do
+      substituteInPlace "$f" --replace-fail "$anchor" '{timeScale:{addSpaceOnEdges:0},legend:{enabled:this.legendEnabled},axes:{bottom:{mapsTo:"date"'
+    done
+  '';
+
   umbrellaScope = final: prev: {
     # 21.x installs the Cython bindings with `python -m pip install --no-build-isolation --no-deps`
     # (offline); 20.x used setup.py. The env is a callPackage of python-env.nix, so extend its withPackages.
@@ -177,8 +195,10 @@ in
               ++ deviceLightPatches
               ++ cephadmUpgradeFixes
               ++ mgrPrometheusFixes
+              ++ dashboardChartFixes
               ++ mergeRaceFixes
               ++ splitRaceFixes;
+            postPatch = (old.postPatch or "") + dashboardChartBundle;
           });
         })
       ]
@@ -197,8 +217,10 @@ in
               ++ deviceLightPatches
               ++ cephadmUpgradeFixes
               ++ mgrPrometheusFixes
+              ++ dashboardChartFixes
               ++ mergeRaceFixes
               ++ splitRaceFixes;
+            postPatch = (old.postPatch or "") + dashboardChartBundle;
           });
         })
         umbrellaScope

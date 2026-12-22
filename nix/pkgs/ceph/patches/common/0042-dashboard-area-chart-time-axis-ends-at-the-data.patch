@@ -1,0 +1,50 @@
+# dashboard: the time axis of the area charts (Overview > Performance) ends at the first and last data point.
+# Upstream: none found (2026-12); ceph/ceph main's area-chart.component.ts has the same getChartOptions without it.
+# Why: Carbon Charts' time scale adds `timeScale.addSpaceOnEdges` (default 1) units to each end of the domain, the unit
+# chosen by the span: 1 hour for spans of 2 hours to 2 days. "Last 6 hours" drew a 08:40-14:40 series on an axis of
+# 07:40-15:40, so the curve sat in the middle of empty space.
+# Change: `timeScale: { addSpaceOnEdges: 0 }` in the chart's options (a caller's customOptions still override it).
+# The release tarball ships the dashboard prebuilt (WITH_MGR_DASHBOARD_FRONTEND=false, ADR 0002), so this source change
+# alone does not reach the image: default.nix makes the same edit in the minified bundles (dashboardChartBundle) and fails
+# the build if the code to edit is not there. The same file applies to 20.2.5 and 21.2.0 (same Carbon 1.27.18).
+# Test: the component's jest spec (added here; the build runs no frontend tests, so it is not run by CI), and the build's
+# check that every locale's bundle contains the edit.
+# Drop when: a 20.2.x/21.2.x release has `addSpaceOnEdges: 0` or an explicit time domain in AreaChartComponent.
+
+diff --git a/src/pybind/mgr/dashboard/frontend/src/app/shared/components/area-chart/area-chart.component.spec.ts b/src/pybind/mgr/dashboard/frontend/src/app/shared/components/area-chart/area-chart.component.spec.ts
+index 97c7260..f968620 100644
+--- a/src/pybind/mgr/dashboard/frontend/src/app/shared/components/area-chart/area-chart.component.spec.ts
++++ b/src/pybind/mgr/dashboard/frontend/src/app/shared/components/area-chart/area-chart.component.spec.ts
+@@ -112,6 +112,17 @@ describe('AreaChartComponent', () => {
+     expect(options?.axes?.bottom?.scaleType).toBe('time');
+   });
+ 
++  it('should end the time axis at the first and last data point', () => {
++    component.rawData = mockData;
++
++    fixture.detectChanges();
++    component.ngOnChanges({
++      rawData: new SimpleChange(null, mockData, false)
++    });
++
++    expect(component.chartOptions?.timeScale?.addSpaceOnEdges).toBe(0);
++  });
++
+   it('should merge custom options with default chart options', () => {
+     component.chartTitle = 'Test Chart';
+     component.dataUnit = 'B/s';
+diff --git a/src/pybind/mgr/dashboard/frontend/src/app/shared/components/area-chart/area-chart.component.ts b/src/pybind/mgr/dashboard/frontend/src/app/shared/components/area-chart/area-chart.component.ts
+index 28b3360..8e320f6 100644
+--- a/src/pybind/mgr/dashboard/frontend/src/app/shared/components/area-chart/area-chart.component.ts
++++ b/src/pybind/mgr/dashboard/frontend/src/app/shared/components/area-chart/area-chart.component.ts
+@@ -131,6 +131,10 @@ export class AreaChartComponent implements OnChanges {
+ 
+   private getChartOptions(max: number, labels: string[], divisor: number): AreaChartOptions {
+     return {
++      // Carbon pads a time axis on both sides (1 h on a 6 h span) unless this is 0
++      timeScale: {
++        addSpaceOnEdges: 0
++      },
+       legend: {
+         enabled: this.legendEnabled
+       },
