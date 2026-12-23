@@ -6,16 +6,31 @@
 # config (mon restarts, elections). The serve loop restarted the engine on each: /metrics down for about 20 s,
 # snaptrim-guard blind (production 2026-12, 1-2 a day; ceph-ops analyses/mgr-prometheus-restarts-2026-12-15.md).
 # Change: the engine remembers what it was started with (server_addr, server_port, scrape_interval,
-# stale_cache_strategy, the scheme from `orch get-security-config` and the cephadm root CA that signs its certificate;
-# generate-certificates issues a new certificate on each call, so the CA identifies it). On a notification the serve
-# loop, not config_notify() (mon commands), compares and restarts only on a difference. The security config is
-# re-read on every notification, so the mgmt-gateway switch to https (cephadm's dashboard option writes notify every
-# module) still restarts it. An unreadable security config or CA keeps the running engine; a failed restart is retried
-# on the next notification. scrape_interval and stale_cache_strategy are now reread on each engine start, so the
-# restart their change causes also applies them (before, only a module restart did).
+# stale_cache_strategy, the scheme and the cephadm root CA that signs its certificate; generate-certificates issues a
+# new certificate on each call, so the CA identifies it). start_server() takes the scheme from the configure() call
+# that starts the engine, and the CA from a read just before it, so the settings say what runs (configure() falls back
+# to http when it cannot read the security config). On a notification the serve loop, not config_notify() (mon
+# commands), compares and restarts only on a difference. The security config is re-read on every notification, so the
+# mgmt-gateway switch to https (cephadm's dashboard option writes notify every module) still restarts it.
+# Unreadable security config or CA: configure() (20.2.5 module.py:2266, 21.2.2 module.py:2309; setup_tls_config() 2303 /
+# 2346 the same) never raises: a failed `orch get-security-config`, unparseable output or a failure while setting up
+# TLS all end in http. So "unknown counts as changed" would restart a healthy https engine as http on a transient
+# error, and "unknown counts as unchanged" would lose the change that set the event (http to https, a new CA) for good.
+# Unknown is therefore neither: the loop checks again after SETTINGS_CHECK_DELAY (10 s, shutdown_event.wait, no hot
+# loop), at most SETTINGS_CHECK_ATTEMPTS (5) times per notification, then keeps the engine (the usual "unchanged" line)
+# and logs one warning until a check succeeds; a config unreadable for longer than those ~40 s leaves the change
+# pending until the next notification. The retry applies to an http engine too: a read that fails when cephadm is not
+# yet answering (mgr start) must not hide the switch to https. Without an orchestrator every read fails and configure() gives http, so the engine is http and
+# stays: the cost is those five cheap failed commands per notification, no restart and no repeated warning. A change
+# of the engine's own options is not held back by an unreadable one (a restart reads them again anyway). A CA that
+# was unreadable at the start too counts as unchanged. A failed restart is retried on the next notification.
+# scrape_interval and stale_cache_strategy are now reread on each engine start, so the restart their change causes
+# also applies them (before, only a module restart did).
 # Test: tests/test_prometheus_engine_restart.py (new, src/pybind/mgr, run by cephadm-pytest): an unrelated option keeps
-# the engine; server_port, server_addr, the scrape options, a security flip and a new root CA restart it; the serve loop
-# test fails without the patch (2 mounts for an unrelated option). VM test nix/tests/ceph-host.nix (both tracks):
+# the engine; server_port, server_addr, the scrape options, a security flip and a new root CA restart it; an unreadable
+# security config or CA is "unknown", and a failed read followed by a read showing https (or a new CA) restarts, also
+# through the serve loop without a further notification; the no-orchestrator case is bounded; the serve loop test
+# fails without the patch (2 mounts for an unrelated option). VM test nix/tests/ceph-host.nix (both tracks):
 # mgr/balancer/mode leaves the engine running, mgr/prometheus/server_port moves it to 9284.
 # Both tracks, same file (21.2.0: offsets only). Drop when: a release of the track restarts the engine only for its
 # own settings; not when 83362 closes through ceph/ceph PR 74288's dashboard change alone (it removes one trigger, the
@@ -23,19 +38,32 @@
 # 72497 for umbrella) rewrite start_server() and add the `ssl`/`ssl_server_port` options, which then belong in the settings.
 
 diff --git a/src/pybind/mgr/prometheus/module.py b/src/pybind/mgr/prometheus/module.py
-index 4811e9c5fe4..ab6dac290d2 100644
+index 4811e9c..70bc5ca 100644
 --- a/src/pybind/mgr/prometheus/module.py
 +++ b/src/pybind/mgr/prometheus/module.py
-@@ -762,6 +762,8 @@ class Module(MgrModule, OrchestratorClientMixin):
+@@ -754,6 +754,10 @@ class Module(MgrModule, OrchestratorClientMixin):
+ 
+     STALE_CACHE_FAIL = 'fail'
+     STALE_CACHE_RETURN = 'return'
++    # a config change whose security settings cannot be read: how often, and how long apart, the serve loop
++    # checks again before it keeps the engine
++    SETTINGS_CHECK_ATTEMPTS = 5
++    SETTINGS_CHECK_DELAY = 10.0
+ 
+     def __init__(self, *args: Any, **kwargs: Any) -> None:
+         super(Module, self).__init__(*args, **kwargs)
+@@ -762,6 +766,10 @@ class Module(MgrModule, OrchestratorClientMixin):
          self.metrics = self._setup_static_metrics()
          self.shutdown_event = threading.Event()
          self.config_change_event = threading.Event()
-+        # what the running engine was started with (_engine_settings_now); None while no engine runs
++        # what the running engine was started with (_engine_settings); None while no engine runs
 +        self.engine_settings: Optional[Dict[str, Any]] = None
++        # the warning that the security config or the CA stays unreadable was logged (until a check succeeds)
++        self.settings_unreadable_logged = False
          self.collect_lock = threading.Lock()
          self.collect_time = 0.0
          self.scrape_interval: float = 15.0
-@@ -1098,10 +1100,75 @@ class Module(MgrModule, OrchestratorClientMixin):
+@@ -1098,10 +1106,117 @@ class Module(MgrModule, OrchestratorClientMixin):
              return self.get_mgr_ip()
          return server_addr
  
@@ -48,8 +76,9 @@ index 4811e9c5fe4..ab6dac290d2 100644
 +
 +    def _security_scheme(self) -> Optional[str]:
 +        """
-+        The scheme configure() would choose now, or None if the security config
-+        cannot be read (then the running engine keeps its scheme).
++        The scheme the security config asks for, or None if it cannot be read.
++        configure() takes http for an unreadable config, so None must not be
++        taken for a scheme.
 +        """
 +        ret, out, _ = self.mon_command({'prefix': 'orch get-security-config'})
 +        if ret != 0 or not out:
@@ -70,7 +99,7 @@ index 4811e9c5fe4..ab6dac290d2 100644
 +                                        'no_exception_when_missing': True})
 +        return out if ret == 0 and out else None
 +
-+    def _engine_settings_now(self, scheme: str) -> Dict[str, Any]:
++    def _engine_settings(self, scheme: str, root_ca: Optional[str]) -> Dict[str, Any]:
 +        """
 +        Everything the engine is started with. Only a change of one of these
 +        needs an engine restart.
@@ -82,26 +111,67 @@ index 4811e9c5fe4..ab6dac290d2 100644
 +            'scrape_interval': scrape_interval,
 +            'stale_cache_strategy': stale_cache_strategy,
 +            'scheme': scheme,
-+            'root_ca': self._root_ca() if scheme == 'https' else None,
++            'root_ca': root_ca if scheme == 'https' else None,
 +        }
 +
-+    def _engine_settings_changed(self) -> List[str]:
++    def _engine_settings_changed(self) -> Optional[List[str]]:
 +        """
-+        The engine settings that differ from those of the running engine.
++        The engine settings that differ from those of the running engine, or
++        None if that cannot be told yet: the security config or the CA is
++        unreadable and nothing else changed. A restart would not help then,
++        because configure() takes http for an unreadable security config (and
++        drops a healthy https engine); the caller checks again later.
 +        Called from the serve loop, not config_notify(): it sends mon commands.
 +        """
 +        old = self.engine_settings
 +        if old is None:
 +            return ['engine not running']
++        unknown = False
 +        scheme = self._security_scheme()
 +        if scheme is None:
-+            self.log.warning('Cannot read the security config, keeping the scheme of the running engine')
-+            scheme = old['scheme']
-+        new = self._engine_settings_now(scheme)
-+        if new['scheme'] == 'https' and new['root_ca'] is None:
-+            # unknown is not a change
-+            new['root_ca'] = old['root_ca']
-+        return [k for k in new if new[k] != old[k]]
++            unknown = True
++            scheme, root_ca = old['scheme'], old['root_ca']
++        elif scheme == 'https':
++            root_ca = self._root_ca()
++            if root_ca is None and old['root_ca'] is not None:
++                unknown = True
++                root_ca = old['root_ca']
++        else:
++            root_ca = None
++        new = self._engine_settings(scheme, root_ca)
++        changed = [k for k in new if new[k] != old[k]]
++        if unknown and not changed:
++            return None
++        return changed
++
++    def _engine_settings_changed_retrying(self) -> Optional[List[str]]:
++        """
++        _engine_settings_changed(), asked again (SETTINGS_CHECK_ATTEMPTS times,
++        SETTINGS_CHECK_DELAY apart, so no hot loop) while it cannot tell, as
++        the change that set the event may be the one that cannot be read yet.
++        Still unknown after the last attempt: [] (keep the engine, warn once).
++        None: shut down meanwhile. Without an orchestrator the config is
++        always unreadable and configure() gives http: the engine is http and
++        stays, after a few cheap failed commands.
++        """
++        for attempt in range(1, self.SETTINGS_CHECK_ATTEMPTS + 1):
++            try:
++                changed = self._engine_settings_changed()
++            except Exception as e:
++                self.log.warning(f'Cannot check the engine settings: {e}')
++                changed = None
++            if changed is not None:
++                self.settings_unreadable_logged = False
++                return changed
++            if attempt < self.SETTINGS_CHECK_ATTEMPTS:
++                self.log.debug(f'Cannot read the security config or the root CA, checking again ({attempt}/{self.SETTINGS_CHECK_ATTEMPTS})')
++                if self.shutdown_event.wait(timeout=self.SETTINGS_CHECK_DELAY):
++                    return None
++        if not self.settings_unreadable_logged:
++            self.settings_unreadable_logged = True
++            self.log.warning('Cannot read the security config or the root CA, keeping the engine '
++                             'until the next config change (logged once)')
++        return []
 +
      def config_notify(self) -> None:
          """
@@ -113,7 +183,7 @@ index 4811e9c5fe4..ab6dac290d2 100644
          """
          self.log.info('Config changed, signaling serve loop to restart engine')
          self.config_change_event.set()
-@@ -2405,14 +2472,8 @@ class Module(MgrModule, OrchestratorClientMixin):
+@@ -2405,14 +2520,8 @@ class Module(MgrModule, OrchestratorClientMixin):
                      raise cherrypy.HTTPError(503, msg)
                  return None
  
@@ -130,15 +200,20 @@ index 4811e9c5fe4..ab6dac290d2 100644
  
          self.cache = cast(bool, self.get_localized_module_option('cache', True))
          if self.cache:
-@@ -2422,10 +2483,12 @@ class Module(MgrModule, OrchestratorClientMixin):
+@@ -2422,10 +2531,17 @@ class Module(MgrModule, OrchestratorClientMixin):
              self.log.info('Cache disabled')
  
          def start_server() -> cherrypy.process.servers.ServerAdapter:
 -            server_addr = cast(str, self.get_localized_module_option('server_addr', get_default_addr()))
 -            server_port = cast(int, self.get_localized_module_option('server_port', DEFAULT_PORT))
 -
++            # The CA is read before configure() issues the certificate: a CA that changes in between
++            # is then seen as a change later, not missed.
++            root_ca = self._root_ca()
              config, ssl_info, scheme = self.configure()
-+            settings = self._engine_settings_now(scheme)
++            # what configure() chose, not a later read: it falls back to http when it cannot read
++            # the security config, and the engine settings must say what runs
++            settings = self._engine_settings(scheme, root_ca)
 +            server_addr = settings['server_addr']
 +            server_port = settings['server_port']
 +            self.scrape_interval = settings['scrape_interval']
@@ -146,7 +221,7 @@ index 4811e9c5fe4..ab6dac290d2 100644
              tree = _cptree.Tree()
              tree.mount(Root(), "/", config=config)
  
-@@ -2441,6 +2504,7 @@ class Module(MgrModule, OrchestratorClientMixin):
+@@ -2441,6 +2557,7 @@ class Module(MgrModule, OrchestratorClientMixin):
                  ssl_info=ssl_info
              )
              self.set_uri(build_url(scheme=scheme, host=self.get_server_addr(), port=server_port, path='/'))
@@ -154,7 +229,7 @@ index 4811e9c5fe4..ab6dac290d2 100644
              return adapter
  
          try:
-@@ -2459,9 +2523,18 @@ class Module(MgrModule, OrchestratorClientMixin):
+@@ -2459,9 +2576,16 @@ class Module(MgrModule, OrchestratorClientMixin):
                  break
  
              if self.config_change_event.is_set():
@@ -162,10 +237,8 @@ index 4811e9c5fe4..ab6dac290d2 100644
 +                # Config changed, restart the engine if one of its settings did
                  self.config_change_event.clear()
 -                self.log.info('Restarting engine due to config change...')
-+                try:
-+                    changed = self._engine_settings_changed()
-+                except Exception as e:
-+                    self.log.error(f'Cannot check the engine settings, keeping the engine: {e}')
++                changed = self._engine_settings_changed_retrying()
++                if changed is None:
 +                    continue
 +                if not changed:
 +                    self.log.info('Engine settings unchanged, not restarting engine')
@@ -177,14 +250,14 @@ index 4811e9c5fe4..ab6dac290d2 100644
                  retries = 10
 diff --git a/src/pybind/mgr/tests/test_prometheus_engine_restart.py b/src/pybind/mgr/tests/test_prometheus_engine_restart.py
 new file mode 100644
-index 00000000000..e1a8a80041a
+index 0000000..7ccb216
 --- /dev/null
 +++ b/src/pybind/mgr/tests/test_prometheus_engine_restart.py
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,307 @@
 +import json
 +import threading
 +import time
-+from typing import Any, Dict
++from typing import Any, Dict, List
 +from unittest import TestCase, mock
 +
 +from prometheus.module import Module
@@ -192,8 +265,8 @@ index 00000000000..e1a8a80041a
 +CA = '-----BEGIN CERTIFICATE-----\nroot\n-----END CERTIFICATE-----\n'
 +
 +BOUND = [
-+    '_scrape_options', '_security_scheme', '_root_ca', '_engine_settings_now',
-+    '_engine_settings_changed', 'config_notify', 'serve',
++    '_scrape_options', '_security_scheme', '_root_ca', '_engine_settings',
++    '_engine_settings_changed', '_engine_settings_changed_retrying', 'config_notify', 'serve',
 +]
 +
 +
@@ -222,6 +295,11 @@ index 00000000000..e1a8a80041a
 +        m.shutdown_event = threading.Event()
 +        m.config_change_event = threading.Event()
 +        m.engine_settings = None
++        m.settings_unreadable_logged = False
++        m.SETTINGS_CHECK_ATTEMPTS = 3
++        m.SETTINGS_CHECK_DELAY = 0.01
++        self.security_reads = 0
++        self.fail_reads = 0  # the next n reads of the security config fail
 +        m.metrics_thread = mock.MagicMock()
 +        m.get_localized_module_option.side_effect = lambda k, d=None: self.opts.get(k, d)
 +        m.mon_command.side_effect = self._mon_command
@@ -236,14 +314,19 @@ index 00000000000..e1a8a80041a
 +
 +    def _mon_command(self, cmd: Dict[str, Any], inbuf: Any = None) -> Any:
 +        if cmd['prefix'] == 'orch get-security-config':
++            self.security_reads += 1
++            if self.fail_reads:
++                self.fail_reads -= 1
++                return -110, '', ''
 +            return self.security_ret, json.dumps(self.security), ''
 +        if cmd['prefix'] == 'orch certmgr cert get':
 +            return 0, self.root_ca, ''
 +        raise AssertionError(cmd)
 +
 +    def started(self) -> None:
-+        # what start_server() records
-+        self.m.engine_settings = self.m._engine_settings_now(self.m.configure()[2])
++        # what start_server() records: the CA read before configure(), the scheme configure() chose
++        root_ca = self.m._root_ca()
++        self.m.engine_settings = self.m._engine_settings(self.m.configure()[2], root_ca)
 +
 +    # the decision
 +
@@ -296,20 +379,62 @@ index 00000000000..e1a8a80041a
 +        self.root_ca = CA.replace('root', 'other')
 +        self.assertEqual(self.m._engine_settings_changed(), ['root_ca'])
 +
-+    def test_unreadable_root_ca_keeps_engine(self) -> None:
++    def test_unreadable_root_ca_is_unknown(self) -> None:
++        # unknown is neither "unchanged" (a new CA may be what the notification is about) nor "changed"
++        # (a restart would not read it either): the caller checks again
 +        self.security['security_enabled'] = True
 +        self.started()
 +        self.root_ca = ''
++        self.assertIsNone(self.m._engine_settings_changed())
++        # a change of its own options does not wait for it
++        self.opts['server_port'] = 9284
++        self.assertEqual(self.m._engine_settings_changed(), ['server_port'])
++        self.opts['server_port'] = 9283
++        # read again, and the new CA restarts
++        self.root_ca = CA.replace('root', 'other')
++        self.assertEqual(self.m._engine_settings_changed(), ['root_ca'])
++
++    def test_root_ca_unreadable_at_start_and_now_is_unchanged(self) -> None:
++        # nothing to tell apart: no endless retry on a cluster that never gives a CA
++        self.security['security_enabled'] = True
++        self.root_ca = ''
++        self.started()
 +        self.assertEqual(self.m._engine_settings_changed(), [])
 +
-+    def test_unreadable_security_config_keeps_engine(self) -> None:
++    def test_unreadable_security_config_is_unknown(self) -> None:
 +        self.security['security_enabled'] = True
 +        self.started()
 +        self.security_ret = -110
-+        self.assertEqual(self.m._engine_settings_changed(), [])
++        # not 'scheme': configure() would take http for it and drop a healthy https engine
++        self.assertIsNone(self.m._engine_settings_changed())
 +        # still sees a change of its own options
 +        self.opts['server_port'] = 9284
 +        self.assertEqual(self.m._engine_settings_changed(), ['server_port'])
++
++    def test_failed_read_then_https_restarts(self) -> None:
++        # the notification of a switch to https comes while the read fails
++        self.started()
++        self.security['security_enabled'] = True
++        self.security_ret = -110
++        self.assertIsNone(self.m._engine_settings_changed())
++        self.security_ret = 0
++        self.assertEqual(self.m._engine_settings_changed(), ['scheme', 'root_ca'])
++
++    def test_failed_read_then_new_ca_restarts(self) -> None:
++        self.security['security_enabled'] = True
++        self.started()
++        self.security_ret = -110
++        self.assertIsNone(self.m._engine_settings_changed())
++        self.security_ret = 0
++        self.root_ca = CA.replace('root', 'other')
++        self.assertEqual(self.m._engine_settings_changed(), ['root_ca'])
++
++    def test_no_orchestrator_is_unknown_and_never_a_change(self) -> None:
++        # without an orchestrator configure() gives http and every read fails: never a restart
++        self.security_ret = -2
++        self.started()
++        self.assertEqual(self.m.engine_settings['scheme'], 'http')
++        self.assertIsNone(self.m._engine_settings_changed())
 +
 +    def test_no_running_engine_restarts(self) -> None:
 +        # a failed restart left no engine: retry on the next notification
@@ -367,6 +492,67 @@ index 00000000000..e1a8a80041a
 +                self.m.shutdown_event.set()
 +                t.join(10)
 +        self.assertFalse(t.is_alive())
++
++    def _serve(self, mounts: Any) -> Any:
++        cpm = mock.patch('prometheus.module.CherryPyMgr')
++        port = mock.patch('prometheus.module._wait_for_port_available', return_value=True)
++        cpm_mock = cpm.start()
++        port.start()
++        self.addCleanup(cpm.stop)
++        self.addCleanup(port.stop)
++        cpm_mock.mount.side_effect = lambda tree, name, addr, ssl_info=None: (
++            mounts.append((addr, ssl_info)) or (mock.MagicMock(), None))
++        t = threading.Thread(target=self.m.serve, daemon=True)
++        t.start()
++
++        def stop() -> None:
++            self.m.shutdown_event.set()
++            t.join(10)
++            self.assertFalse(t.is_alive())
++        self.addCleanup(stop)
++
++    def test_serve_loop_failed_read_then_https_restarts(self) -> None:
++        # the switch to https is notified while the read fails; no further notification comes
++        mounts: List[Any] = []
++        self._serve(mounts)
++        self.wait(lambda: len(mounts) == 1)
++        self.security['security_enabled'] = True
++        self.fail_reads = self.m.SETTINGS_CHECK_ATTEMPTS - 1
++        self.m.config_notify()
++        self.wait(lambda: len(mounts) == 2)
++        self.assertEqual(self.security_reads, self.m.SETTINGS_CHECK_ATTEMPTS)
++        self.assertEqual(mounts[1][1], {'cert': 'c', 'key': 'k'})
++
++    def test_serve_loop_unreadable_config_is_bounded(self) -> None:
++        # no orchestrator: a fixed number of delayed checks per notification, no restart, one warning
++        self.security_ret = -2
++        mounts: List[Any] = []
++        self._serve(mounts)
++        self.wait(lambda: len(mounts) == 1)
++        attempts = self.m.SETTINGS_CHECK_ATTEMPTS
++        for n in (1, 2):
++            self.m.config_notify()
++            self.wait(lambda: self.security_reads == n * attempts)
++        time.sleep(0.2)
++        self.assertEqual(self.security_reads, 2 * attempts)
++        self.assertEqual(len(mounts), 1)
++        self.m.log.info.assert_any_call('Engine settings unchanged, not restarting engine')
++        warnings = [c for c in self.m.log.warning.call_args_list if 'Cannot read the security config' in c.args[0]]
++        self.assertEqual(len(warnings), 1)
++
++    def test_serve_loop_records_the_scheme_configure_chose(self) -> None:
++        # configure() fell back to http at start (its read failed); the next successful read says https
++        self.security['security_enabled'] = True
++        https_configure = self.m.configure.side_effect
++        self.m.configure.side_effect = lambda: ({}, None, 'http')
++        mounts: List[Any] = []
++        self._serve(mounts)
++        self.wait(lambda: len(mounts) == 1)
++        self.assertEqual(self.m.engine_settings['scheme'], 'http')
++        self.m.configure.side_effect = https_configure
++        self.m.config_notify()
++        self.wait(lambda: len(mounts) == 2)
++        self.assertEqual(mounts[1][1], {'cert': 'c', 'key': 'k'})
 +
 +    @staticmethod
 +    def wait(cond: Any, timeout: float = 10.0) -> None:
