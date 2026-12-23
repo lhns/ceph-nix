@@ -3,12 +3,16 @@
 # Why: only the active mgr serves the dashboard. With the default max_fails=1/fail_timeout=10s nginx marks the standbys
 # (and, after a failover, the old active) failed and answers 502 for up to 10 s although an upstream is back. Requests
 # other than GET are not retried on the next upstream by default, and proxy_read_timeout 60s cuts slow dashboard calls.
-# Change: `max_fails=0` on the dashboard_servers upstream servers; `non_idempotent` added to proxy_next_upstream and
-# `proxy_read_timeout 300s` in the dashboard locations (`/` external, `/internal/dashboard`).
-# Retrying POST/PUT/PATCH is safe here: mgmt-gateway sets the dashboard to standby_behaviour=error with status 503
-# (MgmtGatewayService.config_dashboard), so a standby answers 503 at once instead of redirecting or proxying and never
-# runs the request; only the active mgr can have started it. After a retry the client may see a standby's 503 instead
-# of the active's error.
+# Change: `max_fails=0` on the dashboard_servers upstream servers; `proxy_next_upstream error http_503 non_idempotent`
+# (was: error timeout invalid_header http_500 http_502 http_503 http_504) and `proxy_read_timeout 300s` in the dashboard
+# locations (`/` external, `/internal/dashboard`).
+# Retrying POST/PUT/PATCH is safe on these two conditions only: mgmt-gateway sets the dashboard to
+# standby_behaviour=error with status 503 (MgmtGatewayService.config_dashboard), so a standby answers 503 at once and
+# never runs the request, and a connection error means nothing was served. A timeout, 500, 502 or 504 can come from the
+# active mgr after it ran the request, so those are not retried. The retry on 503 stays: round-robin sends requests to
+# standbys. After a retry the client may see a standby's 503 instead of the active's error.
+# Residual: nginx's `error` also covers an error while passing the request or reading the response header, so a
+# connection reset after the active mgr received the request can still be retried. nginx has no connect-only setting.
 # Test: the two mgmt-gateway render tests in src/pybind/mgr/cephadm/tests/test_services.py expect the directives and
 # fail without the patch (cephadm-pytest job, ADR 0015).
 # Drop when: a 20.2.x release has an equivalent fix (check the upstream block of nginx.conf.j2).
@@ -26,8 +30,9 @@ connections, so after a few errors nginx marks the upstream failed
 reports as a 502 after a failover.
 
 - max_fails=0 on the dashboard upstreams: never mark them failed, always try.
-- proxy_next_upstream ... non_idempotent: POST/PUT/PATCH are retried on the
-  next upstream too, otherwise a request that hits a standby fails.
+- proxy_next_upstream error http_503 non_idempotent: POST/PUT/PATCH are retried
+  on the next upstream, but only after a connection error or a standby's
+  immediate 503, never after a timeout or a 500/502/504 of the active mgr.
 - proxy_read_timeout 300s for the dashboard locations: the 60 s default
   cuts off slow dashboard calls with 504.
 ---
@@ -46,7 +51,7 @@ index 3db1a11..66e6f40 100644
      location / {
          proxy_pass {{ dashboard_scheme }}://dashboard_servers;
 -        proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
-+        proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++        proxy_next_upstream error http_503 non_idempotent;
 +        proxy_read_timeout 300s;
          {% if enable_oauth2_proxy %}
          auth_request /oauth2/auth;
@@ -60,7 +65,7 @@ index 2abb24b..6041a4e 100644
          rewrite ^/internal/dashboard/(.*) /$1 break;
          proxy_pass {{ dashboard_scheme }}://dashboard_servers;
 -        proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
-+        proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++        proxy_next_upstream error http_503 non_idempotent;
 +        proxy_read_timeout 300s;
      }
  {% endif %}
@@ -98,7 +103,7 @@ index 51bba32..0a55129 100644
                                                   location / {
                                                       proxy_pass https://dashboard_servers;
 -                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
-+                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++                                                     proxy_next_upstream error http_503 non_idempotent;
 +                                                     proxy_read_timeout 300s;
                                                   }
  
@@ -108,7 +113,7 @@ index 51bba32..0a55129 100644
                                                       rewrite ^/internal/dashboard/(.*) /$1 break;
                                                       proxy_pass https://dashboard_servers;
 -                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
-+                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++                                                     proxy_next_upstream error http_503 non_idempotent;
 +                                                     proxy_read_timeout 300s;
                                                   }
  
@@ -129,7 +134,7 @@ index 51bba32..0a55129 100644
                                                   location / {
                                                       proxy_pass https://dashboard_servers;
 -                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
-+                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++                                                     proxy_next_upstream error http_503 non_idempotent;
 +                                                     proxy_read_timeout 300s;
                                                       auth_request /oauth2/auth;
                                                       error_page 401 = /oauth2/sign_in;
@@ -139,7 +144,7 @@ index 51bba32..0a55129 100644
                                                       rewrite ^/internal/dashboard/(.*) /$1 break;
                                                       proxy_pass https://dashboard_servers;
 -                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504;
-+                                                     proxy_next_upstream error timeout invalid_header http_500 http_502 http_503 http_504 non_idempotent;
++                                                     proxy_next_upstream error http_503 non_idempotent;
 +                                                     proxy_read_timeout 300s;
                                                   }
  
