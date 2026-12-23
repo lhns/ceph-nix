@@ -4,11 +4,6 @@
   lib,
   fuse3,
 }:
-{
-  # Tentacle's rocksdb fork lacks `#include <cstdint>` in db/blob/blob_file_meta.h (Umbrella's has it); the
-  # bundled rocksdb is configured with Ceph's CXX flags, so force the include for C++ (joined form: cmakeFlags are split at spaces)
-  forceCstdint ? false,
-}:
 final: prev: {
   # Source patch for both tracks (ADR 0014): device ids of OSDs on stacked devices other than dm. Applied
   # first, before the per-track lists in default.nix; its number is only a name, the lists define the order.
@@ -30,15 +25,12 @@ final: prev: {
     })).overrideAttrs
       (old: {
         # later -D wins over nixpkgs' flags
-        cmakeFlags =
-          old.cmakeFlags
-          ++ [
-            (lib.cmakeFeature "ALLOCATOR" "tcmalloc")
-            (lib.cmakeBool "WITH_SYSTEM_ROCKSDB" false)
-            (lib.cmakeBool "WITH_SYSTEM_LIBURING" false)
-            # the spec builds the SSD mode of the persistent write-back cache; nixpkgs leaves it off
-            (lib.cmakeBool "WITH_RBD_SSD_CACHE" true)
-          ]
-          ++ lib.optional forceCstdint (lib.cmakeFeature "CMAKE_CXX_FLAGS" "-includecstdint");
+        cmakeFlags = old.cmakeFlags ++ [
+          (lib.cmakeFeature "ALLOCATOR" "tcmalloc")
+          (lib.cmakeBool "WITH_SYSTEM_ROCKSDB" false)
+          (lib.cmakeBool "WITH_SYSTEM_LIBURING" false)
+          # the spec builds the SSD mode of the persistent write-back cache; nixpkgs leaves it off
+          (lib.cmakeBool "WITH_RBD_SSD_CACHE" true)
+        ];
       });
 }

@@ -33,7 +33,7 @@ let
   # (0001-0005; 0018, a port of an open PR; 0019-0020, open PRs; 0021, a commit on main; 0022, an open backport; 0023, a
   # port of a commit on main; 0026, an open backport; 0034, a merged backport; 0037, a port of a commit on main; 0044 and
   # 0052, open Umbrella backports whose code equals the open Tentacle backports, the same files as Umbrella's) and patches
-  # of our own (0006-0012, 0024). Added to nixpkgs' ceph-src patches, so they
+  # of our own (0006-0012, 0024, 0057). Added to nixpkgs' ceph-src patches, so they
   # reach the whole build: the OSD, the mgr's cephadm module and the cephadm of image and host (nix/pkgs/cephadm.nix
   # reads it from the ceph output).
   tentacleBackports = [
@@ -61,6 +61,7 @@ let
     ./patches/tentacle/0037-cephadm-reconfig-unit-meta-ports.patch
     ./patches/common/0044-osd-ectransactionl-write-and-truncate-keep-the-stripe.patch
     ./patches/common/0052-mon-log-acks-reach-daemons-on-peons.patch
+    ./patches/tentacle/0057-rocksdb-include-cstdint.patch
   ];
 
   # The own and upstream fixes that Umbrella (21.2.2) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
@@ -220,7 +221,7 @@ in
   tentacle =
     (ceph.overrideScope (
       lib.composeManyExtensions [
-        (common { forceCstdint = true; })
+        common
         tentacleRbdRwl
         (cephSource "20.2.5" "sha256-kWFh03HS9BpWfqeMAnnvJRUCF3mgbqIjwZAKABBS94M=") # nixpkgs is at 20.2.4
         (trackSource "tentacle" tentacleBackports)
@@ -230,7 +231,7 @@ in
   umbrella =
     (ceph.overrideScope (
       lib.composeManyExtensions [
-        (common { })
+        common
         (cephSource "21.2.2" "sha256-1U63AKMMreXm337qShrRrKUPP9rEg160442+IWsOYoc=")
         (trackSource "umbrella" umbrellaBackports)
         umbrellaScope
