@@ -8,23 +8,40 @@
 # Why: waiting_for_coro_op depends on coro_op_in_flight, which can flip so that an older op is queued behind a newer
 # one; the OSD then aborted on "bad op order". requeue_op() now takes the list the op came from.
 # Test: none upstream that runs here (teuthology/io_exerciser); the VM tests ec-optimized and ec-coroutine-leak-umbrella exercise the path (regression only; ec-coroutine-leak runs 40000 CALLs through this queue).
+# Plus one line of ours: the backport misses the call in PG::on_activate_committed() (non-primary), which umbrella has
+# and main no longer has, so as posted it does not compile (its own `make check` fails); that call now passes
+# OpWaitingList::PEERED like the primary's on_activate_complete().
 # Applies after 0031. Drop when: a 21.2.x release contains #74189.
 
-From 462552e718e71d3da4135dfaea029ba332ada5e9 Mon Sep 17 00:00:00 2001
+From 83c0b89161fb159f372f0d50f317ba5763379713 Mon Sep 17 00:00:00 2001
 From: Matty Williams <Matty.Williams@ibm.com>
 Date: Tue, 13 Oct 2026 16:47:19 +0100
-Subject: [PATCH] 74189
+Subject: [PATCH] osd: Ensure that op ordering is preserved by
+ waiting_for_coro_op
 
+The waiting_for_coro_op waiting list depends on the coro_op_in_flight boolean. This boolean can be enabled and disabled in a pattern that allowed for older ops to be pushed onto the back of it, after newer ops.
+
+The requeue_op(s) methods have been modified to accept the previous waiting list that an op belonged to. They use this to determine whether an op should be pushed to the front or back of a waiting list, preserving op ordering.
+
+Conflicts:
+    src/osd/PrimaryLogPG.cc
+ - The PR on the main branch updated two calls to PG::requeue_ops() which were added in PR https://github.com/ceph/ceph/pull/69112
+ - These calls don't exist in the umbrella branch, so the merge conflict was resolved by keeping the umbrella branch as is for this section of code.
+
+Fixes: https://tracker.ceph.com/issues/81661
+Signed-off-by: Matty Williams <Matty.Williams@ibm.com>
+Assisted-by: IBM-Bob-2.2.1:Claude/GPT
+(cherry picked from commit ace5dda8c8a254acabd7d2505e6aff185227c404)
 ---
- src/osd/PG.cc                  |  59 ++++++++++-------
+ src/osd/PG.cc                  |  61 +++++++++++-------
  src/osd/PG.h                   |  40 +++++++++++-
  src/osd/PrimaryLogPG.cc        | 112 ++++++++++++++++++---------------
  src/osd/PrimaryLogPG.h         |   2 -
  src/osd/scrubber/pg_scrubber.h |   5 +-
- 5 files changed, 139 insertions(+), 79 deletions(-)
+ 5 files changed, 140 insertions(+), 80 deletions(-)
 
 diff --git a/src/osd/PG.cc b/src/osd/PG.cc
-index 67371469..a0c45489 100644
+index 67371469..8977987d 100644
 --- a/src/osd/PG.cc
 +++ b/src/osd/PG.cc
 @@ -1218,21 +1218,44 @@ void PG::filter_snapc(vector<snapid_t> &snaps)
@@ -128,6 +145,15 @@ index 67371469..a0c45489 100644
    return finish_recovery();
  }
  
+@@ -1678,7 +1693,7 @@ void PG::on_activate_committed()
+   if (!is_primary()) {
+     // waiters
+     if (recovery_state.needs_flush() == 0) {
+-      requeue_ops(waiting_for_peered);
++      requeue_ops(waiting_for_peered, OpWaitingList::PEERED);
+     } else if (!waiting_for_peered.empty()) {
+       dout(10) << __func__ << " flushes in progress, moving "
+ 	       << waiting_for_peered.size() << " items to waiting_for_flush"
 diff --git a/src/osd/PG.h b/src/osd/PG.h
 index df99e42d..ffd5a9fd 100644
 --- a/src/osd/PG.h
