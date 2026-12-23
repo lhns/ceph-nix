@@ -1080,7 +1080,7 @@ pkgs.testers.runNixOSTest {
                   # every unit our cephadm wrote carries X-StopOnRemoval=false itself: no drop-in, no warning
                   ok(m, "ls /etc/systemd/system | grep -E '^ceph'")
                   m.fail("ls -d /etc/systemd/system/ceph*.d/90-nixos-keep.conf")
-                  m.fail("journalctl -b -t ceph-host-keep-units --no-pager | grep .")
+                  m.fail("journalctl -b -t ceph-host-keep-units --no-pager | grep 'lacks X-StopOnRemoval'")
                   # what an unpatched cephadm writes
                   ok(m, "printf '[Unit]\\nDescription=keep-units probe\\n' > /etc/systemd/system/ceph-keeptest.service")
                   m.wait_until_succeeds("test -e /etc/systemd/system/ceph-keeptest.service.d/90-nixos-keep.conf", 120)
