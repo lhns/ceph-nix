@@ -3,14 +3,15 @@
 # Why: the check refuses 21.x on hosts below x86-64-v3 (a table keyed by the Ceph major). Our images are built for
 # x86-64-v2, so the only way through was upgrade_cpu_isa_check=false.
 # Change: `cephadm inspect-image` also reports the image labels; a declared level replaces the table for any target
-# version, a malformed one refuses, no label keeps the table (also for upgrade state saved before this patch). The
+# version, a malformed one refuses (without the host advice, which does not fit it), no label keeps the table (also for upgrade state saved before this patch). The
 # level is kept in the upgrade state for the checks after an mgr failover. `upgrade start --ceph-version` checks
 # before any image is inspected and keeps the table. No new option.
-# Test: tests/test_upgrade_isa_label.py (src/pybind/mgr/cephadm) and tests/test_image_labels.py (src/cephadm), new;
+# Test: tests/test_upgrade_isa_label.py (src/pybind/mgr/cephadm) and tests/test_image_labels.py (src/cephadm), new; upstream's test_upgrade.py mocks the inspect info as a ContainerInspectInfo now (it was a 3-tuple);
 # they fail without the patch (missing names and arguments). tests/cephadm.sh and the ceph-host VM test use the image.
 # Tentacle file; Umbrella has its own variant (21.2.1 changed UpgradeState). Drop when: upstream's check takes the requirement from the image.
 
 diff --git a/src/cephadm/cephadm.py b/src/cephadm/cephadm.py
+index 69cbf04..4f9f4e5 100755
 --- a/src/cephadm/cephadm.py
 +++ b/src/cephadm/cephadm.py
 @@ -1871,11 +1871,28 @@ def command_inspect_image(ctx):
@@ -44,6 +45,7 @@ diff --git a/src/cephadm/cephadm.py b/src/cephadm/cephadm.py
      image_id, digests = out.split(',', 1)
 diff --git a/src/cephadm/tests/test_image_labels.py b/src/cephadm/tests/test_image_labels.py
 new file mode 100644
+index 0000000..da9abb8
 --- /dev/null
 +++ b/src/cephadm/tests/test_image_labels.py
 @@ -0,0 +1,40 @@
@@ -88,6 +90,7 @@ new file mode 100644
 +        assert _cephadm.command_inspect_image(_ctx()) == 0
 +    assert json.loads(capsys.readouterr().out)['labels'] == {'k': 'v'}
 diff --git a/src/pybind/mgr/cephadm/module.py b/src/pybind/mgr/cephadm/module.py
+index c9eb445..f826ded 100644
 --- a/src/pybind/mgr/cephadm/module.py
 +++ b/src/pybind/mgr/cephadm/module.py
 @@ -96,7 +96,7 @@ from .inventory import (
@@ -110,6 +113,7 @@ diff --git a/src/pybind/mgr/cephadm/module.py b/src/pybind/mgr/cephadm/module.py
              return ('Incompatible upgrade: found host(s) with a CPU that '
                      f'cannot run ceph version {ceph_image_version}:\n'
 diff --git a/src/pybind/mgr/cephadm/serve.py b/src/pybind/mgr/cephadm/serve.py
+index c9f8947..9b7055a 100644
 --- a/src/pybind/mgr/cephadm/serve.py
 +++ b/src/pybind/mgr/cephadm/serve.py
 @@ -1860,7 +1860,8 @@ class CephadmServe:
@@ -122,11 +126,25 @@ diff --git a/src/pybind/mgr/cephadm/serve.py b/src/pybind/mgr/cephadm/serve.py
          )
          self.log.debug(f'image {image_name} -> {r}')
          return r
+diff --git a/src/pybind/mgr/cephadm/tests/test_upgrade.py b/src/pybind/mgr/cephadm/tests/test_upgrade.py
+index 8f1c328..cc04de1 100644
+--- a/src/pybind/mgr/cephadm/tests/test_upgrade.py
++++ b/src/pybind/mgr/cephadm/tests/test_upgrade.py
+@@ -462,7 +462,7 @@ def test_staggered_upgrade_validation(
+         return dds
+     get_daemons.return_value = to_dds(upgraded, True) + to_dds(not_upgraded, False)
+     get_image_info.side_effect = async_side_effect(
+-        ('new_id', 'ceph version 99.99.99 (hash)', ['new_image@repo_digest']))
++        ContainerInspectInfo('new_id', 'ceph version 99.99.99 (hash)', ['new_image@repo_digest']))
+ 
+     class FakeSpecDesc():
+         def __init__(self, spec):
 diff --git a/src/pybind/mgr/cephadm/tests/test_upgrade_isa_label.py b/src/pybind/mgr/cephadm/tests/test_upgrade_isa_label.py
 new file mode 100644
+index 0000000..9918338
 --- /dev/null
 +++ b/src/pybind/mgr/cephadm/tests/test_upgrade_isa_label.py
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,126 @@
 +# ceph-nix 0039: the target image's declared x86-64 level replaces the per-release table.
 +from unittest import mock
 +
@@ -243,21 +261,22 @@ new file mode 100644
 +            mock.patch.object(CephadmUpgrade, '_check_target_version', return_value=None):
 +        out = wait(cephadm_module, cephadm_module.upgrade_check('img', ''))
 +    assert ('cannot run ceph version' in out) is refused
-diff --git a/src/pybind/mgr/cephadm/utils.py b/src/pybind/mgr/cephadm/utils.py
---- a/src/pybind/mgr/cephadm/utils.py
-+++ b/src/pybind/mgr/cephadm/utils.py
-@@ -59,6 +59,7 @@ class ContainerInspectInfo(NamedTuple):
-     image_id: str
-     ceph_version: Optional[str]
-     repo_digests: Optional[List[str]]
-+    labels: Optional[dict] = None
- 
- 
- class SpecialHostLabels(str, Enum):
++
++
++def test_error_detail_names_the_label_not_the_hosts(cephadm_module, host):
++    host('x86-64-v1')
++    label_errs = cephadm_module.upgrade.check_host_cpu_isa_level('21.2.0', image_level='v2')
++    detail = ' '.join(cephadm_module.upgrade._host_cpu_isa_error_detail(label_errs))
++    assert 'SIGILL' not in detail and 'Replace or remove the hosts' not in detail
++    assert 'label' in detail
++    host_errs = cephadm_module.upgrade.check_host_cpu_isa_level('21.2.0', image_level='x86-64-v2')
++    assert 'SIGILL' in ' '.join(cephadm_module.upgrade._host_cpu_isa_error_detail(host_errs))
 diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.py
+index 54ef3cd..c701f4d 100644
 --- a/src/pybind/mgr/cephadm/upgrade.py
 +++ b/src/pybind/mgr/cephadm/upgrade.py
-@@ -64,4 +64,18 @@ UPGRADE_MIN_X86_64_ISA_LEVEL: Dict[int, int] = {
+@@ -63,6 +63,20 @@ UPGRADE_MIN_X86_64_ISA_LEVEL: Dict[int, int] = {
+ }
  
  
 +# Image label declaring the x86-64 level the image's binaries need, in the
@@ -276,13 +295,17 @@ diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.
 +
  def x86_64_isa_level_to_int(level: Optional[str]) -> Optional[int]:
      """Parse an x86-64 microarchitecture level string (e.g. 'x86-64-v3')
-@@ -125,4 +139,5 @@ class UpgradeState:
+     into its numeric level; return None if missing or unparseable.
+@@ -124,6 +138,7 @@ class UpgradeState:
+                  remaining_count: Optional[int] = None,
                   rotated_mgr_mon_auth_key_daemons: Optional[List[str]] = None,
                   has_set_cephx_allowed_ciphers: Optional[bool] = False,
 +                 target_x86_64_isa_level: Optional[str] = None,
                   health_warnings_muted: Optional[bool] = False,
                   ):
-@@ -146,4 +161,7 @@ class UpgradeState:
+         self._target_name: str = target_name  # Use CephadmUpgrade.target_image instead.
+@@ -145,6 +160,9 @@ class UpgradeState:
+         self.rotated_mgr_mon_auth_key_daemons = rotated_mgr_mon_auth_key_daemons
          self.has_set_cephx_allowed_ciphers = has_set_cephx_allowed_ciphers
          self.health_warnings_muted = health_warnings_muted
 +        # the level the target image declares (IMAGE_X86_64_ISA_LEVEL_LABEL),
@@ -290,13 +313,17 @@ diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.
 +        self.target_x86_64_isa_level = target_x86_64_isa_level
  
      def to_json(self) -> dict:
-@@ -167,4 +185,5 @@ class UpgradeState:
+         return {
+@@ -166,6 +184,7 @@ class UpgradeState:
+             'rotated_mgr_mon_auth_key_daemons': self.rotated_mgr_mon_auth_key_daemons,
              'has_set_cephx_allowed_ciphers': self.has_set_cephx_allowed_ciphers,
              'health_warnings_muted': self.health_warnings_muted,
 +            'target_x86_64_isa_level': self.target_x86_64_isa_level,
          }
  
-@@ -330,5 +349,6 @@ class CephadmUpgrade:
+     @classmethod
+@@ -329,7 +348,8 @@ class CephadmUpgrade:
+         return None
  
      def check_host_cpu_isa_level(self, target_version: str,
 -                                 hosts: Optional[List[str]] = None) -> List[str]:
@@ -304,7 +331,9 @@ diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.
 +                                 image_level: Optional[str] = None) -> List[str]:
          """Verify host CPUs can run the binaries of the target release.
  
-@@ -342,12 +362,21 @@ class CephadmUpgrade:
+         Returns one error string per host whose CPU does not support the
+@@ -341,14 +361,23 @@ class CephadmUpgrade:
+         """
          if not self.mgr.upgrade_cpu_isa_check:
              return []
 -        try:
@@ -334,33 +363,52 @@ diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.
 +            needs = f'ceph {target_major}.x'
          errors: List[str] = []
          for host in sorted(self.mgr.inventory.keys()):
-@@ -360,5 +389,5 @@ class CephadmUpgrade:
+             if hosts is not None and host not in hosts:
+@@ -359,11 +388,18 @@ class CephadmUpgrade:
+                 cpu_model = facts.get('cpu_model', 'unknown CPU')
                  errors.append(
                      f'host {host} ({cpu_model}) only supports '
 -                    f'{facts.get("cpu_isa_level")}, but ceph {target_major}.x '
 +                    f'{facts.get("cpu_isa_level")}, but {needs} '
                      f'requires a CPU supporting x86-64-v{required}')
          return errors
-@@ -534,5 +563,5 @@ class CephadmUpgrade:
+ 
+     def _host_cpu_isa_error_detail(self, errors: List[str]) -> List[str]:
++        if not any(e.startswith('host ') for e in errors):
++            # only a malformed image label: the hosts are not the problem
++            return errors + [
++                'Fix the label of the target image (the x86-64 level its '
++                "binaries need, e.g. 'x86-64-v2') or, to skip the check, run "
++                "'ceph config set mgr mgr/cephadm/upgrade_cpu_isa_check false'"
++            ]
+         return errors + [
+             'Running ceph on these hosts would crash with an illegal '
+             'instruction (SIGILL) error. Replace or remove the hosts before '
+@@ -533,7 +569,7 @@ class CephadmUpgrade:
+         try:
              with self.mgr.async_timeout_handler('cephadm inspect-image'):
                  target_id, target_version, target_digests = self.mgr.wait_async(
 -                    CephadmServe(self.mgr)._get_container_image_info(target_name))
 +                    CephadmServe(self.mgr)._get_container_image_info(target_name))[:3]
          except OrchestratorError as e:
              raise OrchestratorError(f'Failed to pull {target_name}: {str(e)}')
-@@ -1502,6 +1531,10 @@ class CephadmUpgrade:
+         # what we need to do here is build a list of daemons that must already be upgraded
+@@ -1497,8 +1533,12 @@ class CephadmUpgrade:
+             self.upgrade_info_str = 'Doing first pull of %s image' % (target_image)
              try:
                  with self.mgr.async_timeout_handler(f'cephadm inspect-image (image {target_image})'):
 -                    target_id, target_version, target_digests = self.mgr.wait_async(
 +                    image_info = self.mgr.wait_async(
                          CephadmServe(self.mgr)._get_container_image_info(target_image))
-+                    # [:3] and getattr: upstream's tests mock the info as a 3-tuple
++                    # [:3]: ContainerInspectInfo's fourth field is the labels
 +                    target_id, target_version, target_digests = image_info[:3]
 +                    self.upgrade_state.target_x86_64_isa_level = image_x86_64_isa_level(
-+                        getattr(image_info, 'labels', None))
++                        image_info.labels)
              except OrchestratorError as e:
                  self._fail_upgrade('UPGRADE_FAILED_PULL', {
-@@ -1554,5 +1587,6 @@ class CephadmUpgrade:
+                     'severity': 'warning',
+@@ -1549,7 +1589,8 @@ class CephadmUpgrade:
+             return
  
          isa_errors = self.check_host_cpu_isa_level(
 -            target_version, hosts=self.upgrade_state.hosts)
@@ -368,3 +416,16 @@ diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.
 +            image_level=self.upgrade_state.target_x86_64_isa_level)
          if isa_errors:
              self._fail_upgrade('UPGRADE_INCOMPATIBLE_HOST_CPU', {
+                 'severity': 'error',
+diff --git a/src/pybind/mgr/cephadm/utils.py b/src/pybind/mgr/cephadm/utils.py
+index f59ce46..32103f1 100644
+--- a/src/pybind/mgr/cephadm/utils.py
++++ b/src/pybind/mgr/cephadm/utils.py
+@@ -60,6 +60,7 @@ class ContainerInspectInfo(NamedTuple):
+     image_id: str
+     ceph_version: Optional[str]
+     repo_digests: Optional[List[str]]
++    labels: Optional[dict] = None
+ 
+ 
+ class SpecialHostLabels(str, Enum):
