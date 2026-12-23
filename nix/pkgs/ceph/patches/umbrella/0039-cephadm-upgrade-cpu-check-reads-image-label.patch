@@ -251,7 +251,7 @@ index 00000000..1b59d235
 +        out = wait(cephadm_module, cephadm_module.upgrade_check('img', ''))
 +    assert ('cannot run ceph version' in out) is refused
 diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.py
-index fba847fe..48cc5dc6 100644
+index 3cbb3dea..483ac66b 100644
 --- a/src/pybind/mgr/cephadm/upgrade.py
 +++ b/src/pybind/mgr/cephadm/upgrade.py
 @@ -72,6 +72,20 @@ UPGRADE_MIN_X86_64_ISA_LEVEL: Dict[int, int] = {
@@ -361,7 +361,7 @@ index fba847fe..48cc5dc6 100644
          except OrchestratorError as e:
              raise OrchestratorError(f'Failed to pull {target_name}: {str(e)}')
          # what we need to do here is build a list of daemons that must already be upgraded
-@@ -2201,8 +2230,12 @@ class CephadmUpgrade:
+@@ -2206,8 +2235,12 @@ class CephadmUpgrade:
              self.upgrade_info_str = 'Doing first pull of %s image' % (target_image)
              try:
                  with self.mgr.async_timeout_handler(f'cephadm inspect-image (image {target_image})'):
@@ -375,7 +375,7 @@ index fba847fe..48cc5dc6 100644
              except OrchestratorError as e:
                  self._fail_upgrade('UPGRADE_FAILED_PULL', {
                      'severity': 'warning',
-@@ -2255,7 +2288,8 @@ class CephadmUpgrade:
+@@ -2260,7 +2293,8 @@ class CephadmUpgrade:
              return
  
          isa_errors = self.check_host_cpu_isa_level(

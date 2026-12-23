@@ -14,7 +14,8 @@
 # (skipped when the mons already allow only aes256k) and skips the auth health mutes on a secure cluster. Both are
 # independent of this patch, which only decides which mgr/mon keys are rotated; the first hunk has the new context.
 # The test's mgr.get() mock answers 'mon_map' too, and a fourth test checks that a named insecure key is still rotated
-# when the cipher step is skipped.
+# when the cipher step is skipped. If the health checks cannot be read (upstream's own test of the cipher step
+# mocks them away), every mgr and mon key is rotated as without the patch, like #73464 assumes insecure then.
 
 diff --git a/src/pybind/mgr/cephadm/tests/test_upgrade_mgr_mon_key_rotation.py b/src/pybind/mgr/cephadm/tests/test_upgrade_mgr_mon_key_rotation.py
 new file mode 100644
@@ -110,7 +111,7 @@ index 00000000..88c541a5
 +        assert rotated == ['mgr.x']
 +        assert redeployed == ['mgr.x']
 diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.py
-index 1408e212..fba847fe 100644
+index 1408e212..3cbb3dea 100644
 --- a/src/pybind/mgr/cephadm/upgrade.py
 +++ b/src/pybind/mgr/cephadm/upgrade.py
 @@ -1703,9 +1703,14 @@ class CephadmUpgrade:
@@ -123,7 +124,7 @@ index 1408e212..fba847fe 100644
                  for dd in self.mgr.cache.get_daemons_by_service('mgr'):
                      if dd.name() in self.upgrade_state.rotated_mgr_mon_auth_key_daemons:
                          continue
-+                    if dd.name() not in insecure:
++                    if insecure is not None and dd.name() not in insecure:
 +                        continue
                      assert dd.daemon_type is not None
                      assert dd.daemon_id is not None
@@ -133,23 +134,28 @@ index 1408e212..fba847fe 100644
                  # mon daemons share a key, only do one key rotation
                  # but still trigger redeploy for each mon
 -                if 'mon' not in self.upgrade_state.rotated_mgr_mon_auth_key_daemons:
-+                if not any(e.startswith('mon.') for e in insecure):
++                if insecure is not None and not any(e.startswith('mon.') for e in insecure):
 +                    # the shared mon key is secure: neither rotate nor redeploy the mons
 +                    mon_daemons = []
 +                if 'mon' not in self.upgrade_state.rotated_mgr_mon_auth_key_daemons and mon_daemons:
                      logger.info('Rotating mon keyring')
                      self.mgr.key_rotate(
                          CephadmDaemonDeploySpec.from_daemon_description(
-@@ -1760,6 +1768,21 @@ class CephadmUpgrade:
+@@ -1760,6 +1768,26 @@ class CephadmUpgrade:
                  logger.info('Failing over to standby mgr to handle key rotation of current active mgr')
                  self.mgr.mgr_service.fail_over()
  
-+    def _insecure_key_entities(self) -> List[str]:
++    def _insecure_key_entities(self) -> Optional[List[str]]:
 +        """Entities named by the AUTH_INSECURE_SERVICE_KEY_TYPE health check
 +        ("entity <name> using insecure key type: <type>", `mon.` for the
-+        shared mon key).
++        shared mon key); None if the health checks cannot be read, which
++        rotates every mgr and mon key as before.
 +        """
-+        health_checks: Dict[str, Any] = json.loads(self.mgr.get('health')['json']).get('checks') or {}
++        try:
++            health_checks: Dict[str, Any] = json.loads(self.mgr.get('health')['json']).get('checks') or {}
++        except Exception as e:
++            logger.error('Upgrade: could not read health checks (%s), rotating all mgr and mon keys', e)
++            return None
 +        detail: List[Dict[str, str]] = health_checks.get('AUTH_INSECURE_SERVICE_KEY_TYPE', {}).get('detail', [])
 +        entities: List[str] = []
 +        for entry in detail:
