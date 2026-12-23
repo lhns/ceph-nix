@@ -14,17 +14,20 @@
 # upgrade is not paused and calls _upgrade_daemons, and so this function, for each daemon type, so the next pass reads
 # the health again and does the step then. The daemon upgrades after it do not depend on it. If the health stays
 # unreadable until the upgrade completes no key is rotated; the check still names them and the next `upgrade start` does.
+# Completion: _mark_upgrade_complete() moves auth_service_cipher to aes256k only if the cipher step ran in this upgrade
+# (has_set_cephx_allowed_ciphers); otherwise no key was rotated and the cipher stays, and the log says so. The next
+# `upgrade start` does both.
 # Test: tests/test_upgrade_mgr_mon_key_rotation.py (new, src/pybind/mgr/cephadm): insecure keys are rotated once,
 # not-insecure keys are skipped, and unreadable health changes nothing (no rotation, redeploy, cipher command, state
-# save or fail-over) and is retried; the skip tests fail without the patch.
+# save or fail-over) and is retried; the service cipher is set at completion only after the cipher step; the skip tests fail without the patch.
 # Applies after 0016 (same file). Tentacle file; Umbrella has its own variant (21.2.1 changed upgrade.py). Drop when: a 20.2.x release has an equivalent fix.
 
 diff --git a/src/pybind/mgr/cephadm/tests/test_upgrade_mgr_mon_key_rotation.py b/src/pybind/mgr/cephadm/tests/test_upgrade_mgr_mon_key_rotation.py
 new file mode 100644
-index 000000000..a749182b0
+index 0000000..e8bccb1
 --- /dev/null
 +++ b/src/pybind/mgr/cephadm/tests/test_upgrade_mgr_mon_key_rotation.py
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,147 @@
 +import json
 +from unittest import mock
 +
@@ -143,8 +146,37 @@ index 000000000..a749182b0
 +        rotated, redeployed = _rotate(cephadm_module, state, insecure)
 +        assert sorted(rotated) == ['mgr.x', 'mon.a']
 +        assert sorted(redeployed) == ['mgr.x', 'mon.a', 'mon.b']
++
++
++def _complete(cephadm_module, state):
++    """_mark_upgrade_complete() with every daemon on the target image; returns the `mon set` commands."""
++    cephadm_module.upgrade.upgrade_state = state
++    with mock.patch.object(cephadm_module.cache, 'get_daemons_by_service', return_value=[_dd('mon', 'a')]), \
++            mock.patch.object(cephadm_module.cache, 'get_daemons_by_type', return_value=[]), \
++            mock.patch.object(cephadm_module.upgrade, '_detect_need_upgrade', return_value=(False, [], [], [])), \
++            mock.patch.object(cephadm_module.upgrade, '_save_upgrade_state'), \
++            mock.patch.object(cephadm_module, 'check_mon_command', return_value=(0, '', '')) as check_mon:
++        cephadm_module.upgrade._mark_upgrade_complete(['digest1'], IMAGE)
++    assert cephadm_module.upgrade.upgrade_state is None
++    return [c.args[0]['name'] for c in check_mon.call_args_list if c.args[0]['prefix'] == 'mon set']
++
++
++@mock.patch('cephadm.serve.CephadmServe._run_cephadm', _run_cephadm('[]'))
++def test_service_cipher_waits_for_the_allowed_ciphers_step(cephadm_module: CephadmOrchestrator):
++    with with_host(cephadm_module, 'test'):
++        # health stayed unreadable the whole upgrade: no rotation, no cipher step, so no service cipher either
++        state = UpgradeState(IMAGE, 0)
++        assert _rotate(cephadm_module, state, ['mgr.x', 'mon.'], health=RuntimeError('no health')) == ([], [])
++        assert not state.has_set_cephx_allowed_ciphers
++        assert _complete(cephadm_module, state) == []
++
++        # the step ran (even with nothing to rotate): the service cipher is set
++        state = UpgradeState(IMAGE, 0)
++        _rotate(cephadm_module, state, [])
++        assert state.has_set_cephx_allowed_ciphers
++        assert _complete(cephadm_module, state) == ['auth_service_cipher']
 diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.py
-index 302484d2b..34bb446ad 100644
+index fabea58..7cbd016 100644
 --- a/src/pybind/mgr/cephadm/upgrade.py
 +++ b/src/pybind/mgr/cephadm/upgrade.py
 @@ -1035,6 +1035,14 @@ class CephadmUpgrade:
@@ -209,3 +241,17 @@ index 302484d2b..34bb446ad 100644
      def _cap_to_limit(self, to_upgrade: List[Tuple[DaemonDescription, bool]]) -> List[Tuple[DaemonDescription, bool]]:
          """Cut the list at the daemon that would exceed `--limit`. A batch from
          ok-to-stop can hold a whole host; entries that only need a redeploy
+@@ -1418,7 +1450,12 @@ class CephadmUpgrade:
+         )
+         assert target_digests is not None
+         _, still_needing_upgrade, __, ___ = self._detect_need_upgrade(daemons_to_check, target_digests, target_image)
+-        if not still_needing_upgrade:
++        if not still_needing_upgrade and not self.upgrade_state.has_set_cephx_allowed_ciphers:
++            # _rotate_mgr_mon_auth_keys() did not get to its cipher step in this upgrade (the health checks
++            # could not be read, or the mons were upgraded by the last batch): the keys were not rotated, so
++            # the service cipher must not move to aes256k. The next upgrade does both.
++            logger.info('Upgrade: the allowed-ciphers step did not run in this upgrade. Service cipher not set')
++        elif not still_needing_upgrade:
+             # set the default service cipher to whatever
+             # the preference is this release
+             ret, image, err = self.mgr.check_mon_command({
