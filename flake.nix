@@ -130,6 +130,9 @@
         # crc32c on a CPU without PCLMULQDQ (patch 0038), both tracks (jobs of .github/workflows/vm-tests.yml).
         test-crc32c-no-pclmul = crc32cNoPclmul "tentacle";
         test-crc32c-no-pclmul-umbrella = crc32cNoPclmul "umbrella";
+        # A throttled MDS cache trim must not abort the MDS (patch 0043), Umbrella only (20.2 has no such counter; job of
+        # .github/workflows/vm-tests.yml).
+        test-mds-trim-throttle-umbrella = import ./nix/tests/mds-trim-throttle.nix { inherit pkgs self; };
         # CLS calls on an optimized EC pool must not leak coroutine stacks (patch 0031), Umbrella only (20.2 has no
         # coroutine path); the loop also runs on an EC pool without optimizations as the control.
         test-ec-coroutine-leak-umbrella = import ./nix/tests/osd-cluster.nix {
