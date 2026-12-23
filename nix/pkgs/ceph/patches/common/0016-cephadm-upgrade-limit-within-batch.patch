@@ -6,50 +6,14 @@
 # redeployed 9 OSDs, status "limited to 1 daemons (-8 remaining)".
 # Change: _cap_to_limit() cuts the list at the first daemon over the limit before both loops; entries that only need a
 # redeploy without an image change (d_entry[1]) do not count, as before. Done in _upgrade_daemons, which is the same in
-# 21.2.0 (its _to_upgrade differs: ok-to-upgrade), so the cap covers both.
+# 21.2.0 (its _to_upgrade differs: ok-to-upgrade), so the cap covers both. The old check at the top of the pull loop
+# is removed: remaining_count is not decremented in that loop, so after the cap it can never fire.
 # Test: tests/test_upgrade_limit.py (new, src/pybind/mgr/cephadm) with a 9 OSD batch and limit 1; fails without the patch.
 # Both tracks, same file. Drop when: a 20.2.x release has an equivalent fix.
 
-diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.py
---- a/src/pybind/mgr/cephadm/upgrade.py
-+++ b/src/pybind/mgr/cephadm/upgrade.py
-@@ -1104,12 +1104,34 @@
-                 logger.info('Failing over to standby mgr to handle key rotation of current active mgr')
-                 self.mgr.mgr_service.fail_over()
- 
-+    def _cap_to_limit(self, to_upgrade: List[Tuple[DaemonDescription, bool]]) -> List[Tuple[DaemonDescription, bool]]:
-+        """Cut the list at the daemon that would exceed `--limit`. A batch from
-+        ok-to-stop can hold a whole host; entries that only need a redeploy
-+        (d_entry[1]) do not count against the limit.
-+        """
-+        assert self.upgrade_state is not None
-+        remaining = self.upgrade_state.remaining_count
-+        if remaining is None:
-+            return to_upgrade
-+        capped: List[Tuple[DaemonDescription, bool]] = []
-+        counted = 0
-+        for d_entry in to_upgrade:
-+            if not d_entry[1]:
-+                if counted >= remaining:
-+                    self.mgr.log.info(
-+                        f'Hit upgrade limit of {self.upgrade_state.total_count}. Stopping upgrade')
-+                    break
-+                counted += 1
-+            capped.append(d_entry)
-+        return capped
-+
-     def _upgrade_daemons(self, to_upgrade: List[Tuple[DaemonDescription, bool]], target_image: str, target_digests: Optional[List[str]] = None) -> None:
-         assert self.upgrade_state is not None
-         num = 1
-         if target_digests is None:
-             target_digests = []
-         self._rotate_mgr_mon_auth_keys(target_image, target_digests)
-+        to_upgrade = self._cap_to_limit(to_upgrade)
-         for d_entry in to_upgrade:
-             if self.upgrade_state.remaining_count is not None and self.upgrade_state.remaining_count <= 0 and not d_entry[1]:
-                 self.mgr.log.info(
 diff --git a/src/pybind/mgr/cephadm/tests/test_upgrade_limit.py b/src/pybind/mgr/cephadm/tests/test_upgrade_limit.py
 new file mode 100644
+index 0000000..50cbf86
 --- /dev/null
 +++ b/src/pybind/mgr/cephadm/tests/test_upgrade_limit.py
 @@ -0,0 +1,53 @@
@@ -106,3 +70,47 @@ new file mode 100644
 +def test_upgrade_without_limit_takes_the_whole_batch(cephadm_module: CephadmOrchestrator):
 +    with with_host(cephadm_module, 'test'):
 +        assert len(_run_upgrade_daemons(cephadm_module, _osds(9), None)) == 9
+diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.py
+index 98b6456..8daa2fe 100644
+--- a/src/pybind/mgr/cephadm/upgrade.py
++++ b/src/pybind/mgr/cephadm/upgrade.py
+@@ -1104,17 +1104,35 @@ class CephadmUpgrade:
+                 logger.info('Failing over to standby mgr to handle key rotation of current active mgr')
+                 self.mgr.mgr_service.fail_over()
+ 
++    def _cap_to_limit(self, to_upgrade: List[Tuple[DaemonDescription, bool]]) -> List[Tuple[DaemonDescription, bool]]:
++        """Cut the list at the daemon that would exceed `--limit`. A batch from
++        ok-to-stop can hold a whole host; entries that only need a redeploy
++        (d_entry[1]) do not count against the limit.
++        """
++        assert self.upgrade_state is not None
++        remaining = self.upgrade_state.remaining_count
++        if remaining is None:
++            return to_upgrade
++        capped: List[Tuple[DaemonDescription, bool]] = []
++        counted = 0
++        for d_entry in to_upgrade:
++            if not d_entry[1]:
++                if counted >= remaining:
++                    self.mgr.log.info(
++                        f'Hit upgrade limit of {self.upgrade_state.total_count}. Stopping upgrade')
++                    break
++                counted += 1
++            capped.append(d_entry)
++        return capped
++
+     def _upgrade_daemons(self, to_upgrade: List[Tuple[DaemonDescription, bool]], target_image: str, target_digests: Optional[List[str]] = None) -> None:
+         assert self.upgrade_state is not None
+         num = 1
+         if target_digests is None:
+             target_digests = []
+         self._rotate_mgr_mon_auth_keys(target_image, target_digests)
++        to_upgrade = self._cap_to_limit(to_upgrade)
+         for d_entry in to_upgrade:
+-            if self.upgrade_state.remaining_count is not None and self.upgrade_state.remaining_count <= 0 and not d_entry[1]:
+-                self.mgr.log.info(
+-                    f'Hit upgrade limit of {self.upgrade_state.total_count}. Stopping upgrade')
+-                return
+             d = d_entry[0]
+             assert d.daemon_type is not None
+             assert d.daemon_id is not None
