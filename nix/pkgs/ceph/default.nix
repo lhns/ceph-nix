@@ -76,6 +76,8 @@ let
   # 4.2 path there reads past short buffers and every daemon and client segfaults; 20.2.5 still has the old code.
   # 0040 (Umbrella only, merged on `umbrella` after 21.2.0) frees the Python objects that 21.2.0's mgr map cache leaks on
   # every invalidation, which grew the active mgr by 100+ MB/min under the prometheus module; 20.2.5's cache is the old one.
+  # 0043 (Umbrella only, the open Umbrella backport #71277) moves the cache trim throttle counter into MDCache's logger: in
+  # 21.2.0 a trim that reaches mds_cache_trim_threshold aborts the MDS; 20.2.5 has no such counter.
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/common/0005-mds-rogue-reference-to-purging-inode.patch
@@ -102,6 +104,7 @@ let
     ./patches/umbrella/0038-common-crc32c-generic-code-without-pclmul.patch
     ./patches/umbrella/0040-mgr-free-erased-mgrmapcache-python-objects.patch
     ./patches/umbrella/0041-cephadm-nfs-ganesha-service-map-name-is-the-daemon-name.patch
+    ./patches/umbrella/0043-mds-cache-trim-throttle-counter-in-the-mds-cache-logger.patch
   ];
 
   # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a
