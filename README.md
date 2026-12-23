@@ -27,7 +27,8 @@ Work in progress. Decisions are in [`docs/adr/`](docs/adr). The ceph-csi counter
   default CPU model with SSE 4.2 and AVX2 but no PCLMULQDQ (as a Proxmox VE guest may have it), crc32c on every
   buffer alignment and objects written and read back (patch 0038). `.#test-mgr-mapcache-leak`: a 256-PG pool under writes with
   prometheus collecting every 5 s; the active mgr's memory must not grow (patch 0040). `.#test-ec-coroutine-leak-umbrella`: 40000 CLS calls on an optimized EC pool (missing and existing
-  objects) and on a plain EC pool as control; the OSDs' tcmalloc in use must not grow (patch 0031). `.#test-mds-trim-throttle-umbrella`: an MDS with a 64-dentry trim threshold and 3000 files, then `cache drop`; the MDS must stay up and count the throttle (patch 0043).
+  objects) and on a plain EC pool as control; the OSDs' tcmalloc in use must not grow (patch 0031). `.#test-mds-trim-throttle-umbrella`: an MDS with a 64-dentry trim threshold and 3000 files, then `cache drop`; the MDS must stay up and count the throttle (patch 0043). `.#test-ec-write-truncate`: one client op with a write and an unaligned truncate on an EC pool without
+  `allow_ec_optimizations`, 14 cases against the expected bytes, with a replicated control (patch 0044).
 - `tests/cephadm.sh`: a cephadm cluster on the image, the functional checks on real mounts.
 - Upgrades: upstream v20.2.5 to ours (`upgrade.sh`), ours Tentacle to Umbrella (`migrate`), and the same between
   upstream's images (`migrate-control`) as the reference; the data written before (an EC pool, an optimized EC pool,

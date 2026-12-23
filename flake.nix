@@ -121,6 +121,21 @@
           driver = ./nix/tests/ec-optimized/driver.py;
           files."workload.py" = ./nix/tests/ec-optimized/workload.py;
         };
+        # One client op with a write and an unaligned truncate on an EC pool without allow_ec_optimizations (patch 0044),
+        # both tracks; the same cases on a replicated pool are the control (jobs of .github/workflows/vm-tests.yml).
+        test-ec-write-truncate = import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self;
+          name = "ec-write-truncate";
+          driver = ./nix/tests/ec-write-truncate/driver.py;
+          files."workload.py" = ./nix/tests/ec-write-truncate/workload.py;
+        };
+        test-ec-write-truncate-umbrella = import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self;
+          track = "umbrella";
+          name = "ec-write-truncate";
+          driver = ./nix/tests/ec-write-truncate/driver.py;
+          files."workload.py" = ./nix/tests/ec-write-truncate/workload.py;
+        };
         # 6 split cycles in the vm-tests matrix (unfixed, 6-8 of 12 cycles asserted, so a run misses it about 0.4 % of
         # the time); 12 on dispatch (`-long`, e.g. after a change to the OSD's split or map code)
         test-pg-split-race = splitRace "tentacle" 6;
