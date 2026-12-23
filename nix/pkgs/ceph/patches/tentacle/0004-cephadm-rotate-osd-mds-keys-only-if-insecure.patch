@@ -6,9 +6,6 @@
 # Why: without it the upgrade rotates every OSD/MDS key, which makes upgrades slow where no key is insecure.
 # Applies to v20.2.5 unchanged (only src/pybind/mgr/cephadm/upgrade.py; independent of 0002's serve.py). Upstream
 # added no tests with this commit; the existing mgr cephadm tests run in the cephadm-pytest job (ADR 0015).
-# Ours, not upstream (second diff below): upstream reads `json.loads(health['json']).get('checks')` and calls
-# `.get()` on the result, which raises AttributeError if the report has no `checks` key; we use `.get('checks', {})`.
-# Ceph's health report normally always has `checks`, so this is only a guard.
 # Drop when: a 20.2.x release contains it.
 
 From 9935d019bd0c1283cad22ea897764019da78fdcd Mon Sep 17 00:00:00 2001
@@ -316,17 +313,3 @@ index ec111c6864b0..b41c484b3b07 100644
          # clean up
          logger.info('Upgrade: Finalizing container_image settings')
          self.mgr.set_container_image('global', target_image)
-
-diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.py
-index b41c484..98b6456 100644
---- a/src/pybind/mgr/cephadm/upgrade.py
-+++ b/src/pybind/mgr/cephadm/upgrade.py
-@@ -1191,7 +1191,7 @@ class CephadmUpgrade:
-             # this could be done in less lines but I like keeping a note
-             # of what we expect the types to be at each level since it comes
-             # in as an unstructured dict we have minimal control over
--            health_checks: Dict[str, Any] = json.loads(self.mgr.get('health')['json']).get('checks')
-+            health_checks: Dict[str, Any] = json.loads(self.mgr.get('health')['json']).get('checks', {})
-             insecure_service_key_warnings: Dict[str, Union[Dict[str, str], List[Dict[str, str]]]] = \
-                 health_checks.get('AUTH_INSECURE_SERVICE_KEY_TYPE', {})
-             # ignoring type on this next line as mypy will complain that
