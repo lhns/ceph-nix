@@ -3,13 +3,8 @@
 {
   lib,
   fuse3,
-  pmdk,
 }:
 {
-  # build ceph-fuse and the OSD's FuseStore against fuse3 (upstream from Tentacle 20.2.5 on); fuse 2 otherwise (nixpkgs)
-  withFuse3 ? false,
-  # librbd's persistent write-log cache on persistent memory, with the shared libpmem/libpmemobj (upstream el9)
-  withRbdRwl ? false,
   # Tentacle's rocksdb fork lacks `#include <cstdint>` in db/blob/blob_file_meta.h (Umbrella's has it); the
   # bundled rocksdb is configured with Ceph's CXX flags, so force the include for C++ (joined form: cmakeFlags are split at spaces)
   forceCstdint ? false,
@@ -22,21 +17,18 @@ final: prev: {
   });
 
   ceph =
-    (prev.ceph.override (
-      {
-        # nixpkgs links jemalloc when it can; upstream builds with tcmalloc (gperftools), which
-        # osd_memory_target autotuning and `ceph tell <osd> heap` rely on
-        jemalloc = null;
-        # upstream links Ceph's own rocksdb fork (src/rocksdb) statically, not the facebook/rocksdb of nixpkgs
-        ceph-rocksdb = null;
-        # the bundled rocksdb's CMake wants a static liburing (src/liburing, as upstream's spec builds it)
-        liburing = null;
-      }
-      // lib.optionalAttrs withFuse3 { fuse = fuse3; }
-    )).overrideAttrs
+    (prev.ceph.override ({
+      # nixpkgs links jemalloc when it can; upstream builds with tcmalloc (gperftools), which
+      # osd_memory_target autotuning and `ceph tell <osd> heap` rely on
+      jemalloc = null;
+      # upstream links Ceph's own rocksdb fork (src/rocksdb) statically, not the facebook/rocksdb of nixpkgs
+      ceph-rocksdb = null;
+      # the bundled rocksdb's CMake wants a static liburing (src/liburing, as upstream's spec builds it)
+      liburing = null;
+      # ceph-fuse and the OSD's FuseStore build against fuse3 (upstream from Tentacle 20.2.5 on); nixpkgs has fuse 2
+      fuse = fuse3;
+    })).overrideAttrs
       (old: {
-        buildInputs = old.buildInputs ++ lib.optional withRbdRwl pmdk;
-
         # later -D wins over nixpkgs' flags
         cmakeFlags =
           old.cmakeFlags
@@ -47,10 +39,6 @@ final: prev: {
             # the spec builds the SSD mode of the persistent write-back cache; nixpkgs leaves it off
             (lib.cmakeBool "WITH_RBD_SSD_CACHE" true)
           ]
-          ++ lib.optional forceCstdint (lib.cmakeFeature "CMAKE_CXX_FLAGS" "-includecstdint")
-          ++ lib.optionals withRbdRwl [
-            (lib.cmakeBool "WITH_RBD_RWL" true)
-            (lib.cmakeBool "WITH_SYSTEM_PMDK" true)
-          ];
+          ++ lib.optional forceCstdint (lib.cmakeFeature "CMAKE_CXX_FLAGS" "-includecstdint");
       });
 }

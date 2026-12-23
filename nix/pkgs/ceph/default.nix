@@ -12,9 +12,8 @@
   protobuf,
 }:
 let
-  common = callPackage ./common.nix {
-    pmdk = callPackage ../pmdk.nix { };
-  };
+  common = callPackage ./common.nix { };
+  pmdk = callPackage ../pmdk.nix { };
 
   # nixpkgs' patches stay; they are applied to this tarball
   cephSource = version: hash: _final: prev: {
@@ -174,6 +173,34 @@ let
     done
   '';
 
+  # The patches of a track on top of nixpkgs' (and common.nix's): its backports, then the lists both tracks share.
+  trackSource = track: backports: _final: prev: {
+    ceph-src = prev.ceph-src.overrideAttrs (old: {
+      patches =
+        old.patches
+        ++ backports
+        ++ deviceLightPatches
+        ++ cephadmUpgradeFixes track
+        ++ mgrPrometheusFixes
+        ++ dashboardChartFixes
+        ++ mergeRaceFixes
+        ++ splitRaceFixes;
+      postPatch = (old.postPatch or "") + dashboardChartBundle;
+    });
+  };
+
+  # librbd's persistent write-log cache on persistent memory, with the shared libpmem/libpmemobj (upstream el9);
+  # Tentacle only
+  tentacleRbdRwl = _final: prev: {
+    ceph = prev.ceph.overrideAttrs (old: {
+      buildInputs = old.buildInputs ++ [ pmdk ];
+      cmakeFlags = old.cmakeFlags ++ [
+        (lib.cmakeBool "WITH_RBD_RWL" true)
+        (lib.cmakeBool "WITH_SYSTEM_PMDK" true)
+      ];
+    });
+  };
+
   umbrellaScope = final: prev: {
     # 21.x installs the Cython bindings with `python -m pip install --no-build-isolation --no-deps`
     # (offline); 20.x used setup.py. The env is a callPackage of python-env.nix, so extend its withPackages.
@@ -193,48 +220,19 @@ in
   tentacle =
     (ceph.overrideScope (
       lib.composeManyExtensions [
-        (common {
-          withFuse3 = true;
-          withRbdRwl = true;
-          forceCstdint = true;
-        })
+        (common { forceCstdint = true; })
+        tentacleRbdRwl
         (cephSource "20.2.5" "sha256-kWFh03HS9BpWfqeMAnnvJRUCF3mgbqIjwZAKABBS94M=") # nixpkgs is at 20.2.4
-        (_final: prev: {
-          ceph-src = prev.ceph-src.overrideAttrs (old: {
-            patches =
-              old.patches
-              ++ tentacleBackports
-              ++ deviceLightPatches
-              ++ cephadmUpgradeFixes "tentacle"
-              ++ mgrPrometheusFixes
-              ++ dashboardChartFixes
-              ++ mergeRaceFixes
-              ++ splitRaceFixes;
-            postPatch = (old.postPatch or "") + dashboardChartBundle;
-          });
-        })
+        (trackSource "tentacle" tentacleBackports)
       ]
     )).ceph;
 
   umbrella =
     (ceph.overrideScope (
       lib.composeManyExtensions [
-        (common { withFuse3 = true; })
+        (common { })
         (cephSource "21.2.2" "sha256-1U63AKMMreXm337qShrRrKUPP9rEg160442+IWsOYoc=")
-        (_final: prev: {
-          ceph-src = prev.ceph-src.overrideAttrs (old: {
-            patches =
-              old.patches
-              ++ umbrellaBackports
-              ++ deviceLightPatches
-              ++ cephadmUpgradeFixes "umbrella"
-              ++ mgrPrometheusFixes
-              ++ dashboardChartFixes
-              ++ mergeRaceFixes
-              ++ splitRaceFixes;
-            postPatch = (old.postPatch or "") + dashboardChartBundle;
-          });
-        })
+        (trackSource "umbrella" umbrellaBackports)
         umbrellaScope
       ]
     )).ceph.overrideAttrs
