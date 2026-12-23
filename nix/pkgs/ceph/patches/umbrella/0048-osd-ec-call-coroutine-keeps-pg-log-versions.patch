@@ -1,0 +1,73 @@
+# osd: optimized EC CALL coroutine, PG log versions taken while it yields no longer abort the primary.
+# Upstream: ceph/ceph#74201 (open, approved Umbrella backport of main's #73326; commit 8a3aa3c319). Tracker:
+# https://tracker.ceph.com/issues/82471. Unchanged (offsets).
+# Why: while a CALL op's coroutine yields, the snap trimmer, a watch timeout or an async read can take PG log versions;
+# the primary then aborted in issue_repop() or PGLog. Our archive pool has the flag and heavy snapshot trimming.
+# Test: none upstream that runs here (teuthology/io_exerciser); the VM tests ec-optimized and ec-coroutine-leak-umbrella exercise the path (regression only).
+# Drop when: a 21.2.x release contains #74201.
+
+From 8a3aa3c3191063fc5dd550e1faf8aba5ccd0c261 Mon Sep 17 00:00:00 2001
+From: Alex Ainscow <aainscow@uk.ibm.com>
+Date: Sat, 31 Oct 2026 18:18:12 +0000
+Subject: [PATCH] osd/PrimaryLogPG: take an op's PG log version after its ops
+ have run
+
+execute_ctx() took the op's PG log version (projected_last_update + 1)
+before running the ops. On a pool with EC optimizations an op with a
+CALL runs in a coroutine, and a cls read in it yields until the EC read
+completes. While it waits the PG lock is free, and work that does not
+go through do_op() can take versions: the snap trimmer, watch timeouts,
+and ops whose async reads complete. The CALL then submits a version that
+is already used, and the primary aborts in issue_repop(), on
+at_version >= projected_last_update or on PGLog's e.version > head.
+
+Take the version in prepare_transaction() after do_osd_ops() returns,
+where the op can no longer yield.
+
+Fixes: https://tracker.ceph.com/issues/82471
+Assisted-by: Claude Code
+Signed-off-by: Matty Williams <Matty.Williams@ibm.com>
+(cherry picked from commit 3220c4da49cad7e30327948e73a325551b6e5e00)
+---
+ src/osd/PrimaryLogPG.cc | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/src/osd/PrimaryLogPG.cc b/src/osd/PrimaryLogPG.cc
+index 7ca86c33e22b..ad3c3065c38c 100644
+--- a/src/osd/PrimaryLogPG.cc
++++ b/src/osd/PrimaryLogPG.cc
+@@ -4323,12 +4323,10 @@ void PrimaryLogPG::execute_ctx(OpContext *ctx)
+       return;
+     }
+ 
+-    // version
+-    ctx->at_version = get_next_version();
+     ctx->mtime = m->get_mtime();
+ 
+     dout(10) << __func__ << " " << soid << " " << *ctx->ops
+-	     << " ov " << obc->obs.oi.version << " av " << ctx->at_version
++             << " ov " << obc->obs.oi.version
+ 	     << " snapc " << ctx->snapc
+ 	     << " snapset " << obc->ssc->snapset
+ 	     << dendl;
+@@ -7191,7 +7189,7 @@ int PrimaryLogPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops)
+ 
+ 	dout(10) << "watch " << ceph_osd_watch_op_name(op.watch.op)
+ 		 << ": ctx->obc=" << (void *)obc.get() << " cookie=" << cookie
+-		 << " oi.version=" << oi.version.version << " ctx->at_version=" << ctx->at_version << dendl;
++                 << " oi.version=" << oi.version.version << dendl;
+ 	dout(10) << "watch: oi.user_version=" << oi.user_version<< dendl;
+ 	dout(10) << "watch: peer_addr="
+ 	  << ctx->op->get_req()->get_connection()->get_peer_addr() << dendl;
+@@ -9147,6 +9145,11 @@ int PrimaryLogPG::prepare_transaction(OpContext *ctx)
+ 
+   // prepare the actual mutation
+   int result = do_osd_ops(ctx, *ctx->ops);
++  if (ctx->op->may_write() || ctx->op->may_cache()) {
++    // an EC CALL can yield in do_osd_ops, so take the version after it
++    ctx->at_version = get_next_version();
++    dout(10) << __func__ << " av " << ctx->at_version << dendl;
++  }
+   if (result < 0) {
+     if (ctx->op->may_write() &&
+ 	get_osdmap()->require_osd_release >= ceph_release_t::kraken) {

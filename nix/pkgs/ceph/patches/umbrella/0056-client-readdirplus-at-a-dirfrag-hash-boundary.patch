@@ -1,0 +1,39 @@
+# client: ceph_readdirplus_r() no longer skips an entry at a dirfrag hash boundary.
+# Upstream: ceph/ceph#71794 (open, approved Umbrella backport of main's #71075; commit ffa6a1066a). Tracker:
+# https://tracker.ceph.com/issues/79517. Unchanged.
+# Why: listings through nfs-ganesha (FSAL_CEPH) of large, fragmented directories missed files.
+# Test: none upstream that runs here; NFS listings are covered by tests/cephadm.sh only for small directories.
+# Drop when: a 21.2.x release contains #71794.
+
+From ffa6a1066a24f6726afd05fbd4b9e5a39faa665b Mon Sep 17 00:00:00 2001
+From: sajibreadd <sajibreadd@gmail.com>
+Date: Sun, 16 Aug 2026 15:46:34 +0200
+Subject: [PATCH] libcephfs/client: ceph_readdirplus_r() skips entry at a
+ dirfrag hash boundary
+
+When the MDS advertises CEPH_READDIR_HASH_ORDER, buffered entries use
+hash-formatted offsets while the directory cursor may remain in fragment
+format. This can cause an entry at a fragment boundary to be skipped.
+Set the hash-order marker when decoding the reply so the cursor and
+buffered entries use the same offset format.
+Fixes: https://tracker.ceph.com/issues/79517
+Signed-off-by: Md Mahamudur Rahaman Sajib <mahamudur.sajib@croit.io>
+(cherry picked from commit 1ed025a0c55154aebd861555032efa091dcfe666)
+---
+ src/client/Client.cc | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/client/Client.cc b/src/client/Client.cc
+index af7449e72200..9584f2f29911 100644
+--- a/src/client/Client.cc
++++ b/src/client/Client.cc
+@@ -1611,6 +1611,9 @@ void Client::insert_readdir_results(MetaRequest *request, MetaSession *session,
+ 
+     bool end = ((unsigned)flags & CEPH_READDIR_FRAG_END);
+     bool hash_order = ((unsigned)flags & CEPH_READDIR_HASH_ORDER);
++    if (hash_order) {
++      dirp->set_hash_order();
++    }
+ 
+     unsigned readdir_offset = dirp->next_offset;
+     string readdir_start = dirp->last_name;

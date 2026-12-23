@@ -9,7 +9,7 @@
 # that still has insecure keys works as before. Own `or {}` for a missing `checks` (not in 21.2.0's code either).
 # Test: tests/test_upgrade_mgr_mon_key_rotation.py (new, src/pybind/mgr/cephadm): insecure keys are rotated once,
 # no health check means no rotation and no redeploy; the skip tests fail without the patch.
-# Applies after 0016 (same file). Both tracks, same file. Drop when: a 20.2.x release has an equivalent fix.
+# Applies after 0016 (same file). Tentacle file; Umbrella has its own variant (21.2.1 changed upgrade.py). Drop when: a 20.2.x release has an equivalent fix.
 
 diff --git a/src/pybind/mgr/cephadm/upgrade.py b/src/pybind/mgr/cephadm/upgrade.py
 --- a/src/pybind/mgr/cephadm/upgrade.py

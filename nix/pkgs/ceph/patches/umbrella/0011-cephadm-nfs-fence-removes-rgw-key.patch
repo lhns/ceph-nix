@@ -5,13 +5,13 @@
 # Test: TestNFSService::test_fence_removes_rgw_key (new, src/pybind/mgr/cephadm/tests/services/test_nfs.py, TestNFSFence) fails without the
 # patch (cephadm-pytest job, ADR 0015).
 # Drop when: a 21.2.x release has an equivalent fix (check NFSService.fence).
-# Umbrella (21.2.0) variant of 0011: same fix; the test goes into tests/services/test_nfs.py (class TestNFSFence).
+# Umbrella (21.2.2) variant of 0011: same fix; the test is appended to tests/services/test_nfs.py (class TestNFSFence).
 
 diff --git a/src/pybind/mgr/cephadm/services/nfs.py b/src/pybind/mgr/cephadm/services/nfs.py
-index 123a5b8..c0f6535 100644
+index 26812f95..e4dc674f 100644
 --- a/src/pybind/mgr/cephadm/services/nfs.py
 +++ b/src/pybind/mgr/cephadm/services/nfs.py
-@@ -78,6 +78,12 @@ class NFSService(CephService):
+@@ -79,6 +79,12 @@ class NFSService(CephService):
              'prefix': 'auth rm',
              'entity': f'client.nfs.{daemon_id}',
          })
@@ -25,13 +25,13 @@ index 123a5b8..c0f6535 100644
          # TODO: block/fence this entity (in case it is still running somewhere)
  
 diff --git a/src/pybind/mgr/cephadm/tests/services/test_nfs.py b/src/pybind/mgr/cephadm/tests/services/test_nfs.py
-index 0094aad..104ac19 100644
+index 0c55e409..36342a87 100644
 --- a/src/pybind/mgr/cephadm/tests/services/test_nfs.py
 +++ b/src/pybind/mgr/cephadm/tests/services/test_nfs.py
-@@ -846,3 +846,17 @@ def test_check_daemons_starts_keepalived_when_stopped_and_haproxy_running(
-             for c in mock_cephadm._daemon_action.call_args_list
-         )
-         assert keepalived_started
+@@ -879,3 +879,17 @@ def test_nfs_choose_next_action_detects_explicit_value_change():
+         last_deps=['tls_ktls: False'],
+     )
+     assert step.action is utils.Action.REDEPLOY
 +
 +
 +class TestNFSFence:

@@ -1,0 +1,86 @@
+# osd: optimized EC, a truncate and a write in one page roll back to the old data, not zeros.
+# Upstream: ceph/ceph#73978 (open, approved Umbrella backport of main's #72138; commit 54e84807d0). Tracker:
+# https://tracker.ceph.com/issues/80962. Unchanged.
+# Why: on a pool with allow_ec_optimizations, a truncate plus a write within one 4 KiB page kept zeros as the rollback
+# data, so a rolled-back op left zeros on the parity shards, found only by a deep scrub. CephFS is named as exposed.
+# Test: none upstream that runs here (teuthology/io_exerciser); the VM tests ec-optimized and ec-coroutine-leak-umbrella exercise the path (regression only).
+# Drop when: a 21.2.x release contains #73978.
+
+From 54e84807d0879b70c532f646cedcc70e3d420b53 Mon Sep 17 00:00:00 2001
+From: Alex Ainscow <aainscow@uk.ibm.com>
+Date: Sun, 27 Sep 2026 13:08:54 +0100
+Subject: [PATCH] osd/ECTransaction: do not re-clone data a truncate has
+ already backed up
+
+Problem: when an op shrinks a Fast EC object to a size that is not
+page aligned, truncate() does a clone_range of the page holding the new
+end to the backup object, then truncates the head, zeroing the rest of
+that page. appends_and_clone_ranges() then clones each written range
+from the truncated head into the same backup object. Where a range
+covers that page, this overwrites the backup with zeros, so rolling
+back the entry restores zeros instead of the original data. This hits
+the data shard if the op also writes to that page, and the parity
+shards (which are always rewritten for the new partial stripe) if the
+new end falls in the first data chunk of its stripe.
+
+Fix: record the offset from which truncate() cloned each shard, and
+limit the clones in appends_and_clone_ranges() to below that offset.
+The truncate's rollback extent already restores everything above it.
+
+Fixes: https://tracker.ceph.com/issues/80962
+Assisted-by: Claude Code
+Signed-off-by: Alex Ainscow <aainscow@uk.ibm.com>
+(cherry picked from commit 2ca7fadf5e18649eb69a98684820138e98443818)
+---
+ src/osd/ECTransaction.cc | 10 +++++++++-
+ src/osd/ECTransaction.h  |  1 +
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/src/osd/ECTransaction.cc b/src/osd/ECTransaction.cc
+index fd4ae259099c..9fce6ae53a9f 100644
+--- a/src/osd/ECTransaction.cc
++++ b/src/osd/ECTransaction.cc
+@@ -709,6 +709,7 @@ ECTransaction::Generate::Generate(PGTransaction &t,
+     plan(plan),
+     read_sem(&sinfo),
+     to_write(&sinfo),
++    truncate_clonerange_start(sinfo.get_k_plus_m()),
+     ec_omap_journal(ec_omap_journal),
+     pg_log(pg_log) {
+   ldpp_dout(dpp, 20) << __func__ << ": " << oid
+@@ -954,6 +955,7 @@ void ECTransaction::Generate::truncate() {
+         clone_start,
+         end - clone_start,
+         clone_start);
++      truncate_clonerange_start.emplace(shard, clone_start);
+ 
+       // First truncate to exactly the right size.
+       t.truncate(
+@@ -1075,8 +1077,14 @@ void ECTransaction::Generate::appends_and_clone_ranges() {
+       // If no clonable range here, then ignore.
+       if (!cloneable_range.contains(shard)) continue;
+ 
+-      // Do not clone off the end of the old range
++      // Do not clone off the end of the old range, or over what truncate()
++      // already cloned from the head before truncating it.
+       uint64_t shard_clone_max = cloneable_range.at(shard).range_end();
++      if (truncate_clonerange_start.contains(shard) &&
++          shard_clone_max > truncate_clonerange_start.at(shard)) {
++        shard_clone_max = truncate_clonerange_start.at(shard);
++      }
++
+       uint64_t shard_end = start + len;
+       if (shard_end > shard_clone_max) shard_end = shard_clone_max;
+ 
+diff --git a/src/osd/ECTransaction.h b/src/osd/ECTransaction.h
+index 7a2f24ee80dc..904aafbfff3a 100644
+--- a/src/osd/ECTransaction.h
++++ b/src/osd/ECTransaction.h
+@@ -177,6 +177,7 @@ class Generate {
+   ECUtil::shard_extent_map_t to_write;
+   std::vector<std::pair<uint64_t, uint64_t>> rollback_extents;
+   std::vector<shard_id_set> rollback_shards;
++  shard_id_map<uint64_t> truncate_clonerange_start;
+   uint32_t fadvise_flags = 0;
+   bool written_shards_final{false};
+   ECOmapJournal &ec_omap_journal;

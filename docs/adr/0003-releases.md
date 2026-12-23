@@ -31,3 +31,10 @@ merge. Keep the marker out of branch commits, or give the squash commit a clean 
 
 Tentacle follows upstream's patch releases before anything is published: the first release is `v20.2.5-<n>`, and the
 migration starts from upstream 20.2.5. The source is overridden until nixpkgs reaches that version.
+
+## Amendment (2026-12): Umbrella follows upstream's point releases
+
+Umbrella moves to upstream's newest 21.2.x as Tentacle follows 20.2.x: 21.2.2 (2026-12) after 21.2.0, so its
+releases continue as `v21.2.2-<n>` from `-1`. The move drops the carried patches the release contains and keeps the
+rest (ADR 0015); the upstream pin of `tests/upstream-images.json` (parity, CPU control, migration control) moves with
+it. Existing `v21.2.0-<n>` tags stay.

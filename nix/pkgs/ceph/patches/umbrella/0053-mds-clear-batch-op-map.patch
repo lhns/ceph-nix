@@ -1,0 +1,78 @@
+# mds: clear batch_op_map, so a client eviction no longer asserts the MDS.
+# Upstream: ceph/ceph#71791 (open, approved Umbrella backport of main's #71274; commit 8cf3033003). Tracker:
+# https://tracker.ceph.com/issues/79951. Unchanged (offsets).
+# Why: an entry left in batch_op_map made the MDS assert, easily triggered by a client eviction.
+# Test: none upstream that runs here (teuthology); the ceph-host VM test and tests/cephadm.sh run CephFS (regression only).
+# Drop when: a 21.2.x release contains #71791.
+
+From 8cf3033003d173dd9810a7eb673110f7ed6b615b Mon Sep 17 00:00:00 2001
+From: Max Kellermann <max.kellermann@ionos.com>
+Date: Mon, 24 Aug 2026 12:59:54 +0200
+Subject: [PATCH] mds: clear `batch_op_map` when the batch op is released
+
+The a non-nullptr value in `MDRequestImpl::batch_op_map` signals "I
+own batch_ops[mask]" (via is_batch_head()), but it was only ever
+cleared in Batch_Getattr_Lookup::find_new_head(), when ownership is
+handed over to a follower.  Neither place that erases the entry
+cleared it: release_batch_op() and the killed-batch-head block in
+MDCache::request_cleanup().
+
+A request whose entry had already been erased therefore kept claiming to
+be the batch head, and the next visitor did find(mask) on a map that no
+longer has that key.  Nothing checks the iterator, so it was
+dereference and erase(end()) was called, which could easily lead to a
+crash with assertion failure:
+
+ /usr/include/c++/11/bits/stl_tree.h:1206: [...] Assertion '__position != end()' failed.
+
+Client eviction is an easy way to hit this: journal_close_session()
+kills every request of the session.  find_new_head() drops killed
+followers, which makes the "no new head, erase the entry" case the
+common one during an eviction.
+
+Fixes: https://tracker.ceph.com/issues/79951
+Signed-off-by: Max Kellermann <max.kellermann@ionos.com>
+(cherry picked from commit c77995d3b86278b36ea0a90591e0a6aceaf04007)
+---
+ src/mds/MDCache.cc  | 3 +++
+ src/mds/Mutation.cc | 5 +++++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/src/mds/MDCache.cc b/src/mds/MDCache.cc
+index 521ed40a109e..39b2e933b7f8 100644
+--- a/src/mds/MDCache.cc
++++ b/src/mds/MDCache.cc
+@@ -10005,12 +10005,15 @@ void MDCache::request_cleanup(const MDRequestRef& mdr)
+     //the new "head of the batch ops" and go on processing the new one.
+     int mask = mdr->client_request->head.args.getattr.mask;
+     auto it = mdr->batch_op_map->find(mask);
++    ceph_assert(it != mdr->batch_op_map->end());
+     auto new_batch_head = it->second->find_new_head();
+     if (!new_batch_head) {
+       mdr->batch_op_map->erase(it);
+     } else {
+       mds->queue_waiter(new C_MDS_RetryRequest(this, new_batch_head));
+     }
++    /* this request is dead and owns no entry in that map anymore */
++    mdr->batch_op_map = nullptr;
+   }
+ 
+   if (mdr->has_more()) {
+diff --git a/src/mds/Mutation.cc b/src/mds/Mutation.cc
+index 6538f51ae822..41cb3d76762d 100644
+--- a/src/mds/Mutation.cc
++++ b/src/mds/Mutation.cc
+@@ -457,8 +457,13 @@ std::unique_ptr<BatchOp> MDRequestImpl::release_batch_op()
+ {
+   int mask = client_request->head.args.getattr.mask;
+   auto it = batch_op_map->find(mask);
++  ceph_assert(it != batch_op_map->end());
+   std::unique_ptr<BatchOp> bop = std::move(it->second);
+   batch_op_map->erase(it);
++  /* we do not own an entry in that map anymore; leaving the pointer set
++   * would make is_batch_head() lie and the next find() would return end()
++   */
++  batch_op_map = nullptr;
+   return bop;
+ }
+ 

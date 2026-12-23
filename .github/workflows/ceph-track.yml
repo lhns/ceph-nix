@@ -122,9 +122,9 @@ jobs:
           level=$(docker image inspect -f '{{index .Config.Labels "CEPH_MIN_X86_64_ISA_LEVEL"}}' "${{ needs.build.outputs.tag }}")
           echo "CEPH_MIN_X86_64_ISA_LEVEL=$level"
           [ "$level" = x86-64-v2 ]
-      - name: upstream v21.2.0 on Ivy Bridge must be refused
+      - name: upstream v21.2.2 on Ivy Bridge must be refused
         run: tests/cpu.sh "$UPSTREAM_V3_IMAGE" IvyBridge fail
-      - name: upstream v21.2.0 on Haswell runs (the harness is not the failure)
+      - name: upstream v21.2.2 on Haswell runs (the harness is not the failure)
         run: tests/cpu.sh "$UPSTREAM_V3_IMAGE" Haswell pass
 
   parity:

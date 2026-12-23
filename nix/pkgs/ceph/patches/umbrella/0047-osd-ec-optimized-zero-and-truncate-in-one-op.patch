@@ -1,0 +1,348 @@
+# osd: optimized EC, a zero of the whole object plus a truncate in one op no longer asserts.
+# Upstream: ceph/ceph#74017 (open, approved Umbrella backport of main's #70751, two commits, the last d5b32fd35e).
+# Tracker: https://tracker.ceph.com/issues/78340. Unchanged.
+# Why: such an op made the primary OSD assert in ECTransaction (an OSD crash a client can trigger).
+# Test: the librados test of the second commit (src/test/librados/io_cxx.cc), not built here (WITH_TESTS=false); the
+# EC VM tests exercise the path (regression only).
+# Drop when: a 21.2.x release contains #74017.
+
+From 39a4fbb85afd0e4894bb5cd4503959971413fbec Mon Sep 17 00:00:00 2001
+From: Bill Scales <bill_scales@uk.ibm.com>
+Date: Fri, 31 Jul 2026 17:59:47 +0100
+Subject: [PATCH 1/2] osd: Fix bug with zero of whole object + truncate in same
+ request
+
+Fast EC asserts if a request contains both a zero for the whole object
+plus a truncate to less than the original object size in the same
+request.
+
+An alternative request that produces the same result is a request
+that truncates an object to 0 and then truncates it to a size less
+that the original object size.
+
+The problem is an optimization that tries to delete and recreate the
+object which is then followed by trying to reduce the object size.
+
+Fixes: https://tracker.ceph.com/issues/78340
+
+Signed-off-by: Bill Scales <bill_scales@uk.ibm.com>
+(cherry picked from commit 7af09f408d4190b05bf4c36be6c721ab349a5775)
+---
+ src/osd/ECTransaction.cc | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/src/osd/ECTransaction.cc b/src/osd/ECTransaction.cc
+index fd4ae259099c..bda4569922bc 100644
+--- a/src/osd/ECTransaction.cc
++++ b/src/osd/ECTransaction.cc
+@@ -751,10 +751,12 @@ ECTransaction::Generate::Generate(PGTransaction &t,
+     entry->mod_desc.update_snaps(op.updated_snaps->first);
+   }
+ 
++  bool did_zero_truncate_to_delete = false;
+   if (op.is_none() && op.truncate && op.truncate->first == 0) {
+     // Skip zero_truncate_to_delete if object has omap data to preserve it
+     if (!obc || !obc->obs.oi.is_omap()) {
+       zero_truncate_to_delete();
++      did_zero_truncate_to_delete = true;
+     }
+   }
+ 
+@@ -787,7 +789,10 @@ ECTransaction::Generate::Generate(PGTransaction &t,
+   debug(oid, "to_write", to_write, dpp);
+   ldpp_dout(dpp, 20) << " generate_transactions: plan: " << plan << dendl;
+ 
+-  if (op.truncate && op.truncate->first < plan.orig_size) {
++  if (op.truncate &&
++      op.truncate->first < plan.orig_size &&
++      !did_zero_truncate_to_delete) {
++    // Deal with object getting smaller
+     truncate();
+   }
+ 
+@@ -800,7 +805,9 @@ ECTransaction::Generate::Generate(PGTransaction &t,
+ 
+   written_map->emplace(oid, std::move(to_write));
+ 
+-  if (entry && plan.orig_size < plan.projected_size) {
++  if (entry &&
++      plan.orig_size < plan.projected_size &&
++      !did_zero_truncate_to_delete) {
+     entry->mod_desc.append(ECUtil::align_next(plan.orig_size));
+   }
+ 
+
+From d5b32fd35edbcfca80d06f1fed7d1da9275416be Mon Sep 17 00:00:00 2001
+From: Bill Scales <bill_scales@uk.ibm.com>
+Date: Fri, 31 Jul 2026 16:49:08 +0100
+Subject: [PATCH 2/2] test: ceph_test_rados_api_io_pp coverage for
+ zero+truncate requests
+
+Improve test coverage for requests that combine zero + truncate operations,
+also add tests for truncate + truncate operations and truncates to
+non-existent objects which test related code paths.
+
+Add tests for Replica, Classic EC and Fast EC.
+
+Signed-off-by: Bill Scales <bill_scales@uk.ibm.com>
+(cherry picked from commit 9d6941f911b2701cb463a96290961c22f77c42cf)
+---
+ src/test/librados/io_cxx.cc | 239 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 238 insertions(+), 1 deletion(-)
+
+diff --git a/src/test/librados/io_cxx.cc b/src/test/librados/io_cxx.cc
+index 52e3bd02dfe0..00f83b2fd381 100644
+--- a/src/test/librados/io_cxx.cc
++++ b/src/test/librados/io_cxx.cc
+@@ -992,6 +992,123 @@ TEST_P(LibRadosIoPP, CmpExtMismatchPP) {
+   ASSERT_EQ(0, memcmp(bl.c_str(), "ceph", 4));
+ }
+ 
++TEST_P(LibRadosIoPP, ZeroAndTruncateSameRequest) {
++  constexpr size_t obj_size = 4096;
++  constexpr size_t smaller = 2048;
++  constexpr size_t larger = 8192;
++
++  auto write_4k_object = [&](const char* oid) {
++      char buf[obj_size];
++      memset(buf, 0, sizeof(buf));
++      bufferlist bl;
++      bl.append(buf, sizeof(buf));
++      ObjectWriteOperation op;
++      op.write(0, bl);
++      ASSERT_TRUE(AssertOperateWithoutSplitOp(0, oid, &op));
++  };
++
++  auto stat_object = [&](const char* oid, int rc) {
++      ObjectReadOperation op;
++      op.stat(nullptr, nullptr, nullptr);
++      ASSERT_TRUE(AssertOperateWithoutSplitOp(rc, oid, &op, nullptr,
++					      librados::OPERATION_BALANCE_READS));
++  };
++
++  auto expect_object = [&](const char* oid, size_t expected_size) {
++      char buf[expected_size];
++      memset(buf, 0, sizeof(buf));
++      bufferlist bl;
++      ObjectReadOperation op;
++      op.read(0, expected_size, nullptr, nullptr);
++      ASSERT_TRUE(AssertOperateWithoutSplitOp(0, oid, &op, &bl,
++					      librados::OPERATION_BALANCE_READS));
++      ASSERT_EQ(expected_size, bl.length());
++      ASSERT_EQ(0, memcmp(bl.c_str(), buf, sizeof(buf)));
++  };
++
++  {
++    write_4k_object("zero_trunc_2k");
++    ObjectWriteOperation op;
++    op.zero(0, obj_size);
++    op.truncate(smaller);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "zero_trunc_2k", &op));
++    expect_object("zero_trunc_2k", smaller);
++  }
++
++  {
++    write_4k_object("zero_trunc_4k");
++    ObjectWriteOperation op;
++    op.zero(0, obj_size);
++    op.truncate(obj_size);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "zero_trunc_4k", &op));
++    expect_object("zero_trunc_4k", obj_size);
++  }
++
++  {
++    write_4k_object("zero_trunc_8k");
++    ObjectWriteOperation op;
++    op.zero(0, obj_size);
++    op.truncate(larger);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "zero_trunc_8k", &op));
++    expect_object("zero_trunc_8k", larger);
++  }
++
++  {
++    write_4k_object("trunc0_trunc2k");
++    ObjectWriteOperation op;
++    op.truncate(0);
++    op.truncate(smaller);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "trunc0_trunc2k", &op));
++    expect_object("trunc0_trunc2k", smaller);
++  }
++
++  {
++    write_4k_object("trunc0_trunc4k");
++    ObjectWriteOperation op;
++    op.truncate(0);
++    op.truncate(obj_size);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "trunc0_trunc4k", &op));
++    expect_object("trunc0_trunc4k", obj_size);
++  }
++
++  {
++    write_4k_object("trunc0_trunc8k");
++    ObjectWriteOperation op;
++    op.truncate(0);
++    op.truncate(larger);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "trunc0_trunc8k", &op));
++    expect_object("trunc0_trunc8k", larger);
++  }
++
++  {
++    // Truncate to 0 on a non-existent object is successful but doesn't create
++    // the object. See comments on https://tracker.ceph.com/issues/78340 and
++    // commit 86cab4aecc40
++    ObjectWriteOperation op;
++    op.truncate(0);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "missing_trunc0", &op));
++    stat_object("missing_trunc0", -ENOENT);
++  }
++
++  {
++    // Slightly surprisingly truncate to 4K on a non-existent object is successful
++    // but doesn't create the object.
++    ObjectWriteOperation op;
++    op.truncate(obj_size);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "missing_trunc4k", &op));
++    stat_object("missing_trunc4k", -ENOENT);
++  }
++
++  {
++    // Similarly for multiple truncates on a non-existent object
++    ObjectWriteOperation op;
++    op.truncate(0);
++    op.truncate(obj_size);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "missing_trunc0_trunc4k", &op));
++    stat_object("missing_trunc0_trunc4k", -ENOENT);
++  }
++}
++
+ TEST_P(LibRadosIoECPP, CmpExtPP) {
+   SKIP_IF_CRIMSON();
+   bufferlist bl;
+@@ -1052,5 +1169,125 @@ TEST_P(LibRadosIoECPP, CmpExtMismatchPP) {
+   ASSERT_EQ(0, memcmp(bl.c_str(), "ceph", 4));
+ }
+ 
++TEST_P(LibRadosIoECPP, ZeroAndTruncateSameRequest) {
++  SKIP_IF_CRIMSON();
++  set_allow_ec_overwrites();
++
++  constexpr size_t chunk_size = 4096;
++  constexpr size_t obj_size = 4096;
++  constexpr size_t smaller = 2048;
++  constexpr size_t larger = 8192;
++
++  auto write_4k_object = [&](const char* oid) {
++      char buf[obj_size];
++      memset(buf, 0, sizeof(buf));
++      bufferlist bl;
++      bl.append(buf, sizeof(buf));
++      ObjectWriteOperation op;
++      op.write(0, bl);
++      ASSERT_TRUE(AssertOperateWithoutSplitOp(0, oid, &op));
++  };
++
++  auto stat_object = [&](const char* oid, int rc) {
++      ObjectReadOperation op;
++      op.stat(nullptr, nullptr, nullptr);
++      ASSERT_TRUE(AssertOperateWithoutSplitOp(rc, oid, &op, nullptr, balanced_read_flags));
++  };
++
++  auto expect_object = [&](const char* oid, size_t expected_size) {
++      char buf[expected_size];
++      memset(buf, 0, sizeof(buf));
++      bufferlist bl;
++      ObjectReadOperation op;
++      op.read(0, expected_size, nullptr, nullptr);
++      int expected_ops = (int)((expected_size + chunk_size - 1) / chunk_size);
++      ASSERT_TRUE(AssertOperateWithSplitOp(0, expected_ops, oid, &op, &bl, balanced_read_flags));
++      ASSERT_EQ(expected_size, bl.length());
++      ASSERT_EQ(0, memcmp(bl.c_str(), buf, sizeof(buf)));
++  };
++
++  {
++    write_4k_object("zero_trunc_2k");
++    ObjectWriteOperation op;
++    op.zero(0, obj_size);
++    op.truncate(smaller);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "zero_trunc_2k", &op));
++    expect_object("zero_trunc_2k", smaller);
++  }
++
++  {
++    write_4k_object("zero_trunc_4k");
++    ObjectWriteOperation op;
++    op.zero(0, obj_size);
++    op.truncate(obj_size);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "zero_trunc_4k", &op));
++    expect_object("zero_trunc_4k", obj_size);
++  }
++
++  {
++    write_4k_object("zero_trunc_8k");
++    ObjectWriteOperation op;
++    op.zero(0, obj_size);
++    op.truncate(larger);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "zero_trunc_8k", &op));
++    expect_object("zero_trunc_8k", larger);
++  }
++
++  {
++    write_4k_object("trunc0_trunc2k");
++    ObjectWriteOperation op;
++    op.truncate(0);
++    op.truncate(smaller);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "trunc0_trunc2k", &op));
++    expect_object("trunc0_trunc2k", smaller);
++  }
++
++  {
++    write_4k_object("trunc0_trunc4k");
++    ObjectWriteOperation op;
++    op.truncate(0);
++    op.truncate(obj_size);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "trunc0_trunc4k", &op));
++    expect_object("trunc0_trunc4k", obj_size);
++  }
++
++  {
++    write_4k_object("trunc0_trunc8k");
++    ObjectWriteOperation op;
++    op.truncate(0);
++    op.truncate(larger);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "trunc0_trunc8k", &op));
++    expect_object("trunc0_trunc8k", larger);
++  }
++
++  {
++    // Truncate to 0 on a non-existent object is successful but doesn't create
++    // the object. See comments on https://tracker.ceph.com/issues/78340 and
++    // commit 86cab4aecc40
++    ObjectWriteOperation op;
++    op.truncate(0);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "missing_trunc0", &op));
++    stat_object("missing_trunc0", -ENOENT);
++  }
++
++  {
++    // Slightly surprisingly truncate to 4K on a non-existent object is successful
++    // but doesn't create the object.
++    ObjectWriteOperation op;
++    op.truncate(obj_size);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "missing_trunc4k", &op));
++    stat_object("missing_trunc4k", -ENOENT);
++  }
++
++  {
++    // Similarly for multiple truncates on a non-existent object
++    ObjectWriteOperation op;
++    op.truncate(0);
++    op.truncate(obj_size);
++    ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "missing_trunc0_trunc4k", &op));
++    stat_object("missing_trunc0_trunc4k", -ENOENT);
++  }
++}
++
+ INSTANTIATE_TEST_SUITE_P_REPLICA(LibRadosIoPP);
+-INSTANTIATE_TEST_SUITE_P_EC(LibRadosIoECPP);
+\ No newline at end of file
++INSTANTIATE_TEST_SUITE_P_EC(LibRadosIoECPP);

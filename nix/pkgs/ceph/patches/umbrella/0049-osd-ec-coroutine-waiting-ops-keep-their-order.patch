@@ -1,0 +1,615 @@
+# osd: ops requeued behind an EC coroutine op keep their order (no "bad op order" abort).
+# Upstream: ceph/ceph#74189 (open, approved Umbrella backport of main's #72673; commit ab149a38f7). Tracker:
+# https://tracker.ceph.com/issues/81661. Regenerated: the commit applies to 21.2.2 plus 0031 (#73852) only with a
+# 3-way merge (PrimaryLogPG.h context), whose result is this file. Reviewed against main, which has both #73193
+# (0031's fix) and #72673: do_op(), on_coroutine_complete(), stop_coroutine(), OpContext::finish_read(), on_change()
+# (the coroutine parts) and PG::requeue_op/requeue_ops/requeue_object_waiters equal main's apart from main-only
+# features (pool migration, the TPHandle argument).
+# Why: waiting_for_coro_op depends on coro_op_in_flight, which can flip so that an older op is queued behind a newer
+# one; the OSD then aborted on "bad op order". requeue_op() now takes the list the op came from.
+# Test: none upstream that runs here (teuthology/io_exerciser); the VM tests ec-optimized and ec-coroutine-leak-umbrella exercise the path (regression only; ec-coroutine-leak runs 40000 CALLs through this queue).
+# Plus one line of ours: the backport misses the call in PG::on_activate_committed() (non-primary), which umbrella has
+# and main no longer has, so as posted it does not compile (its own `make check` fails); that call now passes
+# OpWaitingList::PEERED like the primary's on_activate_complete().
+# Applies after 0031. Drop when: a 21.2.x release contains #74189.
+
+From 83c0b89161fb159f372f0d50f317ba5763379713 Mon Sep 17 00:00:00 2001
+From: Matty Williams <Matty.Williams@ibm.com>
+Date: Tue, 13 Oct 2026 16:47:19 +0100
+Subject: [PATCH] osd: Ensure that op ordering is preserved by
+ waiting_for_coro_op
+
+The waiting_for_coro_op waiting list depends on the coro_op_in_flight boolean. This boolean can be enabled and disabled in a pattern that allowed for older ops to be pushed onto the back of it, after newer ops.
+
+The requeue_op(s) methods have been modified to accept the previous waiting list that an op belonged to. They use this to determine whether an op should be pushed to the front or back of a waiting list, preserving op ordering.
+
+Conflicts:
+    src/osd/PrimaryLogPG.cc
+ - The PR on the main branch updated two calls to PG::requeue_ops() which were added in PR https://github.com/ceph/ceph/pull/69112
+ - These calls don't exist in the umbrella branch, so the merge conflict was resolved by keeping the umbrella branch as is for this section of code.
+
+Fixes: https://tracker.ceph.com/issues/81661
+Signed-off-by: Matty Williams <Matty.Williams@ibm.com>
+Assisted-by: IBM-Bob-2.2.1:Claude/GPT
+(cherry picked from commit ace5dda8c8a254acabd7d2505e6aff185227c404)
+---
+ src/osd/PG.cc                  |  61 +++++++++++-------
+ src/osd/PG.h                   |  40 +++++++++++-
+ src/osd/PrimaryLogPG.cc        | 112 ++++++++++++++++++---------------
+ src/osd/PrimaryLogPG.h         |   2 -
+ src/osd/scrubber/pg_scrubber.h |   5 +-
+ 5 files changed, 140 insertions(+), 80 deletions(-)
+
+diff --git a/src/osd/PG.cc b/src/osd/PG.cc
+index 67371469..8977987d 100644
+--- a/src/osd/PG.cc
++++ b/src/osd/PG.cc
+@@ -1218,21 +1218,44 @@ void PG::filter_snapc(vector<snapid_t> &snaps)
+   }
+ }
+ 
+-void PG::requeue_object_waiters(map<hobject_t, list<OpRequestRef>>& m)
++void PG::requeue_object_waiters(
++  map<hobject_t, list<OpRequestRef>>& m,
++  OpWaitingList prev_queue)
+ {
+   for (auto it = m.begin(); it != m.end(); ++it)
+-    requeue_ops(it->second);
++    requeue_ops(it->second, prev_queue);
+   m.clear();
+ }
+ 
+-void PG::requeue_op(OpRequestRef op)
++void PG::requeue_op(OpRequestRef op, OpWaitingList prev_queue)
+ {
+   auto p = waiting_for_map.find(op->get_source());
+   if (p != waiting_for_map.end()) {
+     dout(20) << __func__ << " " << *op->get_req()
+              << " (waiting_for_map " << p->first << ")"
+-	     << dendl;
+-    p->second.push_front(op);
++             << dendl;
++    if (prev_queue < OpWaitingList::MAP) {
++      p->second.push_back(op);
++    } else {
++      p->second.push_front(op);
++    }
++  } else if (!waiting_for_readable.empty()) {
++    dout(20) << __func__ << " " << *op->get_req()
++             << " (waiting_for_readable)" << dendl;
++    op->mark_delayed("waiting for readable");
++    if (prev_queue < OpWaitingList::READABLE) {
++      waiting_for_readable.push_back(op);
++    } else {
++      waiting_for_readable.push_front(op);
++    }
++  } else if (coro_op_in_flight) {
++    dout(20) << __func__ << " " << *op->get_req()
++             << " (waiting_for_coro_op)" << dendl;
++    if (prev_queue < OpWaitingList::CORO) {
++      waiting_for_coro_op.push_back(op);
++    } else {
++      waiting_for_coro_op.push_front(op);
++    }
+   } else {
+     dout(20) << __func__ << " " << *op->get_req() << dendl;
+     osd->enqueue_front(
+@@ -1246,25 +1269,16 @@ void PG::requeue_op(OpRequestRef op)
+   }
+ }
+ 
+-void PG::requeue_ops(list<OpRequestRef> &ls)
++void PG::requeue_ops(list<OpRequestRef> &ls, OpWaitingList prev_queue)
+ {
+-  if (!waiting_for_readable.empty() && &ls != &waiting_for_peered &&
+-      &ls != &waiting_for_flush && &ls != &waiting_for_active &&
+-      &ls != &waiting_for_readable) {
+-    dout(20) << __func__ << " not readable ops (count=" << ls.size() << ")"
+-             << dendl;
+-    for (auto& op : ls) {
+-      op->mark_delayed("waiting for readable");
+-    }
+-    waiting_for_readable.splice(waiting_for_readable.begin(), ls);
+-  }
++  list<OpRequestRef> to_requeue;
++  to_requeue.swap(ls);
+ 
+-  for (list<OpRequestRef>::reverse_iterator i = ls.rbegin();
+-       i != ls.rend();
++  for (list<OpRequestRef>::reverse_iterator i = to_requeue.rbegin();
++       i != to_requeue.rend();
+        ++i) {
+-    requeue_op(*i);
++    requeue_op(*i, prev_queue);
+   }
+-  ls.clear();
+ }
+ 
+ void PG::requeue_map_waiters()
+@@ -1368,7 +1382,7 @@ void PG::clear_want_pg_temp() {
+ }
+ 
+ void PG::on_role_change() {
+-  requeue_ops(waiting_for_peered);
++  requeue_ops(waiting_for_peered, OpWaitingList::PEERED);
+   plpg_on_role_change();
+ }
+ 
+@@ -1482,7 +1496,8 @@ Context* PG::on_clean()
+     kick_snap_trim();
+   }
+   m_scrubber->on_primary_active_clean();
+-  requeue_ops(waiting_for_clean_to_primary_repair);
++  requeue_ops(waiting_for_clean_to_primary_repair,
++              OpWaitingList::PRIMARY_REPAIR);
+   return finish_recovery();
+ }
+ 
+@@ -1678,7 +1693,7 @@ void PG::on_activate_committed()
+   if (!is_primary()) {
+     // waiters
+     if (recovery_state.needs_flush() == 0) {
+-      requeue_ops(waiting_for_peered);
++      requeue_ops(waiting_for_peered, OpWaitingList::PEERED);
+     } else if (!waiting_for_peered.empty()) {
+       dout(10) << __func__ << " flushes in progress, moving "
+ 	       << waiting_for_peered.size() << " items to waiting_for_flush"
+diff --git a/src/osd/PG.h b/src/osd/PG.h
+index df99e42d..ffd5a9fd 100644
+--- a/src/osd/PG.h
++++ b/src/osd/PG.h
+@@ -1034,6 +1034,9 @@ protected:
+    *  - waiting_for_readable
+    *    - now > readable_until
+    *    - unblocks when we get fresh(er) osd_pings
++   *  - waiting_for_coro_op
++   *    - coro_op_in_flight
++   *    - may start or stop blocking at any time
+    *  - waiting_for_scrub
+    *    - starts and stops blocking for varying intervals during scrub
+    *  - waiting_for_unreadable_object
+@@ -1063,6 +1066,28 @@ protected:
+    * encounter an unexpected error.  FIXME.
+    */
+ 
++  /**
++   * Waiting lists along the request processing pipeline, in pipeline order.
++   * Used by requeue_op/requeue_ops to decide whether a requeued op should
++   * be pushed to the front or back of a waiting list to maintain op ordering.
++   */
++  enum class OpWaitingList : uint8_t {
++    MAP, // First waiting list
++    PEERED,
++    FLUSH,
++    ACTIVE,
++    READABLE,
++    CORO,
++    SCRUB,
++    UNREADABLE_OBJECT,
++    DEGRADED_OBJECT,
++    BLOCKED_OBJECT,
++    CACHE_NOT_FULL,
++    OBJECT_LOCK,
++    PRIMARY_REPAIR, // Last waiting list
++    IN_PROGRESS, // Not on a waiting list. Op was being processed
++  };
++
+   // ops with newer maps than our (or blocked behind them)
+   // track these by client, since inter-request ordering doesn't otherwise
+   // matter.
+@@ -1074,6 +1099,10 @@ protected:
+   /// ops waiting on readble
+   std::list<OpRequestRef>            waiting_for_readable;
+ 
++  /// ops waiting for the in-flight EC coroutine op to complete
++  std::list<OpRequestRef>            waiting_for_coro_op;
++  bool coro_op_in_flight = false;
++
+   // ops waiting on active (require peered as well)
+   std::list<OpRequestRef>            waiting_for_active;
+   std::list<OpRequestRef>            waiting_for_flush;
+@@ -1098,9 +1127,14 @@ protected:
+ 	std::tuple<OpRequestRef, version_t, int,
+ 		   std::vector<pg_log_op_return_item_t>>>> waiting_for_ondisk;
+ 
+-  void requeue_object_waiters(std::map<hobject_t, std::list<OpRequestRef>>& m);
+-  void requeue_op(OpRequestRef op);
+-  void requeue_ops(std::list<OpRequestRef> &l);
++  void requeue_object_waiters(
++    std::map<hobject_t, std::list<OpRequestRef>>& m,
++    OpWaitingList prev_queue);
++  void requeue_op(
++    OpRequestRef op, OpWaitingList prev_queue);
++  void requeue_ops(
++    std::list<OpRequestRef> &l,
++    OpWaitingList prev_queue);
+ 
+   // stats that persist lazily
+   object_stat_collection_t unstable_stats;
+diff --git a/src/osd/PrimaryLogPG.cc b/src/osd/PrimaryLogPG.cc
+index f7e5e67c..0c70dfbb 100644
+--- a/src/osd/PrimaryLogPG.cc
++++ b/src/osd/PrimaryLogPG.cc
+@@ -371,7 +371,7 @@ public:
+ 	  ctx->pg->osd->reply_op_error(ctx->op, r);
+       } else if (results->should_requeue) {
+ 	if (ctx->op)
+-	  ctx->pg->requeue_op(ctx->op);
++	  ctx->pg->requeue_op(ctx->op, PrimaryLogPG::OpWaitingList::IN_PROGRESS);
+       }
+       ctx->pg->close_op_ctx(ctx);
+     }
+@@ -486,7 +486,8 @@ void PrimaryLogPG::on_local_recover(
+       auto unreadable_object_entry = waiting_for_unreadable_object.find(hoid);
+       if (unreadable_object_entry != waiting_for_unreadable_object.end()) {
+ 	dout(20) << " kicking unreadable waiters on " << hoid << dendl;
+-	requeue_ops(unreadable_object_entry->second);
++	requeue_ops(unreadable_object_entry->second,
++		    OpWaitingList::UNREADABLE_OBJECT);
+ 	finish_unreadable_object(unreadable_object_entry->first);
+ 	waiting_for_unreadable_object.erase(unreadable_object_entry);
+       }
+@@ -521,7 +522,7 @@ void PrimaryLogPG::on_global_recover(
+     ceph_assert(i->second);
+     list<OpRequestRef> requeue_list;
+     i->second->drop_recovery_read(&requeue_list);
+-    requeue_ops(requeue_list);
++    requeue_ops(requeue_list, OpWaitingList::OBJECT_LOCK);
+   }
+ 
+   backfills_in_flight.erase(soid);
+@@ -532,13 +533,15 @@ void PrimaryLogPG::on_global_recover(
+   auto degraded_object_entry = waiting_for_degraded_object.find(soid);
+   if (degraded_object_entry != waiting_for_degraded_object.end()) {
+     dout(20) << " kicking degraded waiters on " << soid << dendl;
+-    requeue_ops(degraded_object_entry->second);
++    requeue_ops(degraded_object_entry->second,
++                OpWaitingList::DEGRADED_OBJECT);
+     waiting_for_degraded_object.erase(degraded_object_entry);
+   }
+   auto unreadable_object_entry = waiting_for_unreadable_object.find(soid);
+   if (unreadable_object_entry != waiting_for_unreadable_object.end()) {
+     dout(20) << " kicking unreadable waiters on " << soid << dendl;
+-    requeue_ops(unreadable_object_entry->second);
++    requeue_ops(unreadable_object_entry->second,
++                OpWaitingList::UNREADABLE_OBJECT);
+     waiting_for_unreadable_object.erase(unreadable_object_entry);
+   }
+   finish_degraded_object(soid);
+@@ -945,7 +948,7 @@ void PrimaryLogPG::recheck_readable()
+     publish_stats_to_osd();
+   }
+   if (!is_laggy() && !is_wait()) {
+-    requeue_ops(waiting_for_readable);
++    requeue_ops(waiting_for_readable, OpWaitingList::READABLE);
+   }
+ }
+ 
+@@ -1770,7 +1773,7 @@ void PrimaryLogPG::release_object_locks(
+         }
+         waiting_for_scrub.splice(waiting_for_scrub.begin(), p.second);
+       } else {
+-        requeue_ops(p.second);
++        requeue_ops(p.second, OpWaitingList::OBJECT_LOCK);
+       }
+     }
+   }
+@@ -2676,7 +2679,7 @@ void PrimaryLogPG::on_coroutine_complete()
+ 
+   if (!waiting_for_coro_op.empty()) {
+     dout(20) << __func__ << ": requeuing " << waiting_for_coro_op.size() << " ops" << dendl;
+-    requeue_ops(waiting_for_coro_op);
++    requeue_ops(waiting_for_coro_op, OpWaitingList::CORO);
+   }
+ }
+ 
+@@ -3312,7 +3315,7 @@ void PrimaryLogPG::kick_proxy_ops_blocked(hobject_t& soid)
+ 
+   list<OpRequestRef>& ls = p->second;
+   dout(10) << __func__ << " " << soid << " requeuing " << ls.size() << " requests" << dendl;
+-  requeue_ops(ls);
++  requeue_ops(ls, OpWaitingList::IN_PROGRESS);
+   in_progress_proxy_ops.erase(p);
+ }
+ 
+@@ -3356,7 +3359,7 @@ void PrimaryLogPG::cancel_proxy_ops(bool requeue, vector<ceph_tid_t> *tids)
+       list<OpRequestRef>& ls = p->second;
+       dout(10) << __func__ << " " << p->first << " requeuing " << ls.size()
+ 	       << " requests" << dendl;
+-      requeue_ops(ls);
++      requeue_ops(ls, OpWaitingList::IN_PROGRESS);
+       in_progress_proxy_ops.erase(p++);
+     }
+   } else {
+@@ -3527,7 +3530,7 @@ public:
+           ctx->pg->osd->reply_op_error(ctx->op, r);
+       } else if (requeue) {
+         if (ctx->op)
+-          ctx->pg->requeue_op(ctx->op);
++          ctx->pg->requeue_op(ctx->op, PrimaryLogPG::OpWaitingList::IN_PROGRESS);
+       }
+       ctx->pg->close_op_ctx(ctx);
+     }
+@@ -4201,7 +4204,7 @@ public:
+ 	  ctx->pg->osd->reply_op_error(ctx->op, r);
+       } else if (results_data->should_requeue) {
+ 	if (ctx->op)
+-	  ctx->pg->requeue_op(ctx->op);
++	  ctx->pg->requeue_op(ctx->op, PrimaryLogPG::OpWaitingList::IN_PROGRESS);
+       }
+       ctx->pg->close_op_ctx(ctx);
+     }
+@@ -11379,7 +11382,7 @@ void PrimaryLogPG::finish_flush(hobject_t oid, ceph_tid_t tid, int r)
+ 
+     if (!fop->dup_ops.empty()) {
+       dout(20) << __func__ << " requeueing dups" << dendl;
+-      requeue_ops(fop->dup_ops);
++      requeue_ops(fop->dup_ops, OpWaitingList::IN_PROGRESS);
+     }
+     if (fop->on_flush) {
+       (*(fop->on_flush))();
+@@ -11416,7 +11419,7 @@ int PrimaryLogPG::try_flush_mark_clean(FlushOpRef fop)
+ 
+     if (!fop->dup_ops.empty()) {
+       dout(20) << __func__ << " requeueing dups" << dendl;
+-      requeue_ops(fop->dup_ops);
++      requeue_ops(fop->dup_ops, OpWaitingList::IN_PROGRESS);
+     }
+     if (fop->on_flush) {
+       (*(fop->on_flush))();
+@@ -11434,8 +11437,8 @@ int PrimaryLogPG::try_flush_mark_clean(FlushOpRef fop)
+       m_scrubber->write_blocked_by_scrub(oid)) {
+     if (fop->op) {
+       dout(10) << __func__ << " blocked by scrub" << dendl;
+-      requeue_op(fop->op);
+-      requeue_ops(fop->dup_ops);
++      requeue_op(fop->op, OpWaitingList::IN_PROGRESS);
++      requeue_ops(fop->dup_ops, OpWaitingList::IN_PROGRESS);
+       return -EAGAIN;    // will retry
+     } else {
+       osd->logger->inc(l_osd_tier_try_flush_fail);
+@@ -11550,7 +11553,7 @@ int PrimaryLogPG::try_flush_mark_clean(FlushOpRef fop)
+     if (fop->op)
+       ls.push_back(fop->op);
+     ls.splice(ls.end(), fop->dup_ops);
+-    requeue_ops(ls);
++    requeue_ops(ls, OpWaitingList::IN_PROGRESS);
+   }
+ 
+   simple_opc_submit(std::move(ctx));
+@@ -11586,8 +11589,8 @@ void PrimaryLogPG::cancel_flush(FlushOpRef fop, bool requeue,
+   }
+   if (requeue) {
+     if (fop->op)
+-      requeue_op(fop->op);
+-    requeue_ops(fop->dup_ops);
++      requeue_op(fop->op, OpWaitingList::IN_PROGRESS);
++    requeue_ops(fop->dup_ops, OpWaitingList::IN_PROGRESS);
+   }
+   if (fop->on_flush) {
+     (*(fop->on_flush))();
+@@ -11632,7 +11635,7 @@ void PrimaryLogPG::cancel_cls_gather(map<hobject_t,CLSGatherOp>::iterator iter,
+   cgop.ctx = NULL;
+   if (requeue) {
+     if (cgop.op)
+-      requeue_op(cgop.op);
++      requeue_op(cgop.op, OpWaitingList::IN_PROGRESS);
+   }
+   cls_gather_ops.erase(iter);
+ }
+@@ -12553,7 +12556,7 @@ void PrimaryLogPG::requeue_op_blocked_by_object(const hobject_t &soid) {
+   if (p != waiting_for_blocked_object.end()) {
+     list<OpRequestRef>& ls = p->second;
+     dout(10) << __func__ << " " << soid << " requeuing " << ls.size() << " requests" << dendl;
+-    requeue_ops(ls);
++    requeue_ops(ls, OpWaitingList::BLOCKED_OBJECT);
+     waiting_for_blocked_object.erase(p);
+   }
+ }
+@@ -12870,7 +12873,7 @@ void PrimaryLogPG::on_failed_pull(
+   if (obc) {
+     list<OpRequestRef> blocked_ops;
+     obc->drop_recovery_read(&blocked_ops);
+-    requeue_ops(blocked_ops);
++    requeue_ops(blocked_ops, OpWaitingList::OBJECT_LOCK);
+   }
+   recovering.erase(soid);
+   for (auto&& i : from) {
+@@ -13203,7 +13206,7 @@ void PrimaryLogPG::apply_and_flush_repops(bool requeue)
+   ceph_assert(repop_queue.empty());
+ 
+   if (requeue) {
+-    requeue_ops(rq);
++    requeue_ops(rq, OpWaitingList::IN_PROGRESS);
+     if (!waiting_for_ondisk.empty()) {
+       for (auto& i : waiting_for_ondisk) {
+         for (auto& j : i.second) {
+@@ -13220,7 +13223,7 @@ void PrimaryLogPG::apply_and_flush_repops(bool requeue)
+ 
+ void PrimaryLogPG::on_flushed()
+ {
+-  requeue_ops(waiting_for_flush);
++  requeue_ops(waiting_for_flush, OpWaitingList::FLUSH);
+   if (!is_peered() || !is_primary()) {
+     pair<hobject_t, ObjectContextRef> i;
+     while (object_contexts.get_next(i.first, &i)) {
+@@ -13313,7 +13316,7 @@ void PrimaryLogPG::on_activate_complete()
+   check_local();
+   // waiters
+   if (!recovery_state.needs_flush()) {
+-    requeue_ops(waiting_for_peered);
++    requeue_ops(waiting_for_peered, OpWaitingList::PEERED);
+   } else if (!waiting_for_peered.empty()) {
+     dout(10) << __func__ << " flushes in progress, moving "
+ 	     << waiting_for_peered.size()
+@@ -13423,15 +13426,11 @@ void PrimaryLogPG::on_change(ObjectStore::Transaction &t)
+ 
+   // requeue everything in the reverse order they should be
+   // reexamined.
+-  requeue_ops(waiting_for_peered);
+-  requeue_ops(waiting_for_flush);
+-  requeue_ops(waiting_for_active);
+-  requeue_ops(waiting_for_readable);
+-  requeue_ops(waiting_for_coro_op);
+-  if (active_coro_op) {
+-    requeue_op(active_coro_op);
+-    active_coro_op = nullptr;
+-  }
++  requeue_ops(waiting_for_peered, OpWaitingList::PEERED);
++  requeue_ops(waiting_for_flush, OpWaitingList::FLUSH);
++  requeue_ops(waiting_for_active, OpWaitingList::ACTIVE);
++  requeue_ops(waiting_for_readable, OpWaitingList::READABLE);
++  requeue_ops(waiting_for_coro_op, OpWaitingList::CORO);
+ 
+   vector<ceph_tid_t> tids;
+   cancel_copy_ops(is_primary(), &tids);
+@@ -13446,7 +13445,8 @@ void PrimaryLogPG::on_change(ObjectStore::Transaction &t)
+     release_backoffs(p.first);
+   }
+   if (is_primary()) {
+-    requeue_object_waiters(waiting_for_unreadable_object);
++    requeue_object_waiters(waiting_for_unreadable_object,
++                           OpWaitingList::UNREADABLE_OBJECT);
+   } else {
+     waiting_for_unreadable_object.clear();
+   }
+@@ -13455,7 +13455,7 @@ void PrimaryLogPG::on_change(ObjectStore::Transaction &t)
+        waiting_for_degraded_object.erase(p++)) {
+     release_backoffs(p->first);
+     if (is_primary())
+-      requeue_ops(p->second);
++      requeue_ops(p->second, OpWaitingList::DEGRADED_OBJECT);
+     else
+       p->second.clear();
+     finish_degraded_object(p->first);
+@@ -13467,7 +13467,7 @@ void PrimaryLogPG::on_change(ObjectStore::Transaction &t)
+        p != waiting_for_blocked_object.end();
+        waiting_for_blocked_object.erase(p++)) {
+     if (is_primary())
+-      requeue_ops(p->second);
++      requeue_ops(p->second, OpWaitingList::BLOCKED_OBJECT);
+     else
+       p->second.clear();
+   }
+@@ -13479,7 +13479,7 @@ void PrimaryLogPG::on_change(ObjectStore::Transaction &t)
+   ceph_assert(callbacks_for_degraded_object.empty());
+ 
+   if (is_primary()) {
+-    requeue_ops(waiting_for_cache_not_full);
++    requeue_ops(waiting_for_cache_not_full, OpWaitingList::CACHE_NOT_FULL);
+   } else {
+     waiting_for_cache_not_full.clear();
+   }
+@@ -13491,7 +13491,14 @@ void PrimaryLogPG::on_change(ObjectStore::Transaction &t)
+        in_progress_async_reads.erase(i++)) {
+     close_op_ctx(i->second);
+     if (is_primary())
+-      requeue_op(i->first);
++      requeue_op(i->first, OpWaitingList::IN_PROGRESS);
++  }
++
++  if (active_coro_op) {
++    if (is_primary()) {
++      requeue_op(active_coro_op, OpWaitingList::IN_PROGRESS);
++    }
++    active_coro_op = nullptr;
+   }
+ 
+   // this will requeue ops we were working on but didn't finish, and
+@@ -13543,7 +13550,7 @@ void PrimaryLogPG::plpg_on_pool_change()
+       !waiting_for_cache_not_full.empty()) {
+     dout(10) << __func__ << " requeuing full waiters (not in writeback) "
+ 	     << dendl;
+-    requeue_ops(waiting_for_cache_not_full);
++    requeue_ops(waiting_for_cache_not_full, OpWaitingList::CACHE_NOT_FULL);
+     objects_blocked_on_cache_full.clear();
+   }
+   hit_set_setup();
+@@ -13570,7 +13577,7 @@ void PrimaryLogPG::_clear_recovery_state()
+        recovering.erase(i++)) {
+     if (i->second) {
+       i->second->drop_recovery_read(&blocked_ops);
+-      requeue_ops(blocked_ops);
++      requeue_ops(blocked_ops, OpWaitingList::OBJECT_LOCK);
+     }
+   }
+   ceph_assert(backfills_in_flight.empty());
+@@ -13587,19 +13594,21 @@ void PrimaryLogPG::cancel_pull(const hobject_t &soid)
+   if (obc) {
+     list<OpRequestRef> blocked_ops;
+     obc->drop_recovery_read(&blocked_ops);
+-    requeue_ops(blocked_ops);
++    requeue_ops(blocked_ops, OpWaitingList::OBJECT_LOCK);
+   }
+   recovering.erase(soid);
+   finish_recovery_op(soid);
+   release_backoffs(soid);
+   if (waiting_for_degraded_object.count(soid)) {
+     dout(20) << " kicking degraded waiters on " << soid << dendl;
+-    requeue_ops(waiting_for_degraded_object[soid]);
++    requeue_ops(waiting_for_degraded_object[soid],
++                OpWaitingList::DEGRADED_OBJECT);
+     waiting_for_degraded_object.erase(soid);
+   }
+   if (waiting_for_unreadable_object.count(soid)) {
+     dout(20) << " kicking unreadable waiters on " << soid << dendl;
+-    requeue_ops(waiting_for_unreadable_object[soid]);
++    requeue_ops(waiting_for_unreadable_object[soid],
++                OpWaitingList::UNREADABLE_OBJECT);
+     waiting_for_unreadable_object.erase(soid);
+   }
+   if (is_missing_object(soid))
+@@ -15875,13 +15884,14 @@ bool PrimaryLogPG::agent_choose_mode(bool restart, OpRequestRef op)
+ 	    << dendl;
+     if (agent_state->evict_mode == TierAgentState::EVICT_MODE_FULL &&
+ 	is_active()) {
+-      if (op)
+-	requeue_op(op);
+-      requeue_ops(waiting_for_flush);
+-      requeue_ops(waiting_for_active);
+-      requeue_ops(waiting_for_readable);
+-      requeue_ops(waiting_for_scrub);
+-      requeue_ops(waiting_for_cache_not_full);
++      if (op) {
++        requeue_op(op, OpWaitingList::IN_PROGRESS);
++      }
++      requeue_ops(waiting_for_flush, OpWaitingList::FLUSH);
++      requeue_ops(waiting_for_active, OpWaitingList::ACTIVE);
++      requeue_ops(waiting_for_readable, OpWaitingList::READABLE);
++      requeue_ops(waiting_for_scrub, OpWaitingList::SCRUB);
++      requeue_ops(waiting_for_cache_not_full, OpWaitingList::CACHE_NOT_FULL);
+       objects_blocked_on_cache_full.clear();
+       requeued = true;
+     }
+diff --git a/src/osd/PrimaryLogPG.h b/src/osd/PrimaryLogPG.h
+index 9f440c04..48458563 100644
+--- a/src/osd/PrimaryLogPG.h
++++ b/src/osd/PrimaryLogPG.h
+@@ -941,8 +941,6 @@ protected:
+ 
+   OpRequestRef active_coro_op = nullptr;
+   std::shared_ptr<resume_token_t> coro_resumer = nullptr;
+-  bool coro_op_in_flight = false;
+-  std::list<OpRequestRef> waiting_for_coro_op;
+   OpContext* active_coro_ctx = nullptr;
+   // true while the op's coroutine is suspended waiting for its async reads
+   bool coro_awaits_reads = false;
+diff --git a/src/osd/scrubber/pg_scrubber.h b/src/osd/scrubber/pg_scrubber.h
+index 9ee7d69e..79a8d77d 100644
+--- a/src/osd/scrubber/pg_scrubber.h
++++ b/src/osd/scrubber/pg_scrubber.h
+@@ -644,7 +644,10 @@ class PgScrubber : public ScrubPgIF,
+ 
+   bool is_token_current(Scrub::act_token_t received_token);
+ 
+-  void requeue_waiting() const { m_pg->requeue_ops(m_pg->waiting_for_scrub); }
++  void requeue_waiting() const
++  {
++    m_pg->requeue_ops(m_pg->waiting_for_scrub, PG::OpWaitingList::SCRUB);
++  }
+ 
+   /// Modify the token identifying the current replica scrub operation
+   void advance_token();
+-- 
+2.45.1.windows.1
+

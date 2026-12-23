@@ -1,0 +1,109 @@
+# mds: count the cache trim throttle on MDCache's own logger, so a throttled trim no longer aborts the MDS.
+# Upstream: ceph/ceph#71277 (Umbrella backport, open, approved), its one commit unchanged: cherry-pick of main's
+# b66b6a1e301 (#69831). Trackers: https://tracker.ceph.com/issues/77797 (main), https://tracker.ceph.com/issues/79055
+# (Umbrella backport). Not on Tentacle: 20.2.5 has no such counter.
+# Why: since a8b12bbc8c9 (21.0.0) MDCache::trim_lru() calls logger->inc(l_mdss_cache_trim_throttle) on the mds_cache logger
+# (indices from l_mdc_first = 3000), but the index belongs to the mds_server enum (from 1000), so PerfCounters::inc asserts
+# idx > m_lower_bound and the MDS aborts whenever one trim reaches mds_cache_trim_threshold (262144) dentries: a takeover
+# with a big cache, `cache drop`, a lowered cache limit. The counter moves from mds_server to mds_cache (name unchanged).
+# Test: the VM test mds-trim-throttle (Umbrella): threshold 64, 3000 files, `cache drop`; the MDS must stay up and
+# cache_trim_throttle in mds_cache must be above 0.
+# Drop when: a 21.2.x release contains #71277.
+
+From 257cfba6a07127868c8f40115a4f3915eb4283e0 Mon Sep 17 00:00:00 2001
+From: Xiubo Li <xiubo.li@clyso.com>
+Date: Tue, 30 Jun 2026 10:00:08 +0800
+Subject: [PATCH] mds: move cache_trim_throttle perf counter from Server to
+ MDCache
+
+The l_mdss_cache_trim_throttle counter was being accessed from
+MDCache::trim_lru() via mds->server->logger, which required a null-pointer
+guard and a friend declaration. Since this counter tracks cache trim
+throttling, it logically belongs in the MDCache perf counter group.
+Move it there and access it via MDCache's own logger directly.
+
+Fixes: https://tracker.ceph.com/issues/79055
+Signed-off-by: Xiubo Li <xiubo.li@clyso.com>
+(cherry picked from commit b66b6a1e30170111ecc75ce6597b8af387ba4105)
+---
+ src/mds/MDCache.cc | 12 ++++++------
+ src/mds/MDCache.h  |  2 ++
+ src/mds/Server.cc  |  2 --
+ src/mds/Server.h   |  1 -
+ 4 files changed, 8 insertions(+), 9 deletions(-)
+
+diff --git a/src/mds/MDCache.cc b/src/mds/MDCache.cc
+index 521ed40a109e..ce45489f36b8 100644
+--- a/src/mds/MDCache.cc
++++ b/src/mds/MDCache.cc
+@@ -6898,9 +6898,7 @@ std::pair<bool, uint64_t> MDCache::trim_lru(uint64_t count, expiremap& expiremap
+   while (1) {
+     throttled |= trim_counter_start+trimmed >= trim_threshold;
+     if (throttled) {
+-      if (logger) {
+-        logger->inc(l_mdss_cache_trim_throttle);
+-      }
++      logger->inc(l_mdc_cache_trim_throttle);
+       break;
+     }
+     CDentry *dn = static_cast<CDentry*>(bottom_lru.lru_expire());
+@@ -6929,9 +6927,7 @@ std::pair<bool, uint64_t> MDCache::trim_lru(uint64_t count, expiremap& expiremap
+   while (!throttled && (cache_toofull() || count > 0)) {
+     throttled |= trim_counter_start+trimmed >= trim_threshold;
+     if (throttled) {
+-      if (logger) {
+-        logger->inc(l_mdss_cache_trim_throttle);
+-      }
++      logger->inc(l_mdc_cache_trim_throttle);
+       break;
+     }
+     CDentry *dn = static_cast<CDentry*>(lru.lru_expire());
+@@ -13884,6 +13880,10 @@ void MDCache::register_perfcounters()
+     pcb.add_u64_counter(l_mdc_uninline_write_failed, "uninline_write_failed",
+                         "Internal Counter type uninline write failed");
+ 
++    pcb.add_u64_counter(l_mdc_cache_trim_throttle, "cache_trim_throttle",
++                        "Cache trim throttle counter", "ctt",
++                        PerfCountersBuilder::PRIO_INTERESTING);
++
+     logger.reset(pcb.create_perf_counters());
+     g_ceph_context->get_perfcounters_collection()->add(logger.get());
+     recovery_queue.set_logger(logger.get());
+diff --git a/src/mds/MDCache.h b/src/mds/MDCache.h
+index 4e46c76dc584..64cdbc063b32 100644
+--- a/src/mds/MDCache.h
++++ b/src/mds/MDCache.h
+@@ -126,6 +126,8 @@ enum {
+   l_mdc_uninline_succeeded,
+   l_mdc_uninline_write_failed,
+ 
++  l_mdc_cache_trim_throttle,
++
+   l_mdc_last,
+ };
+ 
+diff --git a/src/mds/Server.cc b/src/mds/Server.cc
+index 2ad6a617160d..c8e1410517c3 100644
+--- a/src/mds/Server.cc
++++ b/src/mds/Server.cc
+@@ -196,8 +196,6 @@ void Server::create_logger()
+                       PerfCountersBuilder::PRIO_INTERESTING);
+   plb.add_u64_counter(l_mdss_cap_revoke_eviction, "cap_revoke_eviction",
+                       "Cap Revoke Client Eviction", "cre", PerfCountersBuilder::PRIO_INTERESTING);
+-  plb.add_u64_counter(l_mdss_cache_trim_throttle, "cache_trim_throttle",
+-                      "Cache trim throttle counter", "ctt", PerfCountersBuilder::PRIO_INTERESTING);
+   plb.add_u64_counter(l_mdss_session_recall_throttle, "session_recall_throttle",
+                       "Session recall throttle counter", "srt", PerfCountersBuilder::PRIO_INTERESTING);
+   plb.add_u64_counter(l_mdss_session_recall_throttle2o, "session_recall_throttle2o",
+diff --git a/src/mds/Server.h b/src/mds/Server.h
+index 016007db7b7a..fc007eddc58e 100644
+--- a/src/mds/Server.h
++++ b/src/mds/Server.h
+@@ -122,7 +122,6 @@ enum {
+   l_mdss_req_symlink_latency,
+   l_mdss_req_unlink_latency,
+   l_mdss_cap_revoke_eviction,
+-  l_mdss_cache_trim_throttle,
+   l_mdss_session_recall_throttle,
+   l_mdss_session_recall_throttle2o,
+   l_mdss_global_recall_throttle,

@@ -1,0 +1,168 @@
+# mds: a flock owner upgrading a shared lock no longer leaves a held_locks entry that blocks every exclusive lock.
+# Upstream: ceph/ceph#71788 (open, approved Umbrella backport of main's #71369; commit 367d17411f). Tracker:
+# https://tracker.ceph.com/issues/79952. Unchanged (offsets).
+# Why: the bogus entry made every later exclusive lock on the file hang until the MDS restarted. Ganesha and SMB use locks.
+# Test: upstream's workunit qa/workunits/fs/misc/filelock_unlock_upgrade.py (part of the patch, teuthology, not run here).
+# Drop when: a 21.2.x release contains #71788.
+
+From 367d17411fe39d0d8a2f01e70c0b0df21094f3b1 Mon Sep 17 00:00:00 2001
+From: Max Kellermann <max.kellermann@ionos.com>
+Date: Wed, 26 Aug 2026 14:24:23 +0200
+Subject: [PATCH] mds: take waiting flock on unlock if owner itself is waiting
+
+handle_client_file_setlock() treated "owner has a request on the
+waiting list" and "owner holds a lock" as mutually exclusive: if
+is_waiting() matched, it cancelled the pending request and returned
+without ever calling remove_lock().
+
+Yet an owner that is upgrading a shared lock to exclusive is both at
+the same time.  Another unlock in that state (e.g. on another thread)
+therefore left the lock behind in `held_locks` without anybody
+actually holding a lock.  All following attempts to take an exclusive
+lock on that file will block forever in "failed to add lock, waiting",
+retrying whenever some unrelated unlock wakes WAIT_FLOCK and getting
+nowhere.
+
+Recovery is only possible by restarting the MDS process; anything
+else, including client eviction, will not remove bogus `held_locks`
+entries.
+
+Solution: cancel the waiting entry if there is one, and, unless this
+is an interrupt (which cancels the pending request only), also remove
+the held lock.
+
+Fixes: https://tracker.ceph.com/issues/79952
+Signed-off-by: Max Kellermann <max.kellermann@ionos.com>
+(cherry picked from commit d5c0bffd9eb55ffae4c522cb743784f6bd016876)
+---
+ .../fs/misc/filelock_unlock_upgrade.py        | 93 +++++++++++++++++++
+ src/mds/Server.cc                             | 10 +-
+ 2 files changed, 100 insertions(+), 3 deletions(-)
+ create mode 100755 qa/workunits/fs/misc/filelock_unlock_upgrade.py
+
+diff --git a/qa/workunits/fs/misc/filelock_unlock_upgrade.py b/qa/workunits/fs/misc/filelock_unlock_upgrade.py
+new file mode 100755
+index 000000000000..9e28d3bbf7b1
+--- /dev/null
++++ b/qa/workunits/fs/misc/filelock_unlock_upgrade.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/python3
++#
++# An owner that has a blocked lock request (e.g. LOCK_SH to LOCK_EX
++# upgrade) may also be holding a second lock over the same range.  A
++# real unlock from that owner has to drop both.  The MDS used to only
++# cancel the pending request, stranding the held lock in held_locks
++# with nobody left to release it, which blocked every other owner
++# forever.
++#
++
++from contextlib import contextmanager
++import ctypes
++import fcntl
++import signal
++import threading
++import time
++
++FILENAME = "filelock_unlock_upgrade"
++
++libc = ctypes.CDLL(None, use_errno=True)
++
++
++def raw_flock(fd, operation):
++    """flock(2) without CPython's PEP 475 EINTR retry loop.
++
++    The MDS answers the cancelled upgrade with EINTR; fcntl.flock() would
++    silently reissue it and paper over what we are trying to observe.
++    """
++    if libc.flock(ctypes.c_int(fd), ctypes.c_int(operation)) == 0:
++        return 0
++    return ctypes.get_errno()
++
++
++@contextmanager
++def timeout(seconds):
++    def timeout_handler(signum, frame):
++        raise InterruptedError
++
++    orig_handler = signal.signal(signal.SIGALRM, timeout_handler)
++    try:
++        signal.alarm(seconds)
++        yield
++    finally:
++        signal.alarm(0)
++        signal.signal(signal.SIGALRM, orig_handler)
++
++
++def main():
++    # two open file descriptions -> two distinct flock owners
++    f1 = open(FILENAME, 'w')
++    f2 = open(FILENAME, 'w')
++
++    fcntl.flock(f1, fcntl.LOCK_SH | fcntl.LOCK_NB)
++    fcntl.flock(f2, fcntl.LOCK_SH | fcntl.LOCK_NB)
++
++    # A thread shares f1's file description, so it upgrades as the
++    # same owner.  f2's shared lock makes it block, putting that owner
++    # on the MDS waiting list while it still holds a shared lock.
++    def upgrade():
++        raw_flock(f1.fileno(), fcntl.LOCK_EX)
++
++    t = threading.Thread(target=upgrade)
++    t.start()
++    time.sleep(2)
++
++    # An unlock from an owner that is also waiting.  This triggered
++    # the bug.  Manipulating f1 makes the flock() interrupts the
++    # LOCK_EX in the thread (which then fails with EINTR).
++    fcntl.flock(f1, fcntl.LOCK_UN)
++
++    t.join(60)
++    if t.is_alive():
++        raise RuntimeError("blocked upgrade never completed")
++
++    fcntl.flock(f2, fcntl.LOCK_UN)
++    f1.close()
++    f2.close()
++
++    # No owner holds anything now, so a fresh owner must be granted
++    # immediately.
++    f3 = open(FILENAME, 'w')
++    with timeout(60):
++        try:
++            fcntl.flock(f3, fcntl.LOCK_EX)
++        except InterruptedError:
++            raise RuntimeError("stale lock left behind by unlock-while-waiting")
++    fcntl.flock(f3, fcntl.LOCK_UN)
++    f3.close()
++
++    print('ok')
++
++
++main()
+diff --git a/src/mds/Server.cc b/src/mds/Server.cc
+index 2ad6a617160d..af1bbf8b9e26 100644
+--- a/src/mds/Server.cc
++++ b/src/mds/Server.cc
+@@ -5374,15 +5374,19 @@ void Server::handle_client_file_setlock(const MDRequestRef& mdr)
+   if (CEPH_LOCK_UNLOCK == set_lock.type) {
+     list<ceph_filelock> activated_locks;
+     MDSContext::vec waiters;
++    bool changed = false;
+     if (lock_state->is_waiting(set_lock)) {
+       dout(10) << " unlock removing waiting lock " << set_lock << dendl;
+       lock_state->remove_waiting(set_lock);
+-      cur->take_waiting(CInode::WAIT_FLOCK, waiters);
+-    } else if (!interrupt) {
++      changed = true;
++    }
++    if (!interrupt) {
+       dout(10) << " unlock attempt on " << set_lock << dendl;
+       lock_state->remove_lock(set_lock, activated_locks);
+-      cur->take_waiting(CInode::WAIT_FLOCK, waiters);
++      changed = true;
+     }
++    if (changed)
++      cur->take_waiting(CInode::WAIT_FLOCK, waiters);
+     mds->queue_waiters(waiters);
+ 
+     respond_to_request(mdr, 0);

@@ -195,6 +195,7 @@
 /usr/*/lvmpolld  # lvm2 daemon not used in containers, ADR 0002
 /usr/*/dmeventd  # device-mapper event daemon, ADR 0002
 /usr/*/dmfilemapd  # device-mapper daemon, ADR 0002
+/usr/*/dmvdostats  # [el10] device-mapper VDO statistics tool, in upstream's base since 21.2.2's image (Rocky 10 device-mapper); nothing in Ceph calls it, ADR 0002
 /usr/*/vi  # vim, a convenience editor only, ADR 0002
 /usr/*/ex  # vim, ADR 0002
 /usr/*/view  # vim, ADR 0002

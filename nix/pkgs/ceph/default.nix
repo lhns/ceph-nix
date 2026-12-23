@@ -1,7 +1,8 @@
-# The two Ceph tracks, both nixpkgs' Ceph scope with overrides: `tentacle` (20.2.5) and `umbrella` (21.2.0). Neither is
+# The two Ceph tracks, both nixpkgs' Ceph scope with overrides: `tentacle` (20.2.5) and `umbrella` (21.2.2). Neither is
 # a cache.nixos.org hit; CI builds each once per derivation and caches it (ADR 0011).
 # Build recipe, dependencies and the s3select/mgr-interpreter patches are nixpkgs'; both patches are still needed on
-# 21.2.0 (s3select submodule unchanged since 20.2.4, ceph/ceph#67904 unmerged).
+# 21.2.2 (s3select submodule unchanged since 20.2.4; 21.2.1's #73108 only turns s3select off by default; ceph/ceph#67904
+# unmerged).
 {
   lib,
   callPackage,
@@ -31,7 +32,9 @@ let
 
   # Fixes that Tentacle carries until a 20.2.x release has them (ADR 0015): upstream fixes that 20.2.5 lacks
   # (0001-0005; 0018, a port of an open PR; 0019-0020, open PRs; 0021, a commit on main; 0022, an open backport; 0023, a
-  # port of a commit on main; 0026, an open backport; 0034, a merged backport; 0037, a port of a commit on main) and patches of our own (0006-0012, 0024). Added to nixpkgs' ceph-src patches, so they
+  # port of a commit on main; 0026, an open backport; 0034, a merged backport; 0037, a port of a commit on main; 0044 and
+  # 0052, open Umbrella backports whose code equals the open Tentacle backports, the same files as Umbrella's) and patches
+  # of our own (0006-0012, 0024). Added to nixpkgs' ceph-src patches, so they
   # reach the whole build: the OSD, the mgr's cephadm module and the cephadm of image and host (nix/pkgs/cephadm.nix
   # reads it from the ceph output).
   tentacleBackports = [
@@ -57,25 +60,24 @@ let
     ./patches/tentacle/0026-mon-retry-pings-to-dead-peers.patch
     ./patches/tentacle/0034-bluefs-log-seq-reservation.patch
     ./patches/tentacle/0037-cephadm-reconfig-unit-meta-ports.patch
+    ./patches/common/0044-osd-ectransactionl-write-and-truncate-keep-the-stripe.patch
+    ./patches/common/0052-mon-log-acks-reach-daemons-on-peons.patch
   ];
 
-  # The own and upstream fixes that Umbrella (21.2.0) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
-  # are variants whose test hunks follow 21.2.0's split of the cephadm tests (tests/services/; 0007 also starts from
-  # 21.2.0's default port 443); 0001 is upstream's Umbrella backport (Tentacle's file is the Tentacle backport, with
-  # other context) and 0018 the upstream commit unchanged (Tentacle's is the port). 0022 is the open Umbrella backport
-  # (ported: the test import differs in 21.2.0) and 0024's variant follows 21.2.0's code (a second Loki site) and tests;
-  # 0019-0021 are the same files as Tentacle's (same code in 21.2.0); 0026 is the open Umbrella backport (its test
-  # context differs from Tentacle's); 0002-0004 and 0023 are in 21.2.0. 0031-0034 are fixes from upstream's umbrella
-  # branch after 21.2.0 (0031 also carries the open backport #73852): the optimized-EC coroutine lifecycle (use-after-free on an
-  # interval change, and the 128 KiB stack that every op ending without a yield leaked), the Objecter split-op deadlock, ok-to-stop's
-  # acting-set check (these three Umbrella only) and the BlueFS log seq race (Tentacle has its own backport's file). 0035
-  # (Umbrella only, upstream's umbrella branch after 21.2.0) stores mgmt-gateway's TLS deps with the spec, which ends
-  # 21.2.0's reconfigure loop of mgmt-gateway and oauth2-proxy; 20.2.5 has no TLS deps. 0037 is upstream's Umbrella backport
-  # of the unit.meta ports fix (merged on `umbrella` after 21.2.0; Tentacle's file is the port of the main commit).
-  # 0038 (Umbrella only, the open Umbrella backport) gives x86 CPUs without PCLMULQDQ the generic crc32c: 21.2.0's SSE
-  # 4.2 path there reads past short buffers and every daemon and client segfaults; 20.2.5 still has the old code.
-  # 0040 (Umbrella only, merged on `umbrella` after 21.2.0) frees the Python objects that 21.2.0's mgr map cache leaks on
-  # every invalidation, which grew the active mgr by 100+ MB/min under the prometheus module; 20.2.5's cache is the old one.
+  # The own and upstream fixes that Umbrella (21.2.2) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
+  # are variants whose test hunks follow 21.x's split of the cephadm tests (tests/services/; 0007 also starts from 21.x's
+  # default port 443); 0001 is upstream's Umbrella backport (Tentacle's file is the Tentacle backport, with other context)
+  # and 0018 the upstream commit unchanged (Tentacle's is the port). 0022 is the open Umbrella backport #73004 and 0024's
+  # variant follows 21.x's code (a second Loki site) and tests; 0019-0021 are the same files as Tentacle's; 0026 is the
+  # open Umbrella backport (its test context differs from Tentacle's); 0002-0004 and 0023 are in 21.2.0. 0031 is the open
+  # backport #73852 (the coroutine stack that every optimized-EC CALL op ending without a yield leaked); 0037 is only our
+  # unit.meta test (the fix is in 21.2.1). 0038 (the open Umbrella backport) gives x86 CPUs without PCLMULQDQ the generic
+  # crc32c; 0041 Ganesha's service map name; 0043 (the open Umbrella backport #71277) moves the cache trim throttle counter
+  # into MDCache's logger (a trim that reaches mds_cache_trim_threshold aborts the MDS). 0044-0056 are open, approved
+  # Umbrella backports of fixes merged on main: legacy-EC write+truncate corruption (0044, Tentacle too), optimized-EC
+  # data and crash fixes (0045-0050; 0049 is regenerated on 0031), PGLog (0051), the mons' log acks (0052, Tentacle
+  # too), MDS asserts and a flock hang (0053-0055) and a libcephfs readdirplus skip (0056). 21.2.1 brought 0032-0035,
+  # 0040 and the #71980 half of 0031, which are dropped.
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/common/0005-mds-rogue-reference-to-purging-inode.patch
@@ -94,18 +96,27 @@ let
     ./patches/umbrella/0024-cephadm-monitoring-peers-and-urls-by-ip.patch
     ./patches/umbrella/0026-mon-retry-pings-to-dead-peers.patch
     ./patches/umbrella/0031-osd-ec-coroutine-lifecycle.patch
-    ./patches/umbrella/0032-osdc-objecter-unlock-before-split-op-callback.patch
-    ./patches/umbrella/0033-mgr-ok-to-stop-counts-every-acting-osd.patch
-    ./patches/umbrella/0034-bluefs-log-seq-reservation.patch
-    ./patches/umbrella/0035-cephadm-mgmt-gateway-persist-tls-deps.patch
     ./patches/umbrella/0037-cephadm-reconfig-unit-meta-ports.patch
     ./patches/umbrella/0038-common-crc32c-generic-code-without-pclmul.patch
-    ./patches/umbrella/0040-mgr-free-erased-mgrmapcache-python-objects.patch
     ./patches/umbrella/0041-cephadm-nfs-ganesha-service-map-name-is-the-daemon-name.patch
+    ./patches/umbrella/0043-mds-cache-trim-throttle-counter-in-the-mds-cache-logger.patch
+    ./patches/common/0044-osd-ectransactionl-write-and-truncate-keep-the-stripe.patch
+    ./patches/umbrella/0045-osd-ec-optimized-truncate-and-write-in-one-page-rollback.patch
+    ./patches/umbrella/0046-osd-ec-extent-cache-replayed-reads-wait-for-the-invalidating-write.patch
+    ./patches/umbrella/0047-osd-ec-optimized-zero-and-truncate-in-one-op.patch
+    ./patches/umbrella/0048-osd-ec-call-coroutine-keeps-pg-log-versions.patch
+    ./patches/umbrella/0049-osd-ec-coroutine-waiting-ops-keep-their-order.patch
+    ./patches/umbrella/0050-osd-ec-peering-stale-pwlc-after-rollback.patch
+    ./patches/umbrella/0051-osd-pglog-reset-complete-to-on-an-empty-log.patch
+    ./patches/common/0052-mon-log-acks-reach-daemons-on-peons.patch
+    ./patches/umbrella/0053-mds-clear-batch-op-map.patch
+    ./patches/umbrella/0054-mds-cdir-mark-dirty-out-of-order-commits.patch
+    ./patches/umbrella/0055-mds-flock-upgrade-drops-the-shared-lock-entry.patch
+    ./patches/umbrella/0056-client-readdirplus-at-a-dirfrag-hash-boundary.patch
   ];
 
   # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a
-  # failed blink. The same patch files apply to 20.2.5 and 21.2.0; the Python tests are part of them. (The patch that
+  # failed blink. The same patch files apply to 20.2.5 and 21.2.2; the Python tests are part of them. (The patch that
   # reports the physical disks under stacked devices lives in common.nix, ADR 0014.)
   deviceLightPatches = [
     ./patches/common/0013-mgr-device-path-by-devname.patch
@@ -114,16 +125,17 @@ let
 
   # Own cephadm fixes of both tracks (ADR 0015, 0015-0017, 0039): no key in cephadm.log, `upgrade start --limit` applies
   # within a batch, mgr/mon keys rotated only while insecure, the upgrade CPU check takes the level the image declares.
-  # The same files apply to 20.2.5 and 21.2.0; the tests are part of them.
-  cephadmUpgradeFixes = [
+  # 0015 and 0016 are the same files on both tracks; 0017 and 0039 have an Umbrella variant (21.2.1's #73464 changed the
+  # same upgrade.py code), so the list takes the track's folder. The tests are part of them.
+  cephadmUpgradeFixes = track: [
     ./patches/common/0015-cephadm-redact-keys-in-deploy-log.patch
     ./patches/common/0016-cephadm-upgrade-limit-within-batch.patch
-    ./patches/common/0017-cephadm-rotate-mgr-mon-keys-only-if-insecure.patch
-    ./patches/common/0039-cephadm-upgrade-cpu-check-reads-image-label.patch
+    (./patches + "/${track}/0017-cephadm-rotate-mgr-mon-keys-only-if-insecure.patch")
+    (./patches + "/${track}/0039-cephadm-upgrade-cpu-check-reads-image-label.patch")
   ];
 
   # Own mgr fix of both tracks (ADR 0015, 0030): the prometheus module restarts its HTTP engine only when one of its own
-  # settings changed, not on every config notification. The same file applies to 20.2.5 and 21.2.0; the test is part of it.
+  # settings changed, not on every config notification. The same file applies to 20.2.5 and 21.2.2; the test is part of it.
   mgrPrometheusFixes = [
     ./patches/common/0030-mgr-prometheus-restart-engine-only-on-own-settings.patch
   ];
@@ -131,7 +143,7 @@ let
   # The PG-merge race fix of both tracks (ADR 0020), applied after the other lists: 0027 the upstream nopgchange skip in
   # adjust_pgs (5c6e53d3bf, in no release), 0028 (mgr) merges only on stats of the current mapping, 0029 (OSD) backs off a
   # premerge that would wait for backfill. One fix, carried and dropped together; the same files apply to 20.2.5 and
-  # 21.2.0.
+  # 21.2.2.
   mergeRaceFixes = [
     ./patches/common/0027-mgr-skip-nopgchange-pools-in-adjust-pgs.patch
     ./patches/common/0028-mgr-merge-only-on-stats-of-the-current-mapping.patch
@@ -193,7 +205,7 @@ in
               old.patches
               ++ tentacleBackports
               ++ deviceLightPatches
-              ++ cephadmUpgradeFixes
+              ++ cephadmUpgradeFixes "tentacle"
               ++ mgrPrometheusFixes
               ++ dashboardChartFixes
               ++ mergeRaceFixes
@@ -208,14 +220,14 @@ in
     (ceph.overrideScope (
       lib.composeManyExtensions [
         (common { withFuse3 = true; })
-        (cephSource "21.2.0" "sha256-gtPAJgkWG94TDHxBwzxfiztZGFzep355KbveLLxm44U=")
+        (cephSource "21.2.2" "sha256-1U63AKMMreXm337qShrRrKUPP9rEg160442+IWsOYoc=")
         (_final: prev: {
           ceph-src = prev.ceph-src.overrideAttrs (old: {
             patches =
               old.patches
               ++ umbrellaBackports
               ++ deviceLightPatches
-              ++ cephadmUpgradeFixes
+              ++ cephadmUpgradeFixes "umbrella"
               ++ mgrPrometheusFixes
               ++ dashboardChartFixes
               ++ mergeRaceFixes

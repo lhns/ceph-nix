@@ -6,7 +6,7 @@
 # purged, and the MDS aborted. Seen in production during the MDS stage of the 20.2.4 -> 20.2.5 upgrade (2026-11-19).
 # Applies to v20.2.5 unchanged (src/mds/CDir.cc, src/mds/StrayManager.cc). The third commit adds a teuthology test
 # (qa/tasks/cephfs/test_strays.py), which no CI here runs (ADR 0015).
-# Drop when: a 20.2.x release contains it.
+# Drop when: a 20.2.x release contains #73861 (Tentacle) or a 21.2.x release contains its Umbrella backport #73860 (open).
 
 From 4e07a17a170895340485e481719d888f861d011a Mon Sep 17 00:00:00 2001
 From: Venky Shankar <vshankar@redhat.com>

@@ -64,7 +64,7 @@
         };
 
       # A mon, a mgr and three OSDs with a 256-PG pool, prometheus collecting every 5 s and writes in flight; the active
-      # mgr's RSS must not grow (patch 0040: 21.2.0 leaks every erased MgrMapCache entry).
+      # mgr's RSS must not grow (21.2.0 leaked every erased MgrMapCache entry; upstream #73338, in 21.2.1, was patch 0040).
       mgrMapcacheLeak =
         track:
         import ./nix/tests/osd-cluster.nix {
@@ -121,6 +121,21 @@
           driver = ./nix/tests/ec-optimized/driver.py;
           files."workload.py" = ./nix/tests/ec-optimized/workload.py;
         };
+        # One client op with a write and an unaligned truncate on an EC pool without allow_ec_optimizations (patch 0044),
+        # both tracks; the same cases on a replicated pool are the control (jobs of .github/workflows/vm-tests.yml).
+        test-ec-write-truncate = import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self;
+          name = "ec-write-truncate";
+          driver = ./nix/tests/ec-write-truncate/driver.py;
+          files."workload.py" = ./nix/tests/ec-write-truncate/workload.py;
+        };
+        test-ec-write-truncate-umbrella = import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self;
+          track = "umbrella";
+          name = "ec-write-truncate";
+          driver = ./nix/tests/ec-write-truncate/driver.py;
+          files."workload.py" = ./nix/tests/ec-write-truncate/workload.py;
+        };
         # 6 split cycles in the vm-tests matrix (unfixed, 6-8 of 12 cycles asserted, so a run misses it about 0.4 % of
         # the time); 12 on dispatch (`-long`, e.g. after a change to the OSD's split or map code)
         test-pg-split-race = splitRace "tentacle" 6;
@@ -130,6 +145,9 @@
         # crc32c on a CPU without PCLMULQDQ (patch 0038), both tracks (jobs of .github/workflows/vm-tests.yml).
         test-crc32c-no-pclmul = crc32cNoPclmul "tentacle";
         test-crc32c-no-pclmul-umbrella = crc32cNoPclmul "umbrella";
+        # A throttled MDS cache trim must not abort the MDS (patch 0043), Umbrella only (20.2 has no such counter; job of
+        # .github/workflows/vm-tests.yml).
+        test-mds-trim-throttle-umbrella = import ./nix/tests/mds-trim-throttle.nix { inherit pkgs self; };
         # CLS calls on an optimized EC pool must not leak coroutine stacks (patch 0031), Umbrella only (20.2 has no
         # coroutine path); the loop also runs on an EC pool without optimizations as the control.
         test-ec-coroutine-leak-umbrella = import ./nix/tests/osd-cluster.nix {
@@ -140,7 +158,7 @@
           files."workload.py" = ./nix/tests/ec-coroutine-leak/workload.py;
           globalTimeout = 3600;
         };
-        # The active mgr's memory under prometheus collection (patch 0040), both tracks (Tentacle is the control).
+        # The active mgr's memory under prometheus collection (upstream #73338, in 21.2.1), both tracks (Tentacle is the control).
         test-mgr-mapcache-leak = mgrMapcacheLeak "tentacle";
         test-mgr-mapcache-leak-umbrella = mgrMapcacheLeak "umbrella";
         # The host's CLI tools (client.enable), per track; needs the Ceph build like the others, but boots one small VM.

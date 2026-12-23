@@ -1,0 +1,120 @@
+# osd: optimized EC peering, a stale pwlc after a rollback no longer reuses a log version.
+# Upstream: ceph/ceph#74171 (open, approved Umbrella backport of main's #72290; commit 92a0596e18). Tracker:
+# https://tracker.ceph.com/issues/81283. Unchanged.
+# Why: a shard kept a stale partial-write log completion after a rollback and reused a log version: an OSD abort in
+# PGLog::IndexedLog::add, or a shard that was never recovered.
+# Test: none upstream that runs here (teuthology/io_exerciser); the VM tests ec-optimized and ec-coroutine-leak-umbrella exercise the path (regression only).
+# Drop when: a 21.2.x release contains #74171.
+
+From 92a0596e18473728fe330145d21ea3b6481a7a51 Mon Sep 17 00:00:00 2001
+From: Alex Ainscow <aainscow@uk.ibm.com>
+Date: Wed, 30 Sep 2026 23:29:55 +0100
+Subject: [PATCH] osd/PeeringState: cap pwlc at the log head when the primary
+ activates
+
+In an optimized EC pool, a sub-stripe write gives the shards it does not
+touch a partial_writes_last_complete (pwlc) range ending at that write.
+If peering later rolls the write back, a pwlc range that still ends at
+it is stale, and applying it moves a nonprimary shard's last_update and
+log head to a version that no longer exists.
+
+#71579 ("osd: pwlc was able to retain values larger than the
+last_update") trims the pwlc copies the primary holds for divergent
+peers in proc_replica_log, but the primary's own copy is not trimmed.
+The new primary merges each peer's pwlc in update_peer_info() during
+GetInfo, before GetLog has decided the authoritative log, so it keeps a
+range ending at a write that peering then rolls back. proc_master_log()
+would trim it, but does not run when the primary is its own log source.
+activate() then stamps the stale range with a new epoch, making it the
+definitive copy, and sends it to the peers. The nonprimary shards apply
+it and move their last_update and log head to the rolled-back version,
+so the next write to them, which reuses that version number, asserts in
+IndexedLog::add; a shard left with such a last_update can also be picked
+later as the log source and then never be recovered.
+
+The primary's log is authoritative once it activates, so no pwlc range
+may end past its head. activate() now trims pwlc to the head before
+stamping the epoch, which also covers ranges merged after GetLog in
+WaitUpThru and from peers whose log head already matched.
+
+A nonprimary shard keeps its own pwlc too, and update_peer_info()
+applies its own range after merging only the ranges the primary sends.
+When no primary-capable shard of the new interval saw a partial write
+that skipped it, the primary sends no range for it, so the shard applies
+its stale range again right after the primary's MInfoRec has rewound
+its log. update_peer_info() now trims a nonprimary shard's pwlc to the
+primary's last_update before applying it.
+
+The range for its own shard that a replica applies from an MLogRec
+before merging the log is capped at the sender's last_update the same
+way. With the activate() change a primary no longer sends such a range;
+the cap is defensive, for mixed-version clusters during an upgrade where
+the primary still runs older code.
+
+Tested by TestECFailoverWithPeering.RolledBackPeeredWriteLeavesNoStalePwlc
+and RolledBackPeeredWriteLeavesNoStaleReplicaPwlc in the following commit.
+
+Fixes: https://tracker.ceph.com/issues/81283
+Assisted-by: Claude Code
+
+Signed-off-by: Alex Ainscow <aainscow@uk.ibm.com>
+(cherry picked from commit 087606be1ceed52d2d4344bd0d9585de1ee4ebe3)
+
+Conflicts:
+	src/test/osd/TestECFailoverWithPeering.cc
+	The test commit of the original PR (f45dea81b51) is not backported: the test uses set_pool_min_size() from the main test fixture, which umbrella lacks.
+---
+ src/osd/PeeringState.cc | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/src/osd/PeeringState.cc b/src/osd/PeeringState.cc
+index 00fb34ae247e..0210127abb27 100644
+--- a/src/osd/PeeringState.cc
++++ b/src/osd/PeeringState.cc
+@@ -442,7 +442,11 @@ void PeeringState::update_peer_info(const pg_shard_t &from,
+       }
+     }
+   }
+-  // Non-primary shards might need to apply pwlc to update info
++  // Non-primary shards might need to apply pwlc to update info, but never
++  // past the primary's last_update
++  if (!is_primary()) {
++    consider_rollback_pwlc(oinfo.last_update);
++  }
+   if (info.partial_writes_last_complete.contains(pg_whoami.shard)) {
+     apply_pwlc(info.partial_writes_last_complete[pg_whoami.shard], pg_whoami,
+ 	       info, &pg_log);
+@@ -2930,6 +2934,9 @@ void PeeringState::activate(
+   send_notify = false;
+ 
+   if (is_primary()) {
++    // pwlc merged from peers may still cover entries that peering rolled
++    // back
++    consider_rollback_pwlc(pg_log.get_head());
+     // Update the epoch so that pwlc used by the primary during
+     // peering becomes the definitive copy of pwlc
+     info.partial_writes_last_complete_epoch = get_osdmap_epoch();
+@@ -7415,8 +7422,9 @@ boost::statechart::result PeeringState::ReplicaActive::react(const MLogRec& loge
+   MOSDPGLog *msg = logevt.msg.get();
+   ObjectStore::Transaction &t = context<PeeringMachine>().get_cur_transaction();
+   if (msg->info.partial_writes_last_complete.contains(ps->pg_whoami.shard)) {
+-    ps->apply_pwlc(msg->info.partial_writes_last_complete[ps->pg_whoami.shard],
+-		   ps->pg_whoami, ps->info, &ps->pg_log);
++    auto [from, to] = msg->info.partial_writes_last_complete[ps->pg_whoami.shard];
++    ps->apply_pwlc({from, std::min(to, msg->info.last_update)},
++                   ps->pg_whoami, ps->info, &ps->pg_log);
+   }
+   ps->merge_log(t, logevt.msg->info, std::move(logevt.msg->log), logevt.from);
+   ps->update_peer_info(logevt.from, logevt.msg->info);
+@@ -7540,8 +7548,9 @@ boost::statechart::result PeeringState::Stray::react(const MLogRec& logevt)
+     ps->pg_log.reset_backfill();
+   } else {
+     if (msg->info.partial_writes_last_complete.contains(ps->pg_whoami.shard)) {
+-      ps->apply_pwlc(msg->info.partial_writes_last_complete[ps->pg_whoami.shard],
+-		     ps->pg_whoami, ps->info, &ps->pg_log);
++      auto [from, to] = msg->info.partial_writes_last_complete[ps->pg_whoami.shard];
++      ps->apply_pwlc({from, std::min(to, msg->info.last_update)},
++                     ps->pg_whoami, ps->info, &ps->pg_log);
+     }
+     ps->merge_log(t, msg->info, std::move(msg->log), logevt.from);
+     ps->update_peer_info(logevt.from, msg->info);
