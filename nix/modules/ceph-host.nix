@@ -13,11 +13,19 @@
 }:
 let
   cfg = config.services.ceph-host;
+  ports = import ./cephadm-ports.nix { inherit lib; };
 
-  unitsState = "${cfg.stateDir}/systemd-units";
+  stateDir = "/var/lib/ceph-nix";
+  unitsState = "${stateDir}/systemd-units";
   upper = "${unitsState}/upper";
   corePath = lib.makeBinPath [
     pkgs.coreutils
+    pkgs.util-linux
+  ];
+
+  keepPath = lib.makeBinPath [
+    pkgs.coreutils
+    pkgs.gnugrep
     pkgs.util-linux
   ];
 
@@ -64,28 +72,36 @@ let
 
   # switch-to-configuration stops active units whose file is in /etc/systemd/system but not in the new
   # generation, which takes every daemon down through PartOf. X-StopOnRemoval=false prevents that. Our
-  # cephadm (host and image) writes it itself. This is a backstop for units written by an unpatched cephadm,
-  # e.g. by an upstream image during a migration: they get a drop-in, from activation and whenever cephadm
-  # changes the unit directory.
+  # cephadm (host and image) writes it itself, so a unit that has it needs nothing. Backstop for a unit that lacks it,
+  # i.e. one written by an unpatched cephadm (e.g. an upstream image during a migration, or a regression in ours):
+  # it gets a drop-in, from activation and whenever cephadm changes the unit directory, and a warning in the journal,
+  # so the backstop does not hide the cause.
   keepUnits = pkgs.writeShellScript "ceph-host-keep-units" ''
-    PATH=${corePath}
+    PATH=${keepPath}
     for f in ${upper}/ceph*.service ${upper}/ceph*.target; do
       [ -f "$f" ] || continue
+      grep -qx 'X-StopOnRemoval=false' "$f" && continue
       n=$(basename "$f")
       d=/etc/systemd/system/$n.d
       [ -e "$d/90-nixos-keep.conf" ] && continue
       mkdir -p "$d"
       printf '[Unit]\nX-StopOnRemoval=false\n' > "$d/90-nixos-keep.conf"
+      logger -t ceph-host-keep-units -p daemon.warning \
+        "$n lacks X-StopOnRemoval=false (written by an unpatched cephadm); wrote $d/90-nixos-keep.conf"
     done
   '';
 in
 {
   imports = [
     ./cephadm-firewall.nix
+    (lib.mkRemovedOptionModule [ "services" "ceph-host" "stateDir" ] ''
+      The state (the unit directory overlay) is fixed at /var/lib/ceph-nix: nothing needed another place, and a moved
+      directory would orphan the units cephadm wrote there.
+    '')
     (lib.mkRemovedOptionModule [ "services" "ceph-host" "openFirewall" ] ''
       cephadm now opens its daemons' ports itself, through a firewall-cmd shim, to
       services.ceph-host.firewall.clusterSource only (ceph-nix ADR 0021). Declare in networking.firewall what clients
-      outside that source need: mon 3300 and 6789, the 6800-7300 range, NFS 2049. The shim reports the firewalld
+      outside that source need: mon ${ports.show "ceph-mon"}, the ${ports.show "ceph"} range, NFS ${ports.show "nfs"}. The shim reports the firewalld
       services ceph-mon, ceph and nfs as enabled only when the host declares their ports, and warns in the journal
       (tag cephadm-firewall) when cephadm asks for one that is not declared.
     '')
@@ -156,12 +172,6 @@ in
         Load the `rbd` and `ceph` kernel client modules, for hosts that map RBD images or mount
         CephFS. mon, mgr and OSD hosts do not need them.
       '';
-    };
-
-    stateDir = lib.mkOption {
-      type = lib.types.path;
-      default = "/var/lib/ceph-nix";
-      description = "Where the unit directory overlay keeps what cephadm writes.";
     };
   };
 
@@ -235,7 +245,7 @@ in
       "L+ /lib/modules - - - - /run/booted-system/kernel-modules/lib/modules"
       # every cephadm call writes /etc/logrotate.d/cephadm and fails without the directory
       "d /etc/logrotate.d 0755 root root - -"
-      "d ${cfg.stateDir} 0755 root root - -"
+      "d ${stateDir} 0755 root root - -"
       "d ${upper} 0755 root root - -"
     ];
 

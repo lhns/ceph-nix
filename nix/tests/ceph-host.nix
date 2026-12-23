@@ -1075,6 +1075,20 @@ pkgs.testers.runNixOSTest {
                   switch(m)
               wait_healthy(6)
 
+          with subtest("keep-units backstop is idle for our cephadm and warns for a unit without the key"):
+              for m in [node2, node1]:
+                  # every unit our cephadm wrote carries X-StopOnRemoval=false itself: no drop-in, no warning
+                  ok(m, "ls /etc/systemd/system | grep -E '^ceph'")
+                  m.fail("ls -d /etc/systemd/system/ceph*.d/90-nixos-keep.conf")
+                  m.fail("journalctl -b -t ceph-host-keep-units --no-pager | grep .")
+                  # what an unpatched cephadm writes
+                  ok(m, "printf '[Unit]\\nDescription=keep-units probe\\n' > /etc/systemd/system/ceph-keeptest.service")
+                  m.wait_until_succeeds("test -e /etc/systemd/system/ceph-keeptest.service.d/90-nixos-keep.conf", 120)
+                  ok(m, "grep -qx X-StopOnRemoval=false /etc/systemd/system/ceph-keeptest.service.d/90-nixos-keep.conf")
+                  m.wait_until_succeeds(
+                      "journalctl -b -t ceph-host-keep-units --no-pager | grep 'ceph-keeptest.service lacks X-StopOnRemoval=false'", 60)
+                  ok(m, "rm -r /etc/systemd/system/ceph-keeptest.service /etc/systemd/system/ceph-keeptest.service.d")
+
           with subtest("reboot both nodes"):
               unmount_clients()
               node2.shutdown()

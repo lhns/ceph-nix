@@ -69,7 +69,7 @@ message that says what to declare instead). The firewall must use the nftables b
      6800-7300; 2049) are in the host's declared open ports (`allowedTCPPorts`, `allowedTCPPortRanges`), fixed at
      build time. Otherwise it exits 1.
    - `--permanent --add-service S`: for a service whose ports the host does not declare, logs a warning to the
-     journal and stderr (for example "nfs: ports 2049/tcp are not declared; declare them in
+     journal and stderr (for example "nfs: 2049/tcp is not declared; declare it in
      networking.firewall.allowedTCPPorts"), prints `success` and exits 0. The set is not changed and the port stays
      closed. Service ports are Nix policy. It does not fail the deploy because cephadm raises only after the daemon
      has started: that left a stray daemon and a failed placement (CEPHADM_DAEMON_PLACE_FAIL on the retry, "port

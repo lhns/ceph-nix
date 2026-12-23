@@ -8,7 +8,7 @@ The set is `inet nixos-fw cephadm-ports`. Every change runs under a lock, writes
 (read by the next load of the NixOS firewall, which recreates the table) and loads the set in one nft transaction.
 Exit codes of the shim: 0 yes/done, 1 no, 2 call not supported, 3 nft or file error.
 Python 3.9, standard library only. Configuration comes from the environment (set by the Nix wrappers):
-CEPHADM_FIREWALL_NFT, _SERVICES (JSON {service: bool}), _LOGGER; _RUNDIR and _CEPHDIR for tests.
+CEPHADM_FIREWALL_NFT, _SERVICES (JSON {service: bool}), _HINTS (JSON {service: what the host must declare}), _LOGGER; _RUNDIR and _CEPHDIR for tests.
 """
 import fcntl
 import glob
@@ -21,12 +21,6 @@ import tempfile
 TABLE = ("inet", "nixos-fw")
 SET = "cephadm-ports"
 SERVICES = ("ceph-mon", "ceph", "nfs")
-# what a host must declare for each firewalld service of cephadm, as the warning of --add-service names it
-SERVICE_PORTS = {
-    "ceph-mon": "3300/tcp and 6789/tcp are not declared; declare them in networking.firewall.allowedTCPPorts",
-    "ceph": "6800-7300/tcp are not declared; declare them in networking.firewall.allowedTCPPortRanges",
-    "nfs": "ports 2049/tcp are not declared; declare them in networking.firewall.allowedTCPPorts",
-}
 EX_NO, EX_UNSUPPORTED, EX_ERROR = 1, 2, 3
 
 
@@ -107,8 +101,8 @@ def meta_ports(cephdir):
 
 
 class Firewall:
-    def __init__(self, nft, rundir, cephdir, services, log):
-        self.nft, self.rundir, self.cephdir, self.services, self.log = nft, rundir, cephdir, services, log
+    def __init__(self, nft, rundir, cephdir, services, hints, log):
+        self.nft, self.rundir, self.cephdir, self.services, self.hints, self.log = nft, rundir, cephdir, services, hints, log
         self.file = os.path.join(rundir, "ports.nft")
 
     def run_nft(self, args, stdin=None):
@@ -201,7 +195,7 @@ class Firewall:
                 # Not an error: cephadm raises after the daemon has started, which leaves a stray daemon and a failed
                 # placement. The port stays closed and the warning says what to declare.
                 if not self.services.get(arg):
-                    self.log("warning: %s: %s (ceph-nix ADR 0021)" % (arg, SERVICE_PORTS[arg]))
+                    self.log("warning: %s: %s (ceph-nix ADR 0021)" % (arg, self.hints[arg]))
                 print("success")
                 return 0
             if op == "query-port":
@@ -236,6 +230,7 @@ def from_env(env=os.environ):
         env.get("CEPHADM_FIREWALL_RUNDIR", "/run/cephadm-firewall"),
         env.get("CEPHADM_FIREWALL_CEPHDIR", "/var/lib/ceph"),
         json.loads(env.get("CEPHADM_FIREWALL_SERVICES", "{}")),
+        json.loads(env.get("CEPHADM_FIREWALL_HINTS", "{}")),
         make_logger(env.get("CEPHADM_FIREWALL_LOGGER")),
     )
 

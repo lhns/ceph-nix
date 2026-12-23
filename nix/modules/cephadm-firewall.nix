@@ -19,33 +19,10 @@ let
   fw = config.networking.firewall;
   isOpen =
     p: lib.elem p fw.allowedTCPPorts || lib.any (r: r.from <= p && p <= r.to) fw.allowedTCPPortRanges;
-  servicePorts = {
-    ceph-mon = [
-      {
-        from = 3300;
-        to = 3300;
-      }
-      {
-        from = 6789;
-        to = 6789;
-      }
-    ];
-    ceph = [
-      {
-        from = 6800;
-        to = 7300;
-      }
-    ];
-    nfs = [
-      {
-        from = 2049;
-        to = 2049;
-      }
-    ];
-  };
+  ports = import ./cephadm-ports.nix { inherit lib; };
   services = lib.mapAttrs (
     _: ranges: lib.all (r: lib.all isOpen (lib.range r.from r.to)) ranges
-  ) servicePorts;
+  ) ports.servicePorts;
 
   script = ./cephadm-firewall.py;
   wrapper =
@@ -55,6 +32,9 @@ let
       export CEPHADM_FIREWALL_LOGGER=${pkgs.util-linux}/bin/logger
       export CEPHADM_FIREWALL_RUNDIR=${rundir}
       export CEPHADM_FIREWALL_SERVICES='${builtins.toJSON services}'
+      export CEPHADM_FIREWALL_HINTS='${
+        builtins.toJSON (lib.mapAttrs (s: _: ports.undeclared s) ports.servicePorts)
+      }'
       exec ${pkgs.python3}/bin/python3 ${script} ${mode} "$@"
     '';
   shim = wrapper "firewall-cmd" "shim";
@@ -67,7 +47,7 @@ in
     description = ''
       The IPv4 prefix that may connect to the ports cephadm opens (the `cephadm-ports` set): the cluster's own
       network. No default, because it cannot be derived: an interface prefix may be wider than the cluster. Ports that
-      clients outside it need (mon 3300 and 6789, 6800-7300, NFS 2049, ...) are declared in `networking.firewall`.
+      clients outside it need (mon ${ports.show "ceph-mon"}, ${ports.show "ceph"}, NFS ${ports.show "nfs"}, ...) are declared in `networking.firewall`.
     '';
   };
 

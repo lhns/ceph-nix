@@ -25,6 +25,7 @@ def load_script():
 
 mod = load_script()
 SERVICES = {"ceph-mon": True, "ceph": True, "nfs": False}
+HINTS = {"nfs": "2049/tcp is not declared; declare it in networking.firewall.allowedTCPPorts"}
 
 
 class FakeNft:
@@ -64,7 +65,7 @@ class Case(unittest.TestCase):
         self.ceph = os.path.join(self.tmp.name, "ceph")
         self.nft = FakeNft()
         self.logs = []
-        self.fw = mod.Firewall("nft", self.run_dir, self.ceph, SERVICES, self.logs.append)
+        self.fw = mod.Firewall("nft", self.run_dir, self.ceph, SERVICES, HINTS, self.logs.append)
         p = mock.patch.object(mod.Firewall, "run_nft", lambda s, a, i=None: self.nft(a, i))
         p.start()
         self.addCleanup(p.stop)
@@ -209,7 +210,7 @@ class ShimTests(Case):
         self.assertEqual((rc, out), (0, "success"))
         self.assertEqual(
             self.logs, [
-                "warning: nfs: ports 2049/tcp are not declared; declare them in networking.firewall.allowedTCPPorts"
+                "warning: nfs: 2049/tcp is not declared; declare it in networking.firewall.allowedTCPPorts"
                 " (ceph-nix ADR 0021)"
             ]
         )
@@ -274,6 +275,7 @@ class RefillTests(Case):
             "CEPHADM_FIREWALL_RUNDIR": self.run_dir,
             "CEPHADM_FIREWALL_CEPHDIR": self.ceph,
             "CEPHADM_FIREWALL_SERVICES": json.dumps(SERVICES),
+            "CEPHADM_FIREWALL_HINTS": json.dumps(HINTS),
         }
         self.meta("fsid", "mgr.a", {"ports": [9100]})
         with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
