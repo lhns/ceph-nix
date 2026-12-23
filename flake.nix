@@ -64,7 +64,7 @@
         };
 
       # A mon, a mgr and three OSDs with a 256-PG pool, prometheus collecting every 5 s and writes in flight; the active
-      # mgr's RSS must not grow (patch 0040: 21.2.0 leaks every erased MgrMapCache entry).
+      # mgr's RSS must not grow (21.2.0 leaked every erased MgrMapCache entry; upstream #73338, in 21.2.1, was patch 0040).
       mgrMapcacheLeak =
         track:
         import ./nix/tests/osd-cluster.nix {
@@ -158,7 +158,7 @@
           files."workload.py" = ./nix/tests/ec-coroutine-leak/workload.py;
           globalTimeout = 3600;
         };
-        # The active mgr's memory under prometheus collection (patch 0040), both tracks (Tentacle is the control).
+        # The active mgr's memory under prometheus collection (upstream #73338, in 21.2.1), both tracks (Tentacle is the control).
         test-mgr-mapcache-leak = mgrMapcacheLeak "tentacle";
         test-mgr-mapcache-leak-umbrella = mgrMapcacheLeak "umbrella";
         # The host's CLI tools (client.enable), per track; needs the Ceph build like the others, but boots one small VM.

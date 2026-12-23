@@ -1,0 +1,58 @@
+# mds: concurrent EUpdates of one directory committing out of order no longer fail CDir::mark_dirty()'s assert.
+# Upstream: ceph/ceph#71641 (open, approved Umbrella backport of main's #70904; commit a46da5eb49). Tracker:
+# https://tracker.ceph.com/issues/79136. Unchanged.
+# Why: ceph_assert(get_version() < pv) in CDir::mark_dirty() (live in release builds) crashed mds.0 of a single-rank
+# file system.
+# Test: none upstream that runs here; the ceph-host VM test and tests/cephadm.sh run CephFS (regression only).
+# Drop when: a 21.2.x release contains #71641.
+
+From a46da5eb491291e370cb2cf674ed288e47ed0121 Mon Sep 17 00:00:00 2001
+From: Xiubo Li <xiubo.li@clyso.com>
+Date: Tue, 4 Aug 2026 19:54:54 +0800
+Subject: [PATCH] mds: tolerate stale version in CDir::mark_dirty
+
+When multiple mutations project the same directory concurrently,
+their journal commits can complete out of order.  A later
+projection may already have advanced get_version() past the pv
+of an earlier one via pop_and_dirty_projected_fnode().  When
+the earlier mutation eventually applies, CDir::mark_dirty() is
+called with a pv that is no longer greater than get_version(),
+triggering the assertion.
+
+This is harmless: the dir is already dirty at a newer version,
+and the dentry/inode versions are already properly set by their
+own mark_dirty() calls before reaching here.  Replace the
+assertion with a graceful early return.
+
+Fixes: https://tracker.ceph.com/issues/79136
+Signed-off-by: Xiubo Li <xiubo.li@clyso.com>
+(cherry picked from commit fc0f61ca6bae767ab030bbc6e22b304aaad1f31a)
+---
+ src/mds/CDir.cc | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/src/mds/CDir.cc b/src/mds/CDir.cc
+index 8d8e268a9211..d76920f0e447 100644
+--- a/src/mds/CDir.cc
++++ b/src/mds/CDir.cc
+@@ -1447,7 +1447,19 @@ void CDir::mark_dirty(LogSegmentRef const& ls, version_t pv)
+   ceph_assert(is_auth());
+ 
+   if (pv) {
+-    ceph_assert(get_version() < pv);
++    if (unlikely(get_version() >= pv)) {
++      // When multiple mutations project the same directory and
++      // their journal commits complete out of order, a later
++      // projection may already have advanced get_version() past
++      // the pv of an earlier one.  This is harmless: the dir is
++      // already dirty at a newer version, and the dentry/inode
++      // versions are already set by their own mark_dirty before
++      // reaching here.  Skip the stale version mark.
++      dout(10) << __func__ << " version already advanced, "
++               << "get_version()=" << get_version() << " pv=" << pv
++               << " " << *this << dendl;
++      return;
++    }
+     ceph_assert(pv <= projected_version);
+     ceph_assert(!projected_fnode.empty() &&
+ 	        pv <= projected_fnode.front()->version);

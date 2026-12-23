@@ -54,7 +54,7 @@ jobs:
         # About an hour: test-pg-split-race, the _finish_splits abort and its fix (0036); 12 cycles on dispatch:
         # test-pg-split-race-long. About 15 minutes: test-crc32c-no-pclmul, a mon, a mgr and two OSDs on a CPU model
         # without PCLMULQDQ (patch 0038). About 20 minutes: test-mgr-mapcache-leak, the active mgr's RSS under prometheus
-        # collection for 6 minutes (patch 0040). About 10 minutes: test-ec-coroutine-leak-umbrella, 40000 CLS calls on an
+        # collection for 6 minutes (upstream #73338, patch 0040 until 21.2.0). About 10 minutes: test-ec-coroutine-leak-umbrella, 40000 CLS calls on an
         # optimized EC pool, the OSDs' tcmalloc in use must not grow (patch 0031). About 10 minutes:
         # test-mds-trim-throttle-umbrella, `cache drop` on an MDS with a 64-dentry trim threshold must not abort it (patch 0043).
         # About 10 minutes: test-ec-write-truncate, a write and an unaligned truncate in one op on an EC pool (patch 0044),

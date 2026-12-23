@@ -26,7 +26,7 @@ Work in progress. Decisions are in [`docs/adr/`](docs/adr). The ceph-csi counter
   in, with the race window widened by a test hook. `.#test-crc32c-no-pclmul`: a mon, a mgr and two OSDs on qemu's
   default CPU model with SSE 4.2 and AVX2 but no PCLMULQDQ (as a Proxmox VE guest may have it), crc32c on every
   buffer alignment and objects written and read back (patch 0038). `.#test-mgr-mapcache-leak`: a 256-PG pool under writes with
-  prometheus collecting every 5 s; the active mgr's memory must not grow (patch 0040). `.#test-ec-coroutine-leak-umbrella`: 40000 CLS calls on an optimized EC pool (missing and existing
+  prometheus collecting every 5 s; the active mgr's memory must not grow (upstream #73338: patch 0040 until 21.2.0, in 21.2.1). `.#test-ec-coroutine-leak-umbrella`: 40000 CLS calls on an optimized EC pool (missing and existing
   objects) and on a plain EC pool as control; the OSDs' tcmalloc in use must not grow (patch 0031). `.#test-mds-trim-throttle-umbrella`: an MDS with a 64-dentry trim threshold and 3000 files, then `cache drop`; the MDS must stay up and count the throttle (patch 0043). `.#test-ec-write-truncate`: one client op with a write and an unaligned truncate on an EC pool without
   `allow_ec_optimizations`, 14 cases against the expected bytes, with a replicated control (patch 0044).
 - `tests/cephadm.sh`: a cephadm cluster on the image, the functional checks on real mounts.
@@ -174,7 +174,7 @@ Open CAS comes from [lhns/opencas-nix](https://github.com/lhns/opencas-nix): hos
 
 - Tentacle (20.2.x): nixpkgs' Ceph scope with our overrides ([`nix/pkgs/ceph`](nix/pkgs/ceph/default.nix)),
   `.#ceph-image-tentacle` (also `.#ceph-tentacle`).
-- Umbrella (21.2.0): the same scope with the source bumped, `.#ceph-image` (also `.#ceph-image-umbrella`,
+- Umbrella (21.2.2): the same scope with the source bumped, `.#ceph-image` (also `.#ceph-image-umbrella`,
   `.#ceph-umbrella`, `.#test-ceph-cpu-umbrella`, `.#test-ceph-host-umbrella`).
 
 Neither is in cache.nixos.org. A cold from-source build takes about 2 h per track on a GitHub-hosted runner; CI builds each track
@@ -195,22 +195,22 @@ A cluster on upstream's `quay.io/ceph/ceph` moves to this image in two `ceph orc
 1. Upstream v20.2.5 to ours v20.2.5: `ceph orch upgrade start --image ghcr.io/lhns/ceph-nix@sha256:<v20.2.5 digest>`.
    Same version, so only the container changes; wait for `ceph orch upgrade status` to finish and for HEALTH_OK.
    On an older 20.2.x, upgrade to upstream's v20.2.5 first: only the same-version switch is tested.
-2. Ours v20.2.5 to ours v21.2.0: `ceph orch upgrade start --image ghcr.io/lhns/ceph-nix@sha256:<v21.2.0 digest>`,
-   then the NFS grace step below for each NFS cluster. Upstream v20.2.5 to upstream v21.2.0 behaves the same way.
+2. Ours v20.2.5 to ours v21.2.2: `ceph orch upgrade start --image ghcr.io/lhns/ceph-nix@sha256:<v21.2.2 digest>`,
+   then the NFS grace step below for each NFS cluster. Upstream v20.2.5 to upstream v21.2.2 behaves the same way.
 
 Afterwards `ceph versions` shows one version (the old rgw daemon can stay listed for a few minutes) and the
 `AUTH_INSECURE_KEYS_*` warnings that cephadm's Tentacle upgrade leaves may remain until the old-style keys are gone.
-`CEPHADM_STRAY_DAEMON` naming `nfs-ganesha.nfs.<rank>` is expected on 21.2.0, upstream's image included
-(`tests/lib.sh`; [report](docs/upstream-reports.md)).
+`CEPHADM_STRAY_DAEMON` naming `nfs-ganesha.nfs.<rank>` is expected on upstream's 21.2.x images; ours has the fix (patch
+0041; `tests/lib.sh`; [report](docs/upstream-reports.md)).
 
-#### NFS grace step (20.2.5 -> 21.2.0)
+#### NFS grace step (20.2.5 -> 21.2.x)
 
 `ceph orch upgrade` works, but NFS exports stay in their grace period afterwards (opens and reads hang; health stays
 OK). Upstream's images do the same. `tests/upgrade.sh` runs this step on the migration legs (`NFS_STALE_GRACE=1`) and
 fails if the stale key is absent, so the step is required today and CI tells us when it becomes obsolete. Ganesha 5.9
 (Tentacle) is in the grace table under cephadm's nodeid `0`, Ganesha 9.16 (Umbrella) under `node0`: it prepends `node`
 to a numeric nodeid. The 5.9 daemon requests grace under `0` when it stops, and no daemon ever lifts it. Once the nfs
-daemons run 21.2.0, run this in `cephadm shell` for each NFS cluster (`ceph nfs cluster ls`):
+daemons run 21.2.x, run this in `cephadm shell` for each NFS cluster (`ceph nfs cluster ls`):
 
 ```sh
 c=<cluster id>
@@ -222,7 +222,7 @@ for k in $stale; do ganesha-rados-grace --pool .nfs --ns $c start $k; done
 ganesha-rados-grace --pool .nfs --ns $c dump    # within a minute: rec=0, no N
 ```
 
-`rados` removes the old keys because 21.2.0's `ganesha-rados-grace` can't name them: it turns `0` into `node0`, so
+`rados` removes the old keys because 21.2.x's `ganesha-rados-grace` can't name them: it turns `0` into `node0`, so
 `ganesha-rados-grace remove 0` removes the live daemon's key. If you ran that, `ganesha-rados-grace add 0` puts it
 back. Removing a key does not end the grace period by itself. `start` sets need-grace on the live `node<k>` keys,
 and the daemons lift it themselves, which ends the period. Exports, data and the daemons are not touched, and

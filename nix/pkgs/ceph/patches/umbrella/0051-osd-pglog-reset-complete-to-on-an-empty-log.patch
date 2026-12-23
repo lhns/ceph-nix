@@ -1,0 +1,92 @@
+# osd: PGLog reset_complete_to() on an empty log no longer activates a shard as complete with objects missing.
+# Upstream: ceph/ceph#74174 (open, approved Umbrella backport of main's #71525; commit d2e052727b). Tracker:
+# https://tracker.ceph.com/issues/68649. Unchanged.
+# Why: such a shard activated as complete while objects were missing and later crashed with ENOENT in BlueStore on a
+# clone (snapshots). All pool types.
+# Test: none upstream that runs here; the OSD-path VM tests exercise peering (regression only).
+# Drop when: a 21.2.x release contains #74174.
+
+From d2e052727b0216bde72011c575cc343667ea87cf Mon Sep 17 00:00:00 2001
+From: Alex Ainscow <aainscow@uk.ibm.com>
+Date: Thu, 3 Sep 2026 11:41:50 +0100
+Subject: [PATCH] osd/PGLog: lower last_complete in reset_complete_to on an
+ empty log
+
+reset_complete_to() returned early whenever the log was empty and never
+touched last_complete.  Its callers rely on it to do the opposite:
+PeeringState::activate() (via activate_not_complete) and split_into()
+provisionally leave last_complete == last_update and delegate to
+reset_complete_to() the job of pulling it back below the oldest missing
+version.  rewind_divergent_log() does the same - it only clamps
+last_complete down to the new (tail) head and adds the rewound objects to
+missing, expecting the later reset_complete_to() to lower it further.
+
+So when a shard's log was rewound to empty (proc_replica_log discarding
+divergent entries) or a split handed a child an empty log, and the
+missing set was non-empty, last_complete was left equal to last_update.
+pg_info_t::has_missing() is last_complete != last_update, so it reported
+"no missing"; GetMissing's identical-log fast-path then discarded the
+peer's missing set and the primary activated the shard as up to date.  A
+subsequent clone was forwarded to that shard, which no longer had the
+object, and it crashed with ENOENT in BlueStore.
+
+Drop the empty-log early return and let the existing complete_to ==
+log.begin() path handle it: for an empty log begin() == end(), so the
+oldest_need walk is skipped and last_complete is lowered below oldest_need
+just as in the non-empty case.  complete_to is left at end(), which is the
+only valid position for an empty log - the consumers that read
+complete_to == end() as "recovery complete" already special-case an empty
+log.
+
+Assisted-by: Claude:Claude-Opus-4.8
+Assisted-by: IBM Bob
+Signed-off-by: Alex Ainscow <aainscow@uk.ibm.com>
+Fixes: https://tracker.ceph.com/issues/68649
+(cherry picked from commit 00fb37d37755a8b387ec4b465dd1db8ea365c051)
+---
+ src/osd/PGLog.h | 30 +++++++++++++++---------------
+ 1 file changed, 15 insertions(+), 15 deletions(-)
+
+diff --git a/src/osd/PGLog.h b/src/osd/PGLog.h
+index 74f182e06b84..418ab5da1d7e 100644
+--- a/src/osd/PGLog.h
++++ b/src/osd/PGLog.h
+@@ -1002,23 +1002,23 @@ struct PGLog : DoutPrefixProvider {
+   }
+ 
+   void reset_complete_to(pg_info_t *info, bool ec_optimizations_enabled) {
+-    if (log.log.empty()) // caller is split_into()
+-      return;
+     log.complete_to = log.log.begin();
+-    ceph_assert(log.complete_to != log.log.end());
+     auto oldest_need = missing.get_oldest_need();
+-    if (oldest_need != eversion_t()) {
+-      while (log.complete_to->version < oldest_need) {
+-        ++log.complete_to;
+-	// partial writes allow a shard which did not participate in a write to
+-	// have a missing version that is newer that the most recent log entry
+-	if (log.complete_to == log.log.end()) {
+-	  // keep complete_to one entry behind the end of the log to stop
+-	  // code incorrectly using it to deduce that recovery has completed
+-	  --log.complete_to;
+-	  break;
+-	}
+-        ceph_assert(log.complete_to != log.log.end());
++    if (log.complete_to != log.log.end())
++    {
++      if (oldest_need != eversion_t()) {
++        while (log.complete_to->version < oldest_need) {
++          ++log.complete_to;
++          // partial writes allow a shard which did not participate in a write to
++          // have a missing version that is newer that the most recent log entry
++          if (log.complete_to == log.log.end()) {
++            // keep complete_to one entry behind the end of the log to stop
++            // code incorrectly using it to deduce that recovery has completed
++            --log.complete_to;
++            break;
++          }
++          ceph_assert(log.complete_to != log.log.end());
++        }
+       }
+     }
+     if (!info)

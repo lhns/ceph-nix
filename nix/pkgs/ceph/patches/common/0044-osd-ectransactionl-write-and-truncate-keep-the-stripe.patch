@@ -1,0 +1,58 @@
+# osd: legacy EC, a write and a truncate in one op keep the data of the truncated stripe.
+# Upstream: ceph/ceph#74179 (open, approved Umbrella backport of main's #73689, merged 2026-11-21; commit f0128dd4ae),
+# Tentacle backport ceph/ceph#74183 (open, approved, commit 58d2dd028c, the same code hunk). Tracker: https://tracker.ceph.com/issues/82864.
+# Unchanged; the same file applies to 20.2.5 and 21.2.2 (offsets only).
+# Why: ECTransactionL (the path ECSwitch takes for every EC pool without allow_ec_optimizations) set append_after to
+# the start of the stripe a truncate cuts into, so writes in that stripe were treated as appends with no read: the
+# rest of the stripe was written as zeros. Silent data corruption on plain EC pools.
+# Test: the VM test ec-write-truncate (both tracks): 14 write/truncate cases in one op on an EC 2+2 pool, 6 lose data
+# without the patch; a replicated pool runs the same cases as control.
+# Drop when: a release of the track contains #74179 (Umbrella) or #74183 (Tentacle).
+
+From f0128dd4ae3354d25070203fedcc38d07b0e45a9 Mon Sep 17 00:00:00 2001
+From: Matty Williams <Matty.Williams@ibm.com>
+Date: Mon, 9 Nov 2026 16:20:38 +0000
+Subject: [PATCH] osd: Fix data corruption in ECTransactionL with
+ write+truncate
+
+When a client I/O request contains both a write and a truncate, the
+incorrect calculation of append_after (using logical_to_prev_stripe_offset
+instead of the stripe-aligned new_size) caused writes to be treated as
+appends, overwriting existing data with zeros and destroying previously
+written data in the stripe.
+
+Fixes: https://tracker.ceph.com/issues/82864
+Signed-off-by: Matty Williams <Matty.Williams@ibm.com>
+Assisted-by: Claude Sonnet 4.5
+(cherry picked from commit 0034d4f1d937936101a5265c986dedaca91e07c7)
+---
+ src/osd/ECTransactionL.cc | 16 +++++-----------
+ 1 file changed, 5 insertions(+), 11 deletions(-)
+
+diff --git a/src/osd/ECTransactionL.cc b/src/osd/ECTransactionL.cc
+index 5e8170d5fa12..c0129892d301 100644
+--- a/src/osd/ECTransactionL.cc
++++ b/src/osd/ECTransactionL.cc
+@@ -411,17 +411,11 @@ void ECTransactionL::generate_transactions(
+ 	ldpp_dout(dpp, 20) << "generate_transactions: new_size truncate down "
+ 			   << new_size << dendl;
+ 	if (new_size != op.truncate->first) { // 0 the unaligned part
+-	  bufferlist bl;
+-	  bl.append_zero(new_size - op.truncate->first);
+-	  to_write.insert(
+-	    op.truncate->first,
+-	    bl.length(),
+-	    bl);
+-	  append_after = sinfo.logical_to_prev_stripe_offset(
+-	    op.truncate->first);
+-	} else {
+-	  append_after = new_size;
+-	}
++          bufferlist bl;
++          bl.append_zero(new_size - op.truncate->first);
++          to_write.insert(op.truncate->first, bl.length(), bl);
++        }
++        append_after = new_size;
+ 	to_write.erase(
+ 	  new_size,
+ 	  std::numeric_limits<uint64_t>::max() - new_size);
