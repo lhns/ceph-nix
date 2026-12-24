@@ -1,0 +1,35 @@
+# rocksdb (bundled): db/blob/blob_file_meta.h and include/rocksdb/trace_record.h include <cstdint>, which they use for
+# uint64_t.
+# Own patch, not in official Ceph; Umbrella's rocksdb fork has the includes, so Tentacle only. No upstream PR found for
+# 20.2.x (2026-12).
+# Why: the two headers use uint64_t without <cstdint>; with the GCC of nixpkgs 26.05 (15), which no longer pulls it in
+# through other standard headers, 20.2.5's bundled rocksdb fails to compile (db/blob/*, trace_replay/trace_record*.cc).
+# This replaces the `-includecstdint` CXX flag that common.nix forced on the whole build until now. Checked against
+# every source file of rocksdb's CMakeLists.txt with GCC 15: these two headers are the only ones that need it.
+# Test: the build; no unit test.
+# Drop when: a 20.2.x release has the includes.
+
+diff --git a/src/rocksdb/db/blob/blob_file_meta.h b/src/rocksdb/db/blob/blob_file_meta.h
+index d7c8a12..2e47726 100644
+--- a/src/rocksdb/db/blob/blob_file_meta.h
++++ b/src/rocksdb/db/blob/blob_file_meta.h
+@@ -6,6 +6,7 @@
+ #pragma once
+ 
+ #include <cassert>
++#include <cstdint>
+ #include <iosfwd>
+ #include <memory>
+ #include <string>
+diff --git a/src/rocksdb/include/rocksdb/trace_record.h b/src/rocksdb/include/rocksdb/trace_record.h
+index c00f5ca..9551ad5 100644
+--- a/src/rocksdb/include/rocksdb/trace_record.h
++++ b/src/rocksdb/include/rocksdb/trace_record.h
+@@ -5,6 +5,7 @@
+ 
+ #pragma once
+ 
++#include <cstdint>
+ #include <memory>
+ #include <string>
+ #include <vector>
