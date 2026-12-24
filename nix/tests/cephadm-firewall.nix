@@ -332,7 +332,7 @@ pkgs.testers.runNixOSTest {
         assert rc == 0, out  # the deploy goes on: cephadm would raise only after the daemon has started
         assert live(nonfs) == before == [], (before, live(nonfs))
         journal = nonfs.succeed("journalctl -t cephadm-firewall -o cat")
-        assert "warning: nfs: ports 2049/tcp are not declared; declare them in networking.firewall.allowedTCPPorts (ceph-nix ADR 0021)" in journal, journal
+        assert "warning: nfs: 2049/tcp is not declared; declare it in networking.firewall.allowedTCPPorts (ceph-nix ADR 0021)" in journal, journal
 
     with subtest("unknown calls exit non-zero"):
         for argv in (
