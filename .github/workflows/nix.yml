@@ -76,3 +76,21 @@ jobs:
           ref: ${{ needs.format.outputs.sha || github.sha }}
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
       - run: nix build -L --no-link ".#checks.x86_64-linux.cephadm-pytest-${{ matrix.track }}"
+
+  # Every patch of a track applies to its tarball with `patch --fuzz=0` (ADR 0015); source and patches only, no Ceph build.
+  # `nix flake check` above runs the same checks too.
+  patches-no-fuzz:
+    needs: format
+    if: ${{ !cancelled() && (needs.format.result == 'success' || needs.format.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        track: [tentacle, umbrella]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.format.outputs.sha || github.sha }}
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - run: nix build -L --no-link ".#checks.x86_64-linux.patches-no-fuzz-${{ matrix.track }}"

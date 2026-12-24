@@ -230,6 +230,21 @@
           ceph = self.packages.${system}.ceph-umbrella;
           track = "umbrella";
         };
+        # Every patch of a track (nixpkgs', common.nix's and ours) applies to its tarball with `patch --fuzz=0` (ADR 0015).
+        # The same applyPatches as the build's `ceph.src` with the flag, so the build's source keeps its store path: a
+        # patch that needs fuzz, or a release bump that brings it, fails here and not silently in the build.
+        patches-no-fuzz-tentacle = self.packages.${system}.ceph-tentacle.src.overrideAttrs {
+          patchFlags = [
+            "-p1"
+            "--fuzz=0"
+          ];
+        };
+        patches-no-fuzz-umbrella = self.packages.${system}.ceph-umbrella.src.overrideAttrs {
+          patchFlags = [
+            "-p1"
+            "--fuzz=0"
+          ];
+        };
         # The firewall-cmd shim of the ceph-host module (ADR 0021): unit tests with nft faked, and VM tests that drive
         # each track's real cephadmlib against it on the NixOS firewall (a download of the Ceph source, no Ceph build).
         cephadm-firewall-shim =
