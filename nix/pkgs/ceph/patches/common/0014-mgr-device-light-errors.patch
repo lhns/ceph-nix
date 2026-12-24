@@ -3,8 +3,10 @@
 # DEVICE_IDENT_ON. light_off's try/except could never fire, so a failed `off` cleared the set while the light kept
 # running (its `--force` comment describes the intended behaviour). The DEVICE_FAULT_ON detail listed self.ident.
 # Now: both raise the blink's error; a failed `on` leaves the set as it was (unless it was on before); a failed `off`
-# keeps the device listed, and `--force` clears it and still raises. light_on without a location is ENOENT (the
-# `is None` check was dead). cephadm's blink_device_light puts the command's stderr in its error.
+# keeps the device listed, and `--force` clears it and still raises. A device without a known location is ENOENT for
+# `on` and for `off` without `--force` (both had an `is None` check that could never fire: the lookup returns a list);
+# `off --force` still clears a lit device that has vanished. cephadm's blink_device_light puts the command's stderr in
+# its error.
 # Own patch, not upstream: same code in v20.2.5, v21.2.0 and main; no PR or tracker issue yet (docs/upstream-reports.md,
 # item 2). New tests: src/pybind/mgr/orchestrator/tests/test_device_light.py and
 # src/pybind/mgr/cephadm/tests/test_device_light.py, run by cephadm-pytest; without this patch the failure tests fail.
@@ -32,7 +34,7 @@ index 2063e85..c9eb445 100644
              return "Set %s light for %s:%s %s" % (
 diff --git a/src/pybind/mgr/cephadm/tests/test_device_light.py b/src/pybind/mgr/cephadm/tests/test_device_light.py
 new file mode 100644
-index 0000000..8da2a6f
+index 0000000..9f775fb
 --- /dev/null
 +++ b/src/pybind/mgr/cephadm/tests/test_device_light.py
 @@ -0,0 +1,32 @@
@@ -69,7 +71,7 @@ index 0000000..8da2a6f
 +            assert len(str(e.value).strip().splitlines()) == 1  # no stderr line
 +            _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
 diff --git a/src/pybind/mgr/orchestrator/module.py b/src/pybind/mgr/orchestrator/module.py
-index f64d24f..dc58417 100644
+index f64d24f..4e73d4c 100644
 --- a/src/pybind/mgr/orchestrator/module.py
 +++ b/src/pybind/mgr/orchestrator/module.py
 @@ -401,7 +401,7 @@ class OrchestratorCli(OrchestratorClientMixin, MgrModule):
@@ -81,7 +83,7 @@ index f64d24f..dc58417 100644
              }
          self.set_health_checks(h)
  
-@@ -423,15 +423,24 @@ class OrchestratorCli(OrchestratorClientMixin, MgrModule):
+@@ -423,32 +423,42 @@ class OrchestratorCli(OrchestratorClientMixin, MgrModule):
          # type: (str, str) -> HandleCommandResult
          assert fault_ident in ("fault", "ident")
          locs = self._get_device_locations(devid)
@@ -110,7 +112,13 @@ index f64d24f..dc58417 100644
  
      def light_off(self, fault_ident, devid, force):
          # type: (str, str, bool) -> HandleCommandResult
-@@ -442,13 +451,13 @@ class OrchestratorCli(OrchestratorClientMixin, MgrModule):
+         assert fault_ident in ("fault", "ident")
+         locs = self._get_device_locations(devid)
+-        if locs is None:
+-            return HandleCommandResult(stderr='device {} not found'.format(devid),
++        if not locs and not force:
++            # --force still clears a lit device that is no longer known
++            return HandleCommandResult(stderr='device {} has no known location'.format(devid),
                                         retval=-errno.ENOENT)
  
          try:
@@ -128,10 +136,10 @@ index f64d24f..dc58417 100644
              # There are several reasons the try: block might fail:
 diff --git a/src/pybind/mgr/orchestrator/tests/test_device_light.py b/src/pybind/mgr/orchestrator/tests/test_device_light.py
 new file mode 100644
-index 0000000..23c39a8
+index 0000000..4731ec9
 --- /dev/null
 +++ b/src/pybind/mgr/orchestrator/tests/test_device_light.py
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,121 @@
 +# Tests of `ceph device light on|off` (OrchestratorCli.light_on / light_off): a failed blink must fail the command and
 +# leave the set of lit devices and the health checks telling the truth.
 +from unittest import mock
@@ -200,6 +208,26 @@ index 0000000..23c39a8
 +    assert r.retval != 0
 +    assert 'no known location' in r.stderr
 +    cli.blink_device_light.assert_not_called()
++    assert cli.ident == set()
++
++
++def test_light_off_without_location(cli):
++    cli.get = mock.Mock(return_value={'devices': []})
++    cli.ident = {DEVID}
++    cli.blink_device_light = mock.Mock()
++    r = cli.light_off('ident', DEVID, False)
++    assert r.retval != 0
++    assert 'no known location' in r.stderr
++    cli.blink_device_light.assert_not_called()
++    assert cli.ident == {DEVID}
++
++
++def test_light_off_force_without_location_clears(cli):
++    cli.get = mock.Mock(return_value={'devices': []})
++    cli.ident = {DEVID}
++    cli.blink_device_light = mock.Mock(return_value=_ok(''))
++    r = cli.light_off('ident', DEVID, True)
++    assert r.retval == 0
 +    assert cli.ident == set()
 +
 +
