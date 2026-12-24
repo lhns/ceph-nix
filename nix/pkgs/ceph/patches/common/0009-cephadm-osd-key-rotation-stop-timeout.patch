@@ -1,46 +1,69 @@
-# cephadm: stop the OSD with a 120 s timeout before its key is rotated in the bluestore label.
+# cephadm: stop the OSD properly before its key is rotated in the bluestore label, and fail if it does not stop or the
+# label is not written.
 # Own patch, not in official Ceph; no upstream fix or PR found (2026-12). Applies after 0004 (same function).
-# Why: OSD.rotate_osd_lv_keyring() stops the container with the engine default (10 s), then rewrites the label of the device.
-# An OSD that needs longer to exit is SIGKILLed mid-flush and the label write races with it.
-# Change: `stop -t 120` via the constant OSD_STOP_TIMEOUT.
-# Test: tests/test_osd_key_rotation.py (new, src/cephadm) asserts the stop command; fails without the patch
-# (cephadm-pytest job, ADR 0015).
+# Why: OSD.rotate_osd_lv_keyring() stopped the container with the engine (`podman stop`, default 10 s) behind systemd's
+# back, then rewrote the label of the device. An OSD that needs longer to exit was SIGKILLed mid-flush and the label
+# write raced with it; systemd also saw the daemon exit and could restart it (Restart=on-failure) during the rewrite;
+# a failed stop was ignored; and when ceph-bluestore-tool failed on every retry the function went on (its final
+# `raise` is unreachable) and started the OSD as if the key had been rotated.
+# Change: `podman stop -t 120` first (the unit's own ExecStop gives the OSD only 30 s on 20.x, the service's
+# termination_grace_period_seconds on 21.x, and KillMode=none leaves it at that), then `systemctl stop <unit>`, so
+# systemd knows the daemon is stopped; stopping a unit that waits for its restart cancels the restart, and
+# ExecStop finds no container. A failed `systemctl stop` or a label write that failed after its retries raises, and the
+# message says that the new key is already in the keyring file and the mon, that the label still has the old one, and
+# how to finish by hand. A rotation for a daemon whose unit is not loaded therefore fails.
+# Restart: upstream's function already ends with `systemctl reset-failed` and `systemctl start` of the unit, on every
+# path (deploy, redeploy, and reconfig, where nothing else starts it); that stays, but not after a failed rotation:
+# starting the OSD then would prime its keyring from the old label. On deploy and redeploy deploy_daemon_units() stops
+# and starts the unit again afterwards.
+# Test: tests/test_osd_key_rotation.py (new, src/cephadm) asserts the order engine stop, unit stop, label write, unit
+# start, and that a failed stop or a failed label write raises with the key state and starts nothing; fails without the
+# patch (cephadm-pytest job, ADR 0015).
 # Drop when: a 20.2.x release has an equivalent fix (check rotate_osd_lv_keyring).
 
-From 8e088faf49895ab6bf0b5d3f513877bc7c3ae4dd Mon Sep 17 00:00:00 2001
-From: ceph-nix <ceph-nix@users.noreply.github.com>
-Date: Wed, 2 Dec 2026 13:30:59 +0100
-Subject: [PATCH] cephadm: give the OSD time to stop before rotating its key in
- the bluestore label
-
-rotate_osd_lv_keyring() stops the OSD with the engine's default timeout
-(10 s) and then writes the new key into the device label. An OSD that needs
-longer to exit cleanly is SIGKILLed mid-flush, and the label write races with
-it. Wait up to 120 s for the stop.
----
- src/cephadm/cephadmlib/daemons/ceph.py     | 13 +++++++-
- src/cephadm/tests/test_osd_key_rotation.py | 37 ++++++++++++++++++++++
- 2 files changed, 49 insertions(+), 1 deletion(-)
- create mode 100644 src/cephadm/tests/test_osd_key_rotation.py
-
 diff --git a/src/cephadm/cephadmlib/daemons/ceph.py b/src/cephadm/cephadmlib/daemons/ceph.py
-index 351a640..ac25b59 100644
+index 351a640..fdc7557 100644
 --- a/src/cephadm/cephadmlib/daemons/ceph.py
 +++ b/src/cephadm/cephadmlib/daemons/ceph.py
 @@ -39,6 +39,11 @@ from ..net_utils import get_hostname, get_ip_addresses
  
  logger = logging.getLogger()
  
-+# Seconds the engine waits for an OSD to exit on SIGTERM before it SIGKILLs it.
-+# The default (10) can kill an OSD that is still flushing, and the bluestore
-+# label must not be rewritten under a daemon that is still running.
++# Seconds the container engine waits for an OSD to exit on SIGTERM before it
++# SIGKILLs it, when its key is rotated in the bluestore label. The unit's own
++# ExecStop gives it only 30 s (20.x) or the service's grace period (21.x).
 +OSD_STOP_TIMEOUT = '120'
 +
  
  @register_daemon_form
  class Ceph(ContainerDaemonForm):
-@@ -404,7 +409,13 @@ class OSD(Ceph):
+@@ -291,6 +296,18 @@ class OSD(Ceph):
+     def osd_fsid(self) -> Optional[str]:
+         return self._osd_fsid
+ 
++    def _label_key_state(self, keyring_path: str, dev_path: str) -> str:
++        return (
++            f'The new key of osd.{self.identity.daemon_id} is already in {keyring_path} '
++            '(and in the mon, as the active or the pending key); the bluestore '
++            f'label of {dev_path} still has the old key, and the OSD primes its '
++            'keyring from the label when it starts. Stop the OSD, then set the '
++            'label by hand: ceph-bluestore-tool --dev <device> set-label-key '
++            f'-k osd_key -v <key from {keyring_path}> (open an encrypted device '
++            'first), and start it; or run `ceph orch daemon redeploy '
++            f'osd.{self.identity.daemon_id}` once it stops.'
++        )
++
+     def rotate_osd_lv_keyring(
+         self, ctx: CephadmContext, keyring_path: str
+     ) -> None:
+@@ -402,11 +419,37 @@ class OSD(Ceph):
+         logger.info(
+             f'Stopping osd.{self.identity.daemon_id} to update osd_key bluestore label'
          )
++        # First the engine with a long timeout: the unit's ExecStop would give
++        # the OSD only 30 s (20.x) or the service's grace period (21.x) before
++        # `podman stop` SIGKILLs it, and KillMode=none leaves it at that. The
++        # result is ignored: a container that does not exist is stopped.
          call(
              ctx,
 -            [ctx.container_engine.path, 'stop', self.identity.container_name],
@@ -51,15 +74,65 @@ index 351a640..ac25b59 100644
 +                OSD_STOP_TIMEOUT,
 +                self.identity.container_name,
 +            ],
++            verbosity=CallVerbosity.QUIET_UNLESS_ERROR,
++        )
++        # Then the unit, so that systemd knows the daemon is stopped and does
++        # not restart it (Restart=on-failure, RestartSec=10s) under the label
++        # write: stopping a unit that waits for its restart cancels it, and
++        # ExecStop finds no container to stop.
++        out, err, ret = call(
++            ctx,
++            ['systemctl', 'stop', self.identity.unit_name],
              verbosity=CallVerbosity.QUIET_UNLESS_ERROR,
          )
++        if ret:
++            raise Error(
++                f'Failed to stop osd.{self.identity.daemon_id}, the bluestore label was not changed\n'
++                f'Out:{out}\n'
++                f'Err:{err}\n'
++                + self._label_key_state(keyring_path, dev_path)
++            )
  
+         if encrypted:
+             dev_path = f'/dev/mapper/tmp_open_osd_{self._osd_fsid}'
+@@ -473,6 +516,7 @@ echo "$DM_CRYPT_KEY" | cryptsetup luksOpen $LV_PATH $DEV_NAME
+         )
+         # The OSD may take some time to shutdown fully and make the device
+         # available for the key rotation
++        rotated = False
+         for i in [2, 5, 10, 30, 0]:
+             if not i:
+                 break
+@@ -496,6 +540,7 @@ echo "$DM_CRYPT_KEY" | cryptsetup luksOpen $LV_PATH $DEV_NAME
+                 logger.info(
+                     f'Successfully rotated osd.{self.identity.daemon_id} keyring'
+                 )
++                rotated = True
+                 break
+ 
+         if encrypted:
+@@ -524,6 +569,15 @@ echo "$DM_CRYPT_KEY" | cryptsetup luksOpen $LV_PATH $DEV_NAME
+                     f'Err:{err}'
+                 )
+ 
++        if not rotated:
++            # the retries above ended without a label write (the final `raise`
++            # in the loop can never run): do not start the OSD as if it had
++            raise Error(
++                f'Failed to rotate the key of osd.{self.identity.daemon_id} in its bluestore label '
++                'with ceph-bluestore-tool; the OSD stays stopped\n'
++                + self._label_key_state(keyring_path, dev_path)
++            )
++
+         call(
+             ctx,
+             ['systemctl', 'reset-failed', self.identity.unit_name],
 diff --git a/src/cephadm/tests/test_osd_key_rotation.py b/src/cephadm/tests/test_osd_key_rotation.py
 new file mode 100644
-index 0000000..657177f
+index 0000000..4b8b7e3
 --- /dev/null
 +++ b/src/cephadm/tests/test_osd_key_rotation.py
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,80 @@
 +import json
 +from unittest import mock
 +
@@ -68,12 +141,14 @@ index 0000000..657177f
 +from cephadmlib.daemon_identity import DaemonIdentity
 +from cephadmlib.daemons import ceph as ceph_mod
 +from cephadmlib.daemons.ceph import OSD
++from cephadmlib.exceptions import Error
 +
 +FSID = 'b01dbeef-701d-9abe-0000-e1e5a47004a7'
 +KEYRING = '[osd.4]\n\tkey = AQAb9J9qhylHBBAAb6cTQ0KqWZMCI/6ray1Umg==\n'
 +
 +
-+def test_rotate_osd_lv_keyring_stops_osd_with_long_timeout():
++def _rotate(stop_rc=0, tool_rc=0):
++    """Run rotate_osd_lv_keyring() with every call faked; return (osd, commands, error or None)."""
 +    lvm_list = {'4': [{'type': 'block', 'lv_path': '/dev/vg/lv', 'tags': {}}]}
 +    calls = []
 +
@@ -81,22 +156,60 @@ index 0000000..657177f
 +        calls.append(cmd)
 +        if 'ceph-volume' in cmd:
 +            return json.dumps(lvm_list), '', 0
++        if cmd[:2] == ['systemctl', 'stop']:
++            return '', 'Unit not loaded' if stop_rc else '', stop_rc
++        if 'ceph-bluestore-tool' in cmd:
++            return '', 'device busy' if tool_rc else '', tool_rc
 +        return '', '', 0
 +
++    error = None
 +    with with_cephadm_ctx([]) as ctx:
 +        ctx.container_engine = mock_podman()
 +        ctx.fsid = FSID
 +        ctx.image = 'quay.io/ceph/ceph:latest'
 +        osd = OSD(ctx, DaemonIdentity(FSID, 'osd', '4'), osd_fsid='x')
 +        with mock.patch.object(ceph_mod, 'call', fake_call), \
++                mock.patch.object(ceph_mod.time, 'sleep'), \
 +                mock.patch.object(ceph_mod, 'read_file', return_value=KEYRING), \
 +                mock.patch.object(ceph_mod, 'get_ceph_mounts_for_type', return_value={}):
-+            osd.rotate_osd_lv_keyring(ctx, '/var/lib/ceph/osd.4/keyring')
++            try:
++                osd.rotate_osd_lv_keyring(ctx, '/var/lib/ceph/osd.4/keyring')
++            except Error as e:
++                error = e
++    return osd, calls, error
 +
-+    stops = [c for c in calls if c[:2] == ['/usr/bin/podman', 'stop']]
-+    assert stops == [
-+        ['/usr/bin/podman', 'stop', '-t', '120', osd.identity.container_name]
-+    ]
--- 
-2.45.1.windows.1
-
++
++def _index(calls, prefix):
++    return next(i for i, c in enumerate(calls) if c[:len(prefix)] == prefix)
++
++
++def test_rotate_osd_lv_keyring_stops_gracefully_then_the_unit_then_starts_it():
++    osd, calls, error = _rotate()
++    assert error is None
++    engine_stop = ['/usr/bin/podman', 'stop', '-t', '120', osd.identity.container_name]
++    unit_stop = ['systemctl', 'stop', osd.identity.unit_name]
++    unit_start = ['systemctl', 'start', osd.identity.unit_name]
++    tool = next(i for i, c in enumerate(calls) if 'ceph-bluestore-tool' in c)
++    # 120 s for the OSD to exit, then systemd learns it is stopped, then the label, then it runs again
++    assert calls.index(engine_stop) < calls.index(unit_stop) < tool < calls.index(unit_start)
++    assert calls[-1] == unit_start
++
++
++def test_rotate_osd_lv_keyring_fails_when_the_unit_does_not_stop():
++    osd, calls, error = _rotate(stop_rc=5)
++    assert error is not None and 'label was not changed' in str(error)
++    # the message says where the new key is and how to finish by hand
++    assert 'already in /var/lib/ceph/osd.4/keyring' in str(error)
++    assert 'set-label-key' in str(error) and '/dev/vg/lv' in str(error)
++    # the label is not touched while the OSD may still run, and nothing starts it
++    assert not any('ceph-bluestore-tool' in c for c in calls)
++    assert ['systemctl', 'start', osd.identity.unit_name] not in calls
++
++
++def test_rotate_osd_lv_keyring_fails_when_the_label_is_not_written():
++    osd, calls, error = _rotate(tool_rc=1)
++    assert error is not None and 'bluestore label' in str(error)
++    assert 'already in /var/lib/ceph/osd.4/keyring' in str(error)
++    assert sum('ceph-bluestore-tool' in c for c in calls) == 4  # the retries
++    # not started as if the key had been rotated
++    assert ['systemctl', 'start', osd.identity.unit_name] not in calls

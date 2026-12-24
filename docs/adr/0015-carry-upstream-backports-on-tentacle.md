@@ -62,8 +62,8 @@ test of ours in each of 0006-0011, 0014-0017, 0024, 0030 and 0039 (run by `cepha
 | --- | --- | --- |
 | `0006-cephadm-mgmt-gateway-nginx-temp-paths` | none found | the nginx workers cannot write `/var/lib/nginx/tmp`, so every request body over 16 KB fails with 500; temp paths moved to `/tmp` |
 | `0007-cephadm-mgmt-gateway-open-internal-port` | none; the default 443/80 overlaps tracker 74015 / PR #66450 | the internal mTLS port 29443 and, without `port:`, 443/80 were not opened in the firewall |
-| `0008-cephadm-mgmt-gateway-dashboard-upstream-retry` | none; related tracker 81766 | `max_fails=0` on the dashboard upstreams, `non_idempotent` retries and `proxy_read_timeout 300s`: 502 after an mgr failover, slow dashboard calls cut at 60 s |
-| `0009-cephadm-osd-key-rotation-stop-timeout` | none | the OSD is stopped with `-t 120` before its bluestore label is rewritten (default 10 s kills it) |
+| `0008-cephadm-mgmt-gateway-dashboard-upstream-retry` | none; related tracker 81766 | `max_fails=0` on the dashboard upstreams, `proxy_next_upstream error http_503 non_idempotent` (a POST is retried only after a connection error or a standby's 503, not after a timeout or a 5xx of the active mgr), `proxy_connect_timeout 5s` (a dead mgr host answers 504 after 5 s, not 60 s) and `proxy_read_timeout 300s`: 502 after an mgr failover, slow dashboard calls cut at 60 s |
+| `0009-cephadm-osd-key-rotation-stop-timeout` | none | the OSD was stopped with `podman stop` (10 s, behind systemd's back) before its bluestore label is rewritten; now `podman stop -t 120`, then `systemctl stop` of its unit so that systemd does not restart it. A failed stop or label write fails the rotation, with the key state and the manual fix in the message (a failed label write used to be ignored and the OSD started) |
 | `0010-mgr-crash-post-nonempty-input` | none | `ceph crash post` without or with an empty `-i` file: `CLICheckNonemptyFileInput` like the other commands |
 | `0011-cephadm-nfs-fence-removes-rgw-key` | none | fencing an old NFS daemon left its `client.nfs.<id>-rgw` key behind |
 | `0012-exporter-skip-only-mgr-daemon-sockets` | none (not in official Ceph; same code in reef, squid, main); report drafted, not filed | ceph-exporter skips every admin socket whose name contains `mgr`, so on hosts named `ceph-mgr-01..03` it exports no mon/MDS/RGW counters; now only mgr daemons' sockets are skipped. C++ unit test (`Exporter.UpdateSocketsNameContainsMgr`), not built in CI (`WITH_TESTS=false`) |
@@ -90,7 +90,7 @@ Umbrella (21.2.2), per patch:
 | 0005 | yes | applies, not in 21.2.2; upstream's Umbrella backport is #73860 (open, approved), the drop condition on this track |
 | 0006, 0008, 0011 | yes, variants | the bugs are in 21.2.2's templates and `fence()`; the tests live in `tests/services/test_mgmt_gateway.py` and `test_nfs.py`. 0011's test is appended at the end of `test_nfs.py`, whose last test changed in 21.2.1 (regenerated, same test) |
 | 0007 | yes, variant | 21.2.2 opens only the external port (default 443, also without ssl where nginx listens on 80). Same `get_port_start()` as Tentacle; the variant updates 21.2.2's own expectations in `tests/services/test_mgmt_gateway.py` (`tcp_ports`/`ports` of the render tests and of the default-port test) to `[external, 29443]` |
-| 0009 | yes | applies (offset only); the 10 s stop is in 21.2.2 |
+| 0009 | yes | applies (offset only); the engine stop is in 21.2.2 |
 | 0010 | yes | `do_post` has no input check in 21.2.2; the decorator hunk is a one-line replacement so it applies to both |
 | 0012 | yes | the `mgr` substring check is in 21.2.2's exporter; the include hunk is a one-line replacement so it applies to both |
 | 0013, 0014 | yes | the mgr code is the same in 21.2.2 (offsets only); both apply unchanged to both tracks (ADR 0017) |
