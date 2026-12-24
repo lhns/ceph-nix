@@ -6,7 +6,8 @@
 # while one OSD is restarted, another comes back in right before the split to 256, snapshots on a side pool add
 # epochs and the previous pool is deleted. Merge cycles: a 64-PG pool with objects goes to 8 by the mgr while the
 # delayed OSD is marked in and out. The OSD coming in runs with the hook osd_debug_shard_map_advance_delay (`delay`
-# seconds) and its in-memory log at 20 (dumped with an abort); 0036's line ("priming split child") is at level 1.
+# seconds; it exists only in the `-split-hook` Ceph build, shard-map-advance-delay.patch, ADR 0022) and its in-memory
+# log at 20 (dumped with an abort); 0036's line ("priming split child") is at level 1.
 # Fails on any OSD assert; on a liveness failure after a cycle (pool not clean in time, blocked ops on the delayed
 # OSD, slow ops, objects not read back: a primed slot whose split never comes parks its ops); and, with a delay, if
 # the fix never primed a child in the window. Merge cycles report the creates of their pool's PGs inside a window.

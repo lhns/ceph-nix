@@ -1,15 +1,21 @@
 name: ceph-build
 description: >-
-  Makes .#ceph-<track> available in the Nix store without rebuilding it when the same derivation was built before
-  (ADR 0011). Run after Nix is installed, in a checkout.
+  Makes .#ceph-<track> (or the flake package named by `package`) available in the Nix store without rebuilding it when
+  the same derivation was built before (ADR 0011). Run after Nix is installed, in a checkout.
 inputs:
   track:
     description: tentacle or umbrella
     required: true
+  package:
+    description: >-
+      The flake package to build, default ceph-<track>. The test-only variants ceph-<track>-split-hook (ADR 0022) are
+      the other use.
+    default: ''
   save:
     description: >-
-      Save a cache entry after building. Only the ceph workflow does: Ceph is not bit-reproducible, so a second build
-      saved by another workflow would replace the bytes that were released (ADR 0013).
+      Save a cache entry after building. Only the ceph workflow does for the released build: Ceph is not
+      bit-reproducible, so a second build saved by another workflow would replace the bytes that were released
+      (ADR 0013). A variant that is never released (a test-only package) may be saved by the workflow that uses it.
     default: 'true'
 runs:
   using: composite
@@ -18,9 +24,9 @@ runs:
       id: key
       shell: bash # with pipefail
       env:
-        TRACK: ${{ inputs.track }}
+        PKG: ${{ inputs.package || format('ceph-{0}', inputs.track) }}
       run: |
-        drv=$(nix path-info --derivation ".#ceph-$TRACK")
+        drv=$(nix path-info --derivation ".#$PKG")
         hash=${drv#/nix/store/}
         hash=${hash%%-*}
         echo "drv=$drv"
@@ -32,9 +38,9 @@ runs:
         # Cache keys are immutable, so an incomplete entry under a fixed key would stay and force a rebuild on every
         # later run. Entries are saved under a key unique to this attempt instead, and restored by the prefix (the
         # hash has a fixed length, so the prefix is unambiguous); the newest match wins, which is the latest save.
-        echo "base=ceph-$TRACK-$hash" | tee -a "$GITHUB_OUTPUT"
-        echo "key=ceph-$TRACK-$hash-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" | tee -a "$GITHUB_OUTPUT"
-        echo "dir=$RUNNER_TEMP/ceph-$TRACK-cache" | tee -a "$GITHUB_OUTPUT"
+        echo "base=$PKG-$hash" | tee -a "$GITHUB_OUTPUT"
+        echo "key=$PKG-$hash-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" | tee -a "$GITHUB_OUTPUT"
+        echo "dir=$RUNNER_TEMP/$PKG-cache" | tee -a "$GITHUB_OUTPUT"
     - name: restore the Nix cache of Ceph
       id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -58,12 +64,12 @@ runs:
       id: build
       shell: bash # with pipefail
       env:
-        TRACK: ${{ inputs.track }}
+        PKG: ${{ inputs.package || format('ceph-{0}', inputs.track) }}
         KEY: ${{ steps.key.outputs.key }}
         MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
       run: |
         # every output of the derivation (out, lib, dev, ...): the image needs them all
-        nix build --dry-run ".#ceph-$TRACK^*" 2>&1 | tee "$RUNNER_TEMP/dry.log"
+        nix build --dry-run ".#$PKG^*" 2>&1 | tee "$RUNNER_TEMP/dry.log"
         if grep -q 'will be built' "$RUNNER_TEMP/dry.log"; then
           built=true
           [ -z "$MATCHED" ] || echo "::warning::restored $MATCHED, but Nix still has to build Ceph: the cache is incomplete; saving a new entry"
@@ -71,19 +77,19 @@ runs:
           built=false
         fi
         start=$SECONDS
-        nix build -L --no-link --print-out-paths ".#ceph-$TRACK^*" | tee "$RUNNER_TEMP/ceph-$TRACK.outs"
+        nix build -L --no-link --print-out-paths ".#$PKG^*" | tee "$RUNNER_TEMP/$PKG.outs"
         if [ "$built" = true ]; then verb="built from source"; else verb="restored from the cache"; fi
-        echo "### Ceph $TRACK $verb in $((SECONDS - start))s (restored: ${MATCHED:-nothing}; key to save: $KEY)" | tee -a "$GITHUB_STEP_SUMMARY"
+        echo "### $PKG $verb in $((SECONDS - start))s (restored: ${MATCHED:-nothing}; key to save: $KEY)" | tee -a "$GITHUB_STEP_SUMMARY"
         echo "built=$built" >>"$GITHUB_OUTPUT"
     - name: export what cache.nixos.org lacks
       if: steps.build.outputs.built == 'true' && inputs.save == 'true'
       shell: bash # with pipefail
       env:
         DIR: ${{ steps.key.outputs.dir }}
-        TRACK: ${{ inputs.track }}
+        PKG: ${{ inputs.package || format('ceph-{0}', inputs.track) }}
       run: |
         # closure of the outputs; a path is substitutable if cache.nixos.org answers 200 for it
-        nix path-info -r $(cat "$RUNNER_TEMP/ceph-$TRACK.outs") | sort -u >"$RUNNER_TEMP/closure.txt"
+        nix path-info -r $(cat "$RUNNER_TEMP/$PKG.outs") | sort -u >"$RUNNER_TEMP/closure.txt"
         xargs -a "$RUNNER_TEMP/closure.txt" -P 32 -I{} bash -c 'p={}; h=${p#/nix/store/}; h=${h%%-*}
           c=$(curl -s -o /dev/null -w "%{http_code}" --retry 3 "https://cache.nixos.org/$h.narinfo" || true)
           [ "$c" = 200 ] && echo "S $p" || echo "K $p"' | sort >"$RUNNER_TEMP/split.txt"

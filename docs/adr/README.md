@@ -21,3 +21,4 @@
 - [0019](0019-ceph-build-as-release-asset.md) The Ceph build as release assets (amends 0010 and 0011)
 - [0020](0020-fix-the-pg-merge-race-in-ceph.md) Fix the PG-merge race in Ceph and retire merge-guard
 - [0021](0021-cephadm-ports-through-a-firewalld-shim.md) cephadm opens its ports through a firewalld shim on the NixOS firewall
+- [0022](0022-test-hooks-in-a-test-only-build.md) Test hooks live in a test-only Ceph build, not in production patches (amends 0015's 0036 hook text)

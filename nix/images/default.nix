@@ -110,5 +110,8 @@ named "tentacle" tentacle
 // named "umbrella" umbrella
 // {
   inherit ceph-tentacle ceph-umbrella;
+  # Ceph plus the test hook of pg-split-race, for that VM test only; never in an image or a release (ADR 0022)
+  ceph-tentacle-split-hook = cephs.tentacle-split-hook;
+  ceph-umbrella-split-hook = cephs.umbrella-split-hook;
   ceph-image = umbrella.image;
 }
