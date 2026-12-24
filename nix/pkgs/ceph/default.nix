@@ -45,10 +45,10 @@ let
     ./patches/tentacle/0006-cephadm-mgmt-gateway-nginx-temp-paths.patch
     ./patches/tentacle/0007-cephadm-mgmt-gateway-open-internal-port.patch
     ./patches/tentacle/0008-cephadm-mgmt-gateway-dashboard-upstream-retry.patch
-    ./patches/common/0009-cephadm-osd-key-rotation-stop-timeout.patch
+    ./patches/tentacle/0009-cephadm-osd-key-rotation-stop-timeout.patch
     ./patches/common/0010-mgr-crash-post-nonempty-input.patch
     ./patches/tentacle/0011-cephadm-nfs-fence-removes-rgw-key.patch
-    ./patches/common/0012-exporter-skip-only-mgr-daemon-sockets.patch
+    ./patches/tentacle/0012-exporter-skip-only-mgr-daemon-sockets.patch
     ./patches/tentacle/0018-mds-dont-cow-unreferenced-old-inode.patch
     ./patches/common/0019-mds-flush-log-when-file-update-blocks-others.patch
     ./patches/common/0020-osd-scrub-restore-failed-target-before-requeue.patch
@@ -67,7 +67,8 @@ let
   # The own and upstream fixes that Umbrella (21.2.2) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
   # are variants whose test hunks follow 21.x's split of the cephadm tests (tests/services/; 0007 also starts from 21.x's
   # default port 443); 0001 is upstream's Umbrella backport (Tentacle's file is the Tentacle backport, with other context)
-  # and 0018 the upstream commit unchanged (Tentacle's is the port). 0022 is the open Umbrella backport #73004 and 0024's
+  # and 0018 the upstream commit unchanged (Tentacle's is the port). 0009 and 0012 are variants by context only (Tentacle's
+  # files need fuzz on 21.2.2). 0022 is the open Umbrella backport #73004 and 0024's
   # variant follows 21.x's code (a second Loki site) and tests; 0019-0021 are the same files as Tentacle's; 0026 is the
   # open Umbrella backport (its test context differs from Tentacle's); 0002-0004 and 0023 are in 21.2.0. 0031 is the open
   # backport #73852 (the coroutine stack that every optimized-EC CALL op ending without a yield leaked); 0037 is only our
@@ -84,10 +85,10 @@ let
     ./patches/umbrella/0006-cephadm-mgmt-gateway-nginx-temp-paths.patch
     ./patches/umbrella/0007-cephadm-mgmt-gateway-open-internal-port.patch
     ./patches/umbrella/0008-cephadm-mgmt-gateway-dashboard-upstream-retry.patch
-    ./patches/common/0009-cephadm-osd-key-rotation-stop-timeout.patch
+    ./patches/umbrella/0009-cephadm-osd-key-rotation-stop-timeout.patch
     ./patches/common/0010-mgr-crash-post-nonempty-input.patch
     ./patches/umbrella/0011-cephadm-nfs-fence-removes-rgw-key.patch
-    ./patches/common/0012-exporter-skip-only-mgr-daemon-sockets.patch
+    ./patches/umbrella/0012-exporter-skip-only-mgr-daemon-sockets.patch
     ./patches/umbrella/0018-mds-dont-cow-unreferenced-old-inode.patch
     ./patches/common/0019-mds-flush-log-when-file-update-blocks-others.patch
     ./patches/common/0020-osd-scrub-restore-failed-target-before-requeue.patch

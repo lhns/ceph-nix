@@ -90,9 +90,9 @@ Umbrella (21.2.2), per patch:
 | 0005 | yes | applies, not in 21.2.2; upstream's Umbrella backport is #73860 (open, approved), the drop condition on this track |
 | 0006, 0008, 0011 | yes, variants | the bugs are in 21.2.2's templates and `fence()`; the tests live in `tests/services/test_mgmt_gateway.py` and `test_nfs.py`. 0011's test is appended at the end of `test_nfs.py`, whose last test changed in 21.2.1 (regenerated, same test) |
 | 0007 | yes, variant | 21.2.2 opens only the external port (default 443, also without ssl where nginx listens on 80). Same `get_port_start()` as Tentacle; the variant updates 21.2.2's own expectations in `tests/services/test_mgmt_gateway.py` (`tcp_ports`/`ports` of the render tests and of the default-port test) to `[external, 29443]` |
-| 0009 | yes | applies (offset only); the engine stop is in 21.2.2 |
+| 0009 | yes, variant | the engine stop is in 21.2.2; the variant differs from Tentacle's file in the context of the hunk that adds `_label_key_state` only (it applied there with fuzz 2) |
 | 0010 | yes | `do_post` has no input check in 21.2.2; the decorator hunk is a one-line replacement so it applies to both |
-| 0012 | yes | the `mgr` substring check is in 21.2.2's exporter; the include hunk is a one-line replacement so it applies to both |
+| 0012 | yes, variant | the `mgr` substring check is in 21.2.2's exporter; the variant differs from Tentacle's file in the context of the include hunk only (it applied there with fuzz 1) |
 | 0013, 0014 | yes | the mgr code is the same in 21.2.2 (offsets only); both apply unchanged to both tracks (ADR 0017) |
 | 0015 | yes | the log line and `context_getters.py` are the same in 21.2.2 (offsets only); applies unchanged |
 | 0016 | yes | the cut is made at the start of `_upgrade_daemons`, which is the same in 21.2.2; `_to_upgrade` differs there (`ok-to-upgrade` batches) but is not touched, so the cap covers those batches too |
@@ -149,7 +149,7 @@ Rules:
 - A patch is generated from the upstream commits (`git format-patch`, applied to a `v<version>` checkout), its header
   names the PR, commits, trackers, why we carry it, conflicts and when to drop it. Prefer a merged Tentacle backport;
   an open one only for a fix that matters in production, noted in the header.
-- Each patch must apply to the exact tarball the track builds (`patch -p1`, no fuzz, no rejects).
+- Each patch must apply to the exact tarball the track builds (`patch -p1`, no fuzz, no rejects). Enforced: the flake checks `patches-no-fuzz-<track>` (and the `patches-no-fuzz` job of `nix.yml`) apply the track's whole list, nixpkgs' patches and `common.nix`'s included, with `patch --fuzz=0`; a patch that needs fuzz fails them. They are a copy of `ceph.src` with the flag, so the build's source keeps its store path (the flag on `ceph-src` itself would rebuild both tracks).
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 brings none; 0005's is a
   teuthology test, not run here). CI builds with `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run.
   The `cephadm-pytest` job (ceph-nix #42) runs the cephadm and mgr cephadm unit tests on the patched source: the tests
@@ -174,7 +174,7 @@ Rules:
   explicit). Where 21.x moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied
   instead of the file in `patches/tentacle/`; the fix is the same. Checked against the 21.2.2 tarball: each patch
   applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
-  not in these lists; 0005, 0009, 0010, 0012-0016, 0019-0021, 0030, 0042, 0044 and 0052 are the same file on both tracks
+  not in these lists; 0005, 0010, 0013-0016, 0019-0021, 0030, 0042, 0044 and 0052 are the same file on both tracks
   (`patches/common/`).
 
 The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped
