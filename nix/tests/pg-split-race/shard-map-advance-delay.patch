@@ -1,0 +1,43 @@
+# osd: test hook osd_debug_shard_map_advance_delay (dev, default 0), a sleep in OSD::consume_map between priming the
+# split children and advancing the shard maps. It widens the window that patch 0036 closes.
+# TEST BUILD ONLY: used by nix/tests/pg-split-race through the flake packages ceph-tentacle-split-hook and
+# ceph-umbrella-split-hook (ADR 0022). Never in production builds or releases, and not listed under
+# nix/pkgs/ceph/patches/, so scripts/ceph_patches.py does not track it.
+# Applies after the track's whole patch stack (with -F0, no fuzz): the hunks are in code that no patch touches.
+
+diff --git a/src/common/options/osd.yaml.in b/src/common/options/osd.yaml.in
+--- a/src/common/options/osd.yaml.in
++++ b/src/common/options/osd.yaml.in
+@@ -907,6 +907,11 @@ options:
+   level: dev
+   default: false
+   with_legacy: true
++- name: osd_debug_shard_map_advance_delay
++  type: float
++  level: dev
++  desc: Test hook. Seconds to sleep in OSD::consume_map between priming split children and advancing the shard maps
++  default: 0
+ # shutdown the OSD if stuatus flipping more than max_markdown_count times in recent max_markdown_period seconds
+ - name: osd_max_markdown_period
+   type: int
+diff --git a/src/osd/OSD.cc b/src/osd/OSD.cc
+--- a/src/osd/OSD.cc
++++ b/src/osd/OSD.cc
+@@ -9263,6 +9263,17 @@ void OSD::consume_map()
+ 
+   service.prune_pg_created();
+ 
++  // test hook: widens the window in which _process() creates PGs on the old
++  // shard map
++  if (double delay = cct->_conf.get_val<double>(
++	"osd_debug_shard_map_advance_delay"); delay > 0) {
++    dout(1) << __func__ << " " << osdmap->get_epoch()
++	    << " delaying the shard map advance by " << delay << "s" << dendl;
++    utime_t t;
++    t.set_from_double(delay);
++    t.sleep();
++  }
++
+   unsigned pushes_to_free = 0;
+   for (auto& shard : shards) {
+     shard->consume_map(osdmap, &pushes_to_free);

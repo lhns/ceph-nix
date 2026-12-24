@@ -151,10 +151,15 @@ let
   ];
 
   # Own OSD fix of both tracks (ADR 0015, 0036), applied last: split children of a PG created during a map change are
-  # primed (the _finish_splits pg_slots abort), with the test hook of pg-split-race. The same file applies to both.
+  # primed (the _finish_splits pg_slots abort). The same file applies to both. The test hook that pg-split-race needs is
+  # not in it: it is `splitHookPatch`, applied only to the `*-split-hook` variants below (ADR 0022).
   splitRaceFixes = [
     ./patches/common/0036-osd-prime-split-children-of-pgs-created-during-a-map-change.patch
   ];
+
+  # Test hook of pg-split-race (osd_debug_shard_map_advance_delay), applied after everything else, and only to the
+  # `tentacle-split-hook` and `umbrella-split-hook` variants: test-only options never reach a production build (ADR 0022).
+  splitHookPatch = ../../tests/pg-split-race/shard-map-advance-delay.patch;
 
   # Own dashboard fix of both tracks (ADR 0015, 0042): the area charts' time axis ends at the data. The tarball ships the
   # dashboard prebuilt (ADR 0002), so besides the source patch (with its jest spec) the same edit goes into every locale's
@@ -174,8 +179,9 @@ let
     done
   '';
 
-  # The patches of a track on top of nixpkgs' (and common.nix's): its backports, then the lists both tracks share.
-  trackSource = track: backports: _final: prev: {
+  # The patches of a track on top of nixpkgs' (and common.nix's): its backports, then the lists both tracks share, then
+  # `extraPatches` (none in the production builds).
+  trackSource = track: backports: extraPatches: _final: prev: {
     ceph-src = prev.ceph-src.overrideAttrs (old: {
       patches =
         old.patches
@@ -185,7 +191,8 @@ let
         ++ mgrPrometheusFixes
         ++ dashboardChartFixes
         ++ mergeRaceFixes
-        ++ splitRaceFixes;
+        ++ splitRaceFixes
+        ++ extraPatches;
       postPatch = (old.postPatch or "") + dashboardChartBundle;
     });
   };
@@ -216,24 +223,27 @@ let
       dependencies = old.dependencies ++ [ final.ceph-python.pkgs.cryptography ];
     });
   };
-in
-{
-  tentacle =
+
+  # Each track as a function of its extra source patches: `[ ]` is the production build; the `*-split-hook` variants
+  # below differ only in splitHookPatch.
+  mkTentacle =
+    extraPatches:
     (ceph.overrideScope (
       lib.composeManyExtensions [
         common
         tentacleRbdRwl
         (cephSource "20.2.5" "sha256-kWFh03HS9BpWfqeMAnnvJRUCF3mgbqIjwZAKABBS94M=") # nixpkgs is at 20.2.4
-        (trackSource "tentacle" tentacleBackports)
+        (trackSource "tentacle" tentacleBackports extraPatches)
       ]
     )).ceph;
 
-  umbrella =
+  mkUmbrella =
+    extraPatches:
     (ceph.overrideScope (
       lib.composeManyExtensions [
         common
         (cephSource "21.2.2" "sha256-1U63AKMMreXm337qShrRrKUPP9rEg160442+IWsOYoc=")
-        (trackSource "umbrella" umbrellaBackports)
+        (trackSource "umbrella" umbrellaBackports extraPatches)
         umbrellaScope
       ]
     )).ceph.overrideAttrs
@@ -266,4 +276,11 @@ in
           (lib.cmakeBool "FETCHCONTENT_FULLY_DISCONNECTED" true)
         ];
       });
+in
+{
+  tentacle = mkTentacle [ ];
+  umbrella = mkUmbrella [ ];
+  # The same builds plus the test hook, for the pg-split-race VM test only: never released (ADR 0022)
+  tentacle-split-hook = mkTentacle [ splitHookPatch ];
+  umbrella-split-hook = mkUmbrella [ splitHookPatch ];
 }

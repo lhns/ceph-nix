@@ -23,7 +23,7 @@ Work in progress. Decisions are in [`docs/adr/`](docs/adr). The ceph-csi counter
   EC 2+2 pool with `allow_ec_optimizations` (`.#test-ec-optimized`: partial overwrites, a self-managed snapshot and
   its trim, CLS calls while OSDs are marked down, a deep scrub, every object compared with what was written).
   `.#test-pg-split-race`: the `_finish_splits` abort and its fix (patch 0036), splits and merges while an OSD comes
-  in, with the race window widened by a test hook. `.#test-crc32c-no-pclmul`: a mon, a mgr and two OSDs on qemu's
+  in, with the race window widened by a test hook that only a test build of Ceph has (`ceph-<track>-split-hook`, ADR 0022). `.#test-crc32c-no-pclmul`: a mon, a mgr and two OSDs on qemu's
   default CPU model with SSE 4.2 and AVX2 but no PCLMULQDQ (as a Proxmox VE guest may have it), crc32c on every
   buffer alignment and objects written and read back (patch 0038). `.#test-mgr-mapcache-leak`: a 256-PG pool under writes with
   prometheus collecting every 5 s; the active mgr's memory must not grow (upstream #73338: patch 0040 until 21.2.0, in 21.2.1). `.#test-ec-coroutine-leak-umbrella`: 40000 CLS calls on an optimized EC pool (missing and existing

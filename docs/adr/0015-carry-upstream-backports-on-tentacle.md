@@ -191,8 +191,10 @@ unpatched runs 49319892547 and 49353275794 (the final test; `expect = "race"`, m
 |---|---|---|
 | 0027, 0028, 0029 | yes | `adjust_pgs`, the premerge code of `PeeringState` and `OSDService`'s merge bookkeeping are the same in 21.2.2 (offsets only; `assert` vs `ceph_assert` lines are outside the hunks), so the same files apply with no fuzz. The VM test runs on both tracks (`test-pg-merge-race-umbrella`) |
 
-The PG-split race fix, list `splitRaceFixes`, applied last on both tracks. It carries the test hook
-`osd_debug_shard_map_advance_delay` (dev, default 0), which only `test-pg-split-race` sets; not a feature switch.
+The PG-split race fix, list `splitRaceFixes`, applied last on both tracks. It carried the test hook
+`osd_debug_shard_map_advance_delay` (dev, default 0), which only `test-pg-split-race` sets; not a feature switch. That
+sentence is superseded by [0022](0022-test-hooks-in-a-test-only-build.md): the hook is now a separate patch applied
+to a test build only, and 0036 is the fix alone.
 A/B with that test (delay 1 s, 12 split cycles, same sequence): the hook alone (Umbrella) asserted in 8 and 7 of 12
 cycles (runs 50296777115, 50328710742; the level-20 dump of the latter shows the parent created from an e45 notify
 15 ms into the e46 window); with the fix, 0 asserts on both tracks (runs 50316840290, 50328627040), and with 4 merge
@@ -200,7 +202,7 @@ cycles added no assert or liveness failure, about 180 merge-pool PG creates in t
 
 | Patch | Upstream | Why |
 | --- | --- | --- |
-| `0036-osd-prime-split-children-of-pgs-created-during-a-map-change` | own; same assert as tracker 56770 (open, another path); not filed (owner decision) | a PG created by peering between `OSD::consume_map()`'s priming of split children and its shard map advance missed the priming, and its split aborted the OSD (`register_and_wake_split_child`). The create site now primes the children up to the published map. Test: `test-pg-split-race`. Drop when upstream fixes the race in a release of the track |
+| `0036-osd-prime-split-children-of-pgs-created-during-a-map-change` | own; same assert as tracker 56770 (open, another path); not filed (owner decision) | a PG created by peering between `OSD::consume_map()`'s priming of split children and its shard map advance missed the priming, and its split aborted the OSD (`register_and_wake_split_child`). The create site now primes the children up to the published map. Test: `test-pg-split-race`, on the test build with the hook (ADR 0022). Drop when upstream fixes the race in a release of the track |
 
 | Patch | Umbrella | Why |
 |---|---|---|

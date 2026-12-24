@@ -5,7 +5,11 @@
 # does not resolve. Policy: cluster-internal service configs use inventory IPs. Every generated cert carries the host's
 # inventory IP as SAN, and nginx checks the prometheus/alertmanager upstreams against the upstream group name, so
 # the change loses no TLS verification.
-# Change (src/pybind/mgr/cephadm/services/monitoring.py): the alertmanager cluster peers; the Grafana Loki datasource
+# Short host names now resolve on the production hosts (plain resolv.conf, one nameserver, no cache; checked
+# 2026-12-24), but naming peers by IP keeps alertmanager peering and the Loki clients independent of a DNS outage, so
+# the patch stays.
+# Change (src/pybind/mgr/cephadm/services/monitoring.py; every site calls one helper, _daemon_addr(mgr, dd): the
+# daemon's IP, else the inventory address): the alertmanager cluster peers; the Grafana Loki datasource
 # and `generate_prom_services`; the promtail Loki client; the snmp-gateway URLs; and the config_dashboard and
 # reset_config/pre_remove pairs of Grafana, Alertmanager and Prometheus (each pair compares a stored URL with a
 # recomputed one, so both halves change). IPv6 is bracketed by `build_url`, and by `wrap_ipv6` for the promtail host
@@ -34,122 +38,136 @@ client, the snmp-gateway URLs and the stored/recomputed dashboard API
 URLs of Grafana, Alertmanager and Prometheus (both halves of each pair).
 Certificate and domain uses of get_fqdn() are unchanged.
 ---
- src/pybind/mgr/cephadm/services/monitoring.py |  24 ++--
+ src/pybind/mgr/cephadm/services/monitoring.py |  31 +++--
  .../cephadm/tests/services/test_monitoring.py |   2 +-
  src/pybind/mgr/cephadm/tests/test_cephadm.py  |   6 +-
  .../cephadm/tests/test_monitoring_ip_addrs.py | 107 ++++++++++++++++++
- 4 files changed, 123 insertions(+), 16 deletions(-)
+ 4 files changed, 130 insertions(+), 16 deletions(-)
  create mode 100644 src/pybind/mgr/cephadm/tests/test_monitoring_ip_addrs.py
 
 diff --git a/src/pybind/mgr/cephadm/services/monitoring.py b/src/pybind/mgr/cephadm/services/monitoring.py
-index 63380a6e..ffa65b42 100644
+index 63380a6e..fda7d833 100644
 --- a/src/pybind/mgr/cephadm/services/monitoring.py
 +++ b/src/pybind/mgr/cephadm/services/monitoring.py
-@@ -133,7 +133,7 @@ class GrafanaService(CephadmService):
+@@ -38,6 +38,13 @@ def get_field_from_spec(spec: ServiceSpec, attr: str, default: Any) -> Any:
+         return default
+ 
+ 
++def _daemon_addr(mgr: 'CephadmOrchestrator', dd: DaemonDescription) -> str:
++    """The address that peers and URLs name a daemon by: its own IP, else its host's inventory address (not
++    get_fqdn(): a single-label host name does not resolve everywhere)."""
++    assert dd.hostname is not None
++    return dd.ip if dd.ip else mgr.inventory.get_addr(dd.hostname)
++
++
+ @register_cephadm_service
+ class GrafanaService(CephadmService):
+     TYPE = 'grafana'
+@@ -133,7 +140,7 @@ class GrafanaService(CephadmService):
          prom_services = []  # type: List[str]
          for dd in self.mgr.cache.get_daemons_by_service('prometheus'):
              assert dd.hostname is not None
 -            addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
-+            addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
++            addr = _daemon_addr(self.mgr, dd)
              port = dd.ports[0] if dd.ports else 9095
              protocol = 'https' if security_enabled else 'http'
              prom_services.append(build_url(scheme=protocol, host=addr, port=port))
-@@ -145,7 +145,7 @@ class GrafanaService(CephadmService):
+@@ -145,7 +152,7 @@ class GrafanaService(CephadmService):
          for i, dd in enumerate(daemons):
              assert dd.hostname is not None
              if i == 0:
 -                addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
-+                addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
++                addr = _daemon_addr(self.mgr, dd)
                  return build_url(scheme='http', host=addr, port=3100)
  
          return ''
-@@ -213,7 +213,7 @@ class GrafanaService(CephadmService):
+@@ -213,7 +220,7 @@ class GrafanaService(CephadmService):
          # TODO: signed cert
          dd = self.get_active_daemon(daemon_descrs)
          assert dd.hostname is not None
 -        addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
-+        addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
++        addr = _daemon_addr(self.mgr, dd)
          port = dd.ports[0] if dd.ports else self.DEFAULT_SERVICE_PORT
          spec = cast(GrafanaSpec, self.mgr.spec_store[dd.service_name()].spec)
  
-@@ -246,7 +246,7 @@ class GrafanaService(CephadmService):
+@@ -246,7 +253,7 @@ class GrafanaService(CephadmService):
              return
          try:
              current_api_host = self.mgr.check_mon_command({"prefix": "dashboard get-grafana-api-url"}).stdout.strip()
 -            daemon_addr = daemon.ip if daemon.ip else self.mgr.get_fqdn(daemon.hostname)
-+            daemon_addr = daemon.ip if daemon.ip else self.mgr.inventory.get_addr(daemon.hostname)
++            daemon_addr = _daemon_addr(self.mgr, daemon)
              daemon_port = daemon.ports[0] if daemon.ports else self.DEFAULT_SERVICE_PORT
              service_url = build_url(scheme='https', host=daemon_addr, port=daemon_port)
  
-@@ -343,7 +343,7 @@ class AlertmanagerService(CephadmService):
+@@ -343,7 +350,7 @@ class AlertmanagerService(CephadmService):
          for dd in self.mgr.cache.get_daemons_by_service('snmp-gateway'):
              assert dd.hostname is not None
              assert dd.ports
 -            addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
-+            addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
++            addr = _daemon_addr(self.mgr, dd)
              snmp_gateway_urls.append(build_url(scheme='http', host=addr,
                                       port=dd.ports[0], path='/alerts'))
  
-@@ -360,7 +360,7 @@ class AlertmanagerService(CephadmService):
+@@ -360,7 +367,7 @@ class AlertmanagerService(CephadmService):
          port = 9094
          for dd in self.mgr.cache.get_daemons_by_service('alertmanager'):
              assert dd.hostname is not None
 -            addr = self.mgr.get_fqdn(dd.hostname)
-+            addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
++            addr = _daemon_addr(self.mgr, dd)
              peers.append(build_url(host=addr, port=port).lstrip('/'))
  
          ip_to_bind_to = ''
-@@ -413,7 +413,7 @@ class AlertmanagerService(CephadmService):
+@@ -413,7 +420,7 @@ class AlertmanagerService(CephadmService):
      def config_dashboard(self, daemon_descrs: List[DaemonDescription]) -> None:
          dd = self.get_active_daemon(daemon_descrs)
          assert dd.hostname is not None
 -        addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
-+        addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
++        addr = _daemon_addr(self.mgr, dd)
          port = dd.ports[0] if dd.ports else self.DEFAULT_SERVICE_PORT
          security_enabled, mgmt_gw_enabled, _ = self.mgr._get_security_config()
          protocol = 'https' if security_enabled else 'http'
-@@ -447,7 +447,7 @@ class AlertmanagerService(CephadmService):
+@@ -447,7 +454,7 @@ class AlertmanagerService(CephadmService):
              return
          try:
              current_api_host = self.mgr.check_mon_command({"prefix": "dashboard get-alertmanager-api-host"}).stdout.strip()
 -            daemon_addr = daemon.ip if daemon.ip else self.mgr.get_fqdn(daemon.hostname)
-+            daemon_addr = daemon.ip if daemon.ip else self.mgr.inventory.get_addr(daemon.hostname)
++            daemon_addr = _daemon_addr(self.mgr, daemon)
              daemon_port = daemon.ports[0] if daemon.ports else self.DEFAULT_SERVICE_PORT
              service_url = build_url(scheme='http', host=daemon_addr, port=daemon_port)
  
-@@ -707,7 +707,7 @@ class PrometheusService(CephadmService):
+@@ -707,7 +714,7 @@ class PrometheusService(CephadmService):
      def config_dashboard(self, daemon_descrs: List[DaemonDescription]) -> None:
          dd = self.get_active_daemon(daemon_descrs)
          assert dd.hostname is not None
 -        addr = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
-+        addr = dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname)
++        addr = _daemon_addr(self.mgr, dd)
          port = dd.ports[0] if dd.ports else self.DEFAULT_SERVICE_PORT
          security_enabled, mgmt_gw_enabled, _ = self.mgr._get_security_config()
          protocol = 'https' if security_enabled else 'http'
-@@ -743,7 +743,7 @@ class PrometheusService(CephadmService):
+@@ -743,7 +750,7 @@ class PrometheusService(CephadmService):
              return
          try:
              current_api_host = self.mgr.check_mon_command({"prefix": "dashboard get-prometheus-api-host"}).stdout.strip()
 -            daemon_addr = daemon.ip if daemon.ip else self.mgr.get_fqdn(daemon.hostname)
-+            daemon_addr = daemon.ip if daemon.ip else self.mgr.inventory.get_addr(daemon.hostname)
++            daemon_addr = _daemon_addr(self.mgr, daemon)
              daemon_port = daemon.ports[0] if daemon.ports else self.DEFAULT_SERVICE_PORT
              service_url = build_url(scheme="http", host=daemon_addr, port=daemon_port)
  
-@@ -916,7 +916,7 @@ class AlloyService(CephadmService):
+@@ -916,7 +923,7 @@ class AlloyService(CephadmService):
          for i, dd in enumerate(daemons):
              assert dd.hostname is not None
              if i == 0:
 -                loki_host = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
-+                loki_host = wrap_ipv6(dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname))
++                loki_host = wrap_ipv6(_daemon_addr(self.mgr, dd))
  
          context = {
              'client_hostname': loki_host,
-@@ -949,7 +949,7 @@ class PromtailService(CephadmService):
+@@ -949,7 +956,7 @@ class PromtailService(CephadmService):
          for i, dd in enumerate(daemons):
              assert dd.hostname is not None
              if i == 0:
 -                loki_host = dd.ip if dd.ip else self.mgr.get_fqdn(dd.hostname)
-+                loki_host = wrap_ipv6(dd.ip if dd.ip else self.mgr.inventory.get_addr(dd.hostname))
++                loki_host = wrap_ipv6(_daemon_addr(self.mgr, dd))
  
          context = {
              'client_hostname': loki_host,

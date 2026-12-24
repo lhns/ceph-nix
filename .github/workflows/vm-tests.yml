@@ -1,7 +1,8 @@
 # Slow NixOS VM tests (outside `nix flake check`): the negative control (upstream's image fails on a CPU without
 # AVX2, ours runs) and the cephadm host module with our image on such a CPU, on two nodes (about 42 to 52 minutes), the
 # PG-merge race, the PG-split race, the optimized EC pool and crc32c without PCLMULQDQ, for both Ceph tracks, plus the
-# CephFS stat stall test (tentacle only). Ceph comes from the ceph-build action (ADR 0011). A dispatch can pick other
+# CephFS stat stall test (tentacle only). Ceph comes from the ceph-build action (ADR 0011); the PG-split race tests use
+# the `-split-hook` variant with the test hook (ADR 0022). A dispatch can pick other
 # tests and repeat them (e.g. on a branch:
 # `gh workflow run vm-tests --ref BRANCH -f tests="test-pg-split-race:tentacle" -f repeat=4`); the release gate counts
 # only push runs.
@@ -51,7 +52,8 @@ jobs:
         # test:track. About 15 minutes: test-cephfs-stat-stall fails if the MDS stalls a stat (patch 0019); one track
         # suffices, the MDS code is shared. About 30 minutes: test-pg-merge-race, the PG-merge race and its fix (0027-0029,
         # ADR 0020). test-ec-optimized: an EC pool with allow_ec_optimizations (data, snapshot trim, CLS, deep scrub).
-        # About an hour: test-pg-split-race, the _finish_splits abort and its fix (0036); 12 cycles on dispatch:
+        # About an hour: test-pg-split-race, the _finish_splits abort and its fix (0036), on the split-hook Ceph build (a
+        # first run without a cache entry builds Ceph first: 2-3 h more, inside the 360 minute timeout); 12 cycles on dispatch:
         # test-pg-split-race-long. About 15 minutes: test-crc32c-no-pclmul, a mon, a mgr and two OSDs on a CPU model
         # without PCLMULQDQ (patch 0038). About 20 minutes: test-mgr-mapcache-leak, the active mgr's RSS under prometheus
         # collection for 6 minutes (upstream #73338, patch 0040 until 21.2.0). About 10 minutes: test-ec-coroutine-leak-umbrella, 40000 CLS calls on an
@@ -100,10 +102,14 @@ jobs:
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
         with:
           extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
+      # The pg-split-race tests run on the `-split-hook` variant of Ceph (the production build plus the test hook, ADR 0022):
+      # a second full build per track, so it is cached here. It is never released, so saving it from this workflow does
+      # not break ADR 0013 (only the ceph workflow saves the released build; the other tests restore that one).
       - uses: ./.github/actions/ceph-build
         with:
           track: ${{ matrix.track }}
-          save: false # the ceph workflow's build is the one released and cached
+          package: ${{ contains(matrix.test, 'pg-split-race') && format('ceph-{0}-split-hook', matrix.track) || '' }}
+          save: ${{ contains(matrix.test, 'pg-split-race') }}
       - run: nix build -L --no-link .#${{ matrix.test }}
       - if: always()
         run: df -h /

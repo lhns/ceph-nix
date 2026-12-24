@@ -28,12 +28,14 @@
       # `ceph-src.patches` that are files of this repository. nixpkgs' own patches are not in the list.
       appliedPatches = ceph: map toString (builtins.filter builtins.isPath ceph.src.patches);
 
-      # The _finish_splits abort and its fix 0036, with the hook's delay on the OSD that comes in. An abort dumps the
-      # in-memory log (the delayed OSD's at 20); 0036 logs at 1.
+      # The _finish_splits abort and its fix 0036, with the hook's delay on the OSD that comes in. The hook is not in the
+      # production Ceph: the test runs on the track's `-split-hook` package (ADR 0022). An abort dumps the in-memory log
+      # (the delayed OSD's at 20); 0036 logs at 1.
       splitRace =
         track: cycles:
         import ./nix/tests/osd-cluster.nix {
           inherit pkgs self track;
+          ceph = self.packages.${system}."ceph-${track}-split-hook";
           name = "pg-split-race";
           driver = ./nix/tests/pg-split-race/driver.py;
           osds = 5;
