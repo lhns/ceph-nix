@@ -18,11 +18,14 @@ ours=$(jq -r .image "$pins")
 [ "$tag" = "$(jq -r .tag "$pins")" ] || ours=ghcr.io/lhns/ceph-csi-x86-64-v2:$tag # an overridden tag is unpinned
 echo "ceph-csi $tag"
 mkdir -p "$work"
+mirror_port=18765 # clear of the ports Kubernetes uses on the host
 if [ ! -d "$work/ceph-csi" ]; then
 	git clone --depth 1 --branch "$tag" https://github.com/ceph/ceph-csi "$work/ceph-csi"
 	# Upstream's setClusterName does not wait for the plugin rollout it causes, so the first RBD PVC can reach a
 	# ctrlplugin that is being replaced, which leaks the volume's journal object (the omap count check fails).
 	git -C "$work/ceph-csi" apply "$here/ceph-csi-e2e-setclustername.patch"
+	sed -i "s#https://raw.githubusercontent.com/#http://127.0.0.1:$mirror_port/#g" \
+		"$work"/ceph-csi/scripts/{install-snapshot,deploy-ceph-csi-operator,rook}.sh
 fi
 cd "$work/ceph-csi"
 
@@ -30,6 +33,30 @@ set -a
 # shellcheck disable=SC1091
 source build.env
 set +a
+
+# Upstream's scripts fetch manifests from raw.githubusercontent.com, some with `curl -o` without --fail. Twice it
+# answered with a 470-byte error page, which curl saved and kubectl then failed to parse. So serve the manifests
+# from clones of the pinned refs on a local server; the sed above points the scripts at it. A failed clone fails the run.
+mirror=$work/raw-mirror
+mirror_clone() { # OWNER/REPO REF DIR...: sparse clone laid out like raw.githubusercontent.com/OWNER/REPO/REF/
+	local dir=$mirror/$1/$2
+	if [ ! -d "$dir" ]; then
+		git clone --depth 1 --branch "$2" --filter=blob:none --sparse "https://github.com/$1" "$dir"
+		git -C "$dir" sparse-checkout set "${@:3}"
+	fi
+}
+mirror_clone kubernetes-csi/external-snapshotter "$SNAPSHOT_VERSION" deploy/kubernetes/snapshot-controller client/config/crd
+mirror_clone ceph/ceph-csi-operator "${CEPH_CSI_OPERATOR_VERSION/#latest/main}" deploy # upstream maps latest to main/all-in-one
+mirror_clone rook/rook "$ROOK_VERSION" deploy/examples
+python3 -m http.server "$mirror_port" --bind 127.0.0.1 --directory "$mirror" >"$work/raw-mirror.log" 2>&1 &
+mirror_pid=$!
+trap 'kill $mirror_pid || true' EXIT
+for _ in $(seq 20); do
+	curl -sf "http://127.0.0.1:$mirror_port/rook/rook/$ROOK_VERSION/deploy/examples/common.yaml" -o /dev/null && break
+	sleep 0.5
+done
+curl -sf "http://127.0.0.1:$mirror_port/rook/rook/$ROOK_VERSION/deploy/examples/common.yaml" -o /dev/null
+
 KUBE_VERSION=$(curl -sfL "https://dl.k8s.io/release/stable-$minor.txt")
 export KUBE_VERSION CONTAINER_CMD=docker
 
