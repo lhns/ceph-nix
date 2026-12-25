@@ -306,6 +306,17 @@ sudo sha256sum -c "$work/nfs.sum"
 sudo umount /mnt/nfs
 endstep
 
+step "nfs: ganesha-rados-grace exits cleanly"
+# Unpatched, the tool returns from main with librados running and its threads race static destruction: on our
+# 21.2.2-2 image 0.5 % of runs abort (OpenSSL HMAC/EVP init failures), on upstream's 2.4 % (std::bad_variant_access,
+# map::at, SIGSEGV); cephadm's grace-table add/remove fails with it. 1600 dumps in 4 loops (~30 s): an unpatched tool
+# passes with p < 1e-3 at the 21.2.2 rate (Tentacle's was not measured).
+tbx bash -c 'run() { local i f=0; for ((i = 0; i < 400; i++)); do ganesha-rados-grace --pool .nfs --ns nfs1 dump >/dev/null 2>>/tmp/grace.err || f=$((f + 1)); done; echo "$f"; }
+	for j in 1 2 3 4; do run >"/tmp/grace.$j" & done; wait
+	f=0; for n in $(cat /tmp/grace.[1-4]); do f=$((f + n)); done
+	echo "ganesha-rados-grace dump: $f of 1600 failed"; sort /tmp/grace.err 2>/dev/null | uniq -c | head; [ "$f" = 0 ]'
+endstep
+
 step "nfs: cephadm's Monitoring_Port is served, QoS is built in"
 # cephadm writes Monitoring_Port (both tracks) and Cqos_Port (21.2) into ganesha.conf. Ganesha warns about other
 # parameters and blocks too (5.9: allow_set_io_flusher_fail; FSAL blocks not yet loaded), as upstream's does; only the
