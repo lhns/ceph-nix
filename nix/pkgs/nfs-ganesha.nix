@@ -42,7 +42,7 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     # 5.9's CMakeLists has the same dbus block as 9.x (offset only)
     "${pkgs.path}/pkgs/by-name/nf/nfs-ganesha/allow-bypassing-dbus-pkg-config-test.patch"
     # ganesha-rados-grace returned from main with librados running: 0.5-2.4 % of runs aborted or segfaulted in static
-    # destruction (cephadm's grace-table add/remove fails with it). Upstream b067d801, in no release up to V10.0.
+    # destruction (cephadm's grace-table add/remove fails with it). Upstream b067d801 (V15.10+), not in 5.x/9.x.
     (./nfs-ganesha + "/rados-grace-shutdown-${version}.patch") # 5.9: a port
   ];
 

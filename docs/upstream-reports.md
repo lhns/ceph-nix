@@ -142,14 +142,15 @@ thin, the draft says so instead of guessing. Check each against current upstream
 
 ## 10. nfs-ganesha: `ganesha-rados-grace` dies at exit (no `rados_shutdown`)
 
-- Component: nfs-ganesha `src/tools/ganesha-rados-grace.c`, V5.9 to V10.0.
+- Component: nfs-ganesha `src/tools/ganesha-rados-grace.c`; V5.9, V9.16 and V10.0 have the bug.
 - Symptom: 0.5 % (ours) to 2.4 % (upstream's 21.2.2 image) of runs abort or segfault after their work is done:
   `std::bad_variant_access` ("std::get: wrong index for variant"), `std::out_of_range` (`map::at`), OpenSSL
   `HMAC_Init_ex`/`EVP_*Init_ex` failures, SIGSEGV. cephadm's NFS deploy runs the tool's `add`/`remove` and fails with it.
 - Cause: `cluster_connect()` drops the `rados_t` and `main` returns without `rados_shutdown`, so librados' threads
   run on through libceph-common's static destruction and OpenSSL's atexit cleanup (e.g. `get_val<T>` finds no option
   once the global `ceph_options` is destroyed and `std::get` throws).
-- Fixed upstream in b067d801 (next, 2026-10-24; canonical/microceph#899), not in a release up to V10.0. Ours carries it
-  (5.9: a port) in `nix/pkgs/nfs-ganesha/`; `tests/cephadm.sh` checks 1600 dumps. Suggested: backport to V9 (and V5).
+- Fixed upstream in b067d801 (2026-10-24, canonical/microceph#899), released from V15.10 on, not in V9.x. Ours
+  carries it (5.9: a port) in `nix/pkgs/nfs-ganesha/`; `tests/cephadm.sh` checks 1600 dumps. Suggested: backport to
+  V9 (and V5), the Ganesha versions Ceph 21.2 (20.2) ships.
 - Thin facts: the frame-level backtrace is from the scratch CI run recorded in ceph-ops; Ceph itself could make
   `ceph_options` immortal, which would turn the missing shutdown into a harmless leak.
