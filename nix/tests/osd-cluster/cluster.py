@@ -1,10 +1,8 @@
-# Bootstrap and helpers of osd-cluster.nix (NixOS test driver; `P` holds the parameters from Nix). The test's driver
-# is appended to this file.
-import time
+# Bootstrap and helpers of osd-cluster.nix, appended to driver-prelude.py (`wait`, `PYRADOS`, `S`; `P` holds the
+# parameters from Nix). The test's driver is appended to this file.
 import uuid
 
 OSDS = list(range(P["osds"]))
-S = server  # noqa: F821 (the test driver defines the node)
 
 
 def j(cmd):
@@ -36,15 +34,6 @@ def flags(state):
     return set(state.split("+"))
 
 
-def wait(pred, what, timeout=600, step=2):
-    end = time.time() + timeout
-    while time.time() < end:
-        if pred():
-            return
-        time.sleep(step)
-    raise Exception(f"timeout ({timeout} s) waiting for {what}")
-
-
 def up_osds():
     s = j("ceph osd stat")
     return s.get("osdmap", s)["num_up_osds"]
@@ -64,21 +53,6 @@ def crashed_osds():
     """OSDs whose log has an assert or a fatal signal."""
     out = S.succeed("grep -lE 'FAILED (ceph_)?assert|Caught signal' /var/log/ceph/ceph-osd.*.log || true")
     return sorted(int(f.rsplit(".", 2)[-2]) for f in out.split())
-
-
-# `/run/pyrados SCRIPT ARGS...`: Python with the rados module of the Ceph package (its CLI's interpreter)
-PYRADOS = r"""
-set -eu
-c=$(readlink -f "$(command -v ceph)")
-w="$(dirname "$c")/.ceph-wrapped"; [ -e "$w" ] || w=$c
-py=$(head -n1 "$w" | sed 's/^#! *//; s/ .*//')
-so=$(find /nix/store -maxdepth 7 -name 'rados.cpython-*.so' | head -n1)
-cat > /run/pyrados <<EOS
-#!/bin/sh
-PYTHONPATH=$(dirname "$so") exec $py "\$@"
-EOS
-chmod +x /run/pyrados
-"""
 
 
 def mon_json(cmd):

@@ -138,6 +138,13 @@
           driver = ./nix/tests/ec-write-truncate/driver.py;
           files."workload.py" = ./nix/tests/ec-write-truncate/workload.py;
         };
+        # A pool op re-sent by a peon after an election keeps its entity name (patch 0059), both tracks (jobs of
+        # .github/workflows/vm-tests.yml).
+        test-mon-routed-eperm = import ./nix/tests/mon-routed-eperm.nix { inherit pkgs self; };
+        test-mon-routed-eperm-umbrella = import ./nix/tests/mon-routed-eperm.nix {
+          inherit pkgs self;
+          track = "umbrella";
+        };
         # 6 split cycles in the vm-tests matrix (unfixed, 6-8 of 12 cycles asserted, so a run misses it about 0.4 % of
         # the time); 12 on dispatch (`-long`, e.g. after a change to the OSD's split or map code)
         test-pg-split-race = splitRace "tentacle" 6;

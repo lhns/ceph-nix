@@ -1,6 +1,7 @@
 # A one-VM cluster for OSD-path tests: a mon, a bare mgr and file-backed BlueStore OSDs, no cephx, started by
-# osd-cluster/cluster.py (bootstrap and helpers), then the test's own driver. BlueStore rather than memstore because
-# completions that run on commit (split finishing, scrub, snap trim) are then asynchronous as on a real OSD.
+# osd-cluster/cluster.py (bootstrap and helpers, after driver-prelude.py), then the test's own driver. BlueStore rather
+# than memstore because completions that run on commit (split finishing, scrub, snap trim) are then asynchronous as on
+# a real OSD.
 {
   pkgs,
   self,
@@ -90,6 +91,7 @@ pkgs.testers.runNixOSTest {
     import json
     P = json.loads(${builtins.toJSON (builtins.toJSON allParams)})
   ''
+  + builtins.readFile ./driver-prelude.py
   + builtins.readFile ./osd-cluster/cluster.py
   + builtins.readFile driver;
 }

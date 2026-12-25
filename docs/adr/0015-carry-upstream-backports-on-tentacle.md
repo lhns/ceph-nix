@@ -25,9 +25,10 @@ the build (the store path of a patch is its content and base name).
   files Tentacle applies too), then the same `deviceLightPatches` as Tentacle and `cephadmUpgradeFixes` with the Umbrella
   variants of 0017 and 0039.
 - Both: `mgrPrometheusFixes` (0030), after `cephadmUpgradeFixes`, the same file on both tracks.
-- Both: `dashboardChartFixes` (0042), after `mgrPrometheusFixes`, the same file on both tracks; with the postPatch
+- Both: `monResendFixes` (0059), after `mgrPrometheusFixes`, the same file on both tracks.
+- Both: `dashboardChartFixes` (0042), after `monResendFixes`, the same file on both tracks; with the postPatch
   `dashboardChartBundle`, because the dashboard of the tarball is prebuilt.
-- Both: `smbFixes` (0058), after `dashboardChartFixes`, the same file on both tracks.
+- Both: `smbPassdbFixes` (0058), after `dashboardChartFixes`, the same file on both tracks.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
 - Both, after it: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own
@@ -80,6 +81,7 @@ test of ours in each of 0006-0011, 0014-0017, 0024, 0030, 0039 and 0058 (run by 
 | `0042-dashboard-area-chart-time-axis-ends-at-the-data` | none found (2026-12); main's `area-chart.component.ts` has the same options | the Overview > Performance charts (Carbon line charts) drew their time axis an hour (on a 6 h span) past the first and last point on each side: `timeScale.addSpaceOnEdges` defaults to 1 (measured: 08:40-14:40 data on 07:40-15:40). Now 0, for every `cd-area-chart` of type line. The tarball's dashboard is prebuilt (ADR 0002), so the same edit is made in the minified bundle of every locale by `dashboardChartBundle` (`default.nix`; the build fails if a locale lacks the code to edit) besides the source patch. Tests: the component's jest spec in the patch (not run by CI), and the ceph-host VM test checks every locale's bundle in the package |
 | `0057-rocksdb-include-cstdint` | none found for 20.2.x (2026-12); Umbrella's rocksdb fork has the includes | 20.2.5's bundled rocksdb does not compile without `#include <cstdint>` in `db/blob/blob_file_meta.h` and `include/rocksdb/trace_record.h` (it fails with the GCC 15 of nixpkgs 26.05); it replaces the `-includecstdint` CXX flag that `common.nix` forced on the whole build |
 | `0058-cephadm-smb-clustered-passdb-import-at-start` | none in Ceph (main's clustered smbd has no passdb step either). The cause is in sambacc (samba-server image, not patched here): samba-in-kubernetes/sambacc issue 227 and PR 228, both open, the PR not approved | in clustered mode configwatch writes the CTDB passdb only while CTDB leader (otherwise only a (re)deploy seeds it, through the init container and `ctdb-migrate` on node 0); a read while not leader (at its start, before CTDB elects one) still became its baseline, so `ceph smb apply` user and password changes were never imported and a daemon restart did not help (production 2026-12-21, fixed by hand with `samba-container import-users`). The clustered, non-domain smbd now runs `--setup=users_passdb` after `smb_ctdb` (so it writes CTDB, not a local tdb) on every start and node, as the non-clustered smbd already does through sambacc's default steps; idempotent. A failing import keeps smbd down (10 s retries, at most 5 starts in 30 min), e.g. a user without a password, on every node. Still open: a change read while no watcher is leader waits for the next daemon start; removed users stay (sambacc only adds). Test: `src/cephadm/tests/test_smb_passdb.py` (cephadm-pytest; fails without the patch). Drop when a release of the track imports the clustered passdb at start, or the image's sambacc imports on becoming leader |
+| `0059-mon-resent-routed-requests-keep-the-entity-name` | none found (2026-12-25; main's `resend_routed_requests()` is the same; `MForward::entity_name` came in 87734747dca1, 2014, set only in `forward_request_leader()`). Not filed upstream (owner's call; tracker text drafted in ceph-ops) | after an election a peon re-sends its unanswered forwarded requests through `Monitor::resend_routed_requests()`, which left `MForward::entity_name` empty; the new leader then looks up an empty name in the key server, so an unmanaged-snap pool op of a client with mon caps `profile rbd` (ceph-csi) got EPERM. Production: 15 CSI snapshot create/delete EPERMs 2026-10-24 to 12-24, each 0.05-23 s after a new leader; lab: 60 EPERMs on 124 re-sent pool ops in 10 elections, none for an `allow *` control. Now the same four lines as `forward_request_leader()`. Test: VM test `mon-routed-eperm` (both tracks; fails on an EPERM and when no pool op was re-sent). Drop when a release of the track sets the name in the re-send |
 
 Umbrella (21.2.2), per patch:
 
@@ -136,6 +138,7 @@ Umbrella (21.2.2), per patch:
 | 0056 | yes, upstream backport | Umbrella only: #71794 (open, approved; main's #71075, tracker 79517). `ceph_readdirplus_r()` skipped an entry at a dirfrag hash boundary, so listings through nfs-ganesha missed files in large fragmented directories. Unchanged |
 | 0057 | no | Tentacle only: 21.2.2's rocksdb fork has the includes |
 | 0058 | yes | `SMBDContainer.args()` is the same in 21.2.2 and 20.2.5 (offsets only); the same file applies with no fuzz; the test is a new file |
+| 0059 | yes | `resend_routed_requests()` is the same in 21.2.2 (offset only); the same file applies to both tracks |
 
 Umbrella moved from 21.2.0 to 21.2.2 on 2026-12-23. 21.2.1 (2026-12-14) is the first Umbrella backport release and
 21.2.2 adds one RGW security fix (#75404). They brought 0032-0035, 0040 and the #71980 half of 0031, which were
@@ -177,7 +180,7 @@ Rules:
   explicit). Where 21.x moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied
   instead of the file in `patches/tentacle/`; the fix is the same. Checked against the 21.2.2 tarball: each patch
   applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
-  not in these lists; 0005, 0010, 0013-0016, 0019-0021, 0030, 0042, 0044, 0052 and 0058 are the same file on both tracks
+  not in these lists; 0005, 0010, 0013-0016, 0019-0021, 0030, 0042, 0044, 0052, 0058 and 0059 are the same file on both tracks
   (`patches/common/`).
 
 The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped

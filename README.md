@@ -28,7 +28,7 @@ Work in progress. Decisions are in [`docs/adr/`](docs/adr). The ceph-csi counter
   buffer alignment and objects written and read back (patch 0038). `.#test-mgr-mapcache-leak`: a 256-PG pool under writes with
   prometheus collecting every 5 s; the active mgr's memory must not grow (upstream #73338: patch 0040 until 21.2.0, in 21.2.1). `.#test-ec-coroutine-leak-umbrella`: 40000 CLS calls on an optimized EC pool (missing and existing
   objects) and on a plain EC pool as control; the OSDs' tcmalloc in use must not grow (patch 0031). `.#test-mds-trim-throttle-umbrella`: an MDS with a 64-dentry trim threshold and 3000 files, then `cache drop`; the MDS must stay up and count the throttle (patch 0043). `.#test-ec-write-truncate`: one client op with a write and an unaligned truncate on an EC pool without
-  `allow_ec_optimizations`, 14 cases against the expected bytes, with a replicated control (patch 0044).
+  `allow_ec_optimizations`, 14 cases against the expected bytes, with a replicated control (patch 0044). `.#test-mon-routed-eperm`: three cephx mons, the leader stopped and resumed 4 times under snap create/remove loops of a `profile rbd` and an `allow *` client on a peon; a pool op re-sent after an election must not get EPERM (patch 0059).
 - `tests/cephadm.sh`: a cephadm cluster on the image, the functional checks on real mounts.
 - Upgrades: upstream v20.2.5 to ours (`upgrade.sh`), ours Tentacle to Umbrella (`migrate`), and the same between
   upstream's images (`migrate-control`) as the reference; the data written before (an EC pool, an optimized EC pool,
