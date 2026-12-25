@@ -1,11 +1,11 @@
-# Test script of pg-merge-race.nix (NixOS test driver; `P` holds the parameters from Nix).
+# Test script of pg-merge-race.nix, appended to driver-prelude.py (`S`, `wait`, `j`, `mon_json`, `PYRADOS`, `MON_JSON`;
+# `P` holds the parameters from Nix).
 # A one-node cluster: mon, bare mgr, four memstore OSDs, no cephx, size-2 pools. See the .nix file for the cases.
 # Pool states come from the mgr (`ceph pg ls-by-pool`, up to one stats period old); pg_num and pg_num_pending from the
 # mon (`ceph osd dump`). Every pass is backed by a log line or a state that shows the case was exercised.
 import datetime
 import json
 import re
-import time
 import uuid
 
 FIXED = P["expect"] == "fixed"
@@ -13,19 +13,6 @@ assert P["expect"] in ("fixed", "race"), P["expect"]
 CASES = P["cases"] or (["1", "2", "3", "4", "4b", "5"] if FIXED else ["1", "3", "4"])
 OSDS = list(range(P["osds"]))
 CHURN_LOOPS = 2 if P["track"] == "umbrella" else 1
-S = server  # noqa: F821 (the test driver defines the node)
-
-
-def j(cmd):
-    # the CLI's stdout is JSON; once in a long poll it came back garbled (two lines, cut off): read it again
-    for attempt in range(5):
-        out = S.succeed(cmd + " -f json 2>/dev/null")
-        try:
-            return json.loads(out)
-        except ValueError:
-            print(f"unparsable output of {cmd!r} (attempt {attempt + 1}): {out[:200]!r}")
-            time.sleep(1)
-    raise Exception(f"no JSON from {cmd!r}")
 
 
 def dump():
@@ -57,15 +44,6 @@ def pg_stats(name):
 
 def flags(state):
     return set(state.split("+"))
-
-
-def wait(pred, what, timeout=600, step=2):
-    end = time.time() + timeout
-    while time.time() < end:
-        if pred():
-            return
-        time.sleep(step)
-    raise Exception(f"timeout ({timeout} s) waiting for {what}")
 
 
 def clean(name):
@@ -209,27 +187,9 @@ def diagnose(names):
     print(S.succeed("ceph log last 60 info audit | grep -E 'pg_num|upmap' || true"))
 
 
-MON_JSON = r"""
-set -eu
-c=$(readlink -f "$(command -v ceph)")
-w="$(dirname "$c")/.ceph-wrapped"; [ -e "$w" ] || w=$c
-py=$(head -n1 "$w" | sed 's/^#! *//; s/ .*//')
-so=$(find /nix/store -maxdepth 7 -name 'rados.cpython-*.so' | head -n1)
-cat > /run/mon-json <<EOS
-#!/bin/sh
-PYTHONPATH=$(dirname "$so") exec $py -c 'import json, sys, rados
-c = rados.Rados(conffile="/etc/ceph/ceph.conf"); c.connect()
-rc, out, err = c.mon_command(sys.argv[1], b"")
-print(rc, err); sys.exit(1 if rc else 0)' "\$1"
-EOS
-chmod +x /run/mon-json
-"""
-
-
 def set_pg_num_actual(name, n):
     """`osd pool set <pool> pg_num_actual <n>` as the mgr sends it: the CLI's own command list does not take that var."""
-    S.succeed("/run/mon-json " + json.dumps(json.dumps(
-        {"prefix": "osd pool set", "pool": name, "var": "pg_num_actual", "val": str(n)})))
+    mon_json({"prefix": "osd pool set", "pool": name, "var": "pg_num_actual", "val": str(n)})
 
 
 def result(case, **kv):
@@ -259,7 +219,8 @@ for o in OSDS:
     )
 wait(lambda: up_osds() == len(OSDS), "all OSDs up", 300)
 wait(lambda: j("ceph mgr stat")["available"], "an active mgr", 300)
-S.succeed(MON_JSON, """/run/mon-json '{"prefix": "osd stat"}'""")
+S.succeed(PYRADOS, MON_JSON)
+mon_json({"prefix": "osd stat"})
 # only adjust_pgs() may change pg_num or place PGs
 S.succeed("ceph osd set noautoscale")
 # short PG logs for the pin cases (age_pins); case 2 runs with the defaults
@@ -566,9 +527,9 @@ def case_5():
         wait_clean("ml")
         age_pins("ml")
         # at once: the PGs are tiny, so backfill may end inside the premerge interval, before the back-off map
+        mon = json.dumps(json.dumps({"prefix": "osd pool set", "pool": "ml", "var": "pg_num_actual", "val": "15"}))
         S.succeed(f"ceph osd rm-pg-upmap-items {ps} & ceph osd rm-pg-upmap-items {pt} & "
-                  + "/run/mon-json " + json.dumps(json.dumps({"prefix": "osd pool set", "pool": "ml", "var": "pg_num_actual",
-                                                         "val": "15"})) + " & wait")
+                  f"/run/pyrados /run/mon-json.py {mon} & wait")
         # target pg_num stays 16: a merge that did complete is split back by the mgr
         wait(lambda: pool("ml")["pg_num"] == 16 and clean("ml"), f"round {i}: ml clean at 16", 300)
         assert up_osds() == len(OSDS), f"an OSD went down in round {i}"

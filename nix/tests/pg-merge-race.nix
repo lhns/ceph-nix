@@ -93,5 +93,6 @@ pkgs.testers.runNixOSTest {
     import json
     P = json.loads(${builtins.toJSON (builtins.toJSON params)})
   ''
+  + builtins.readFile ./driver-prelude.py
   + builtins.readFile ./pg-merge-race/driver.py;
 }

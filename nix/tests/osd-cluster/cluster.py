@@ -1,20 +1,8 @@
-# Bootstrap and helpers of osd-cluster.nix, appended to driver-prelude.py (`wait`, `PYRADOS`, `S`; `P` holds the
-# parameters from Nix). The test's driver is appended to this file.
+# Bootstrap and helpers of osd-cluster.nix, appended to driver-prelude.py (`S`, `wait`, `j`, `mon_json`, `PYRADOS`,
+# `MON_JSON`; `P` holds the parameters from Nix). The test's driver is appended to this file.
 import uuid
 
 OSDS = list(range(P["osds"]))
-
-
-def j(cmd):
-    # the CLI's stdout is JSON; once in a long poll it came back garbled (two lines, cut off): read it again
-    for attempt in range(5):
-        out = S.succeed(cmd + " -f json 2>/dev/null")
-        try:
-            return json.loads(out)
-        except ValueError:
-            print(f"unparsable output of {cmd!r} (attempt {attempt + 1}): {out[:200]!r}")
-            time.sleep(1)
-    raise Exception(f"no JSON from {cmd!r}")
 
 
 def dump():
@@ -55,19 +43,6 @@ def crashed_osds():
     return sorted(int(f.rsplit(".", 2)[-2]) for f in out.split())
 
 
-def mon_json(cmd):
-    """A mon command as JSON (for vars the CLI's own command list does not take, e.g. pg_num_actual)."""
-    S.succeed("/run/pyrados /run/mon-json.py " + json.dumps(json.dumps(cmd)))
-
-
-MON_JSON_PY = r"""
-import rados, sys
-c = rados.Rados(conffile="/etc/ceph/ceph.conf"); c.connect()
-rc, out, err = c.mon_command(sys.argv[1], b"")
-print(rc, err); sys.exit(1 if rc else 0)
-"""
-
-
 def osd_start(o):
     S.succeed(f"systemd-run --unit=ceph-osd-{o} --property=Restart=no ceph-osd -f -i {o}")
 
@@ -98,7 +73,7 @@ S.succeed(
 )
 S.wait_until_succeeds("ceph --connect-timeout 10 mon stat", timeout=180)
 S.succeed("systemd-run --setenv=PATH=$PATH --unit=ceph-mgr-x ceph-mgr -f -i x")
-S.succeed(PYRADOS, f"cat > /run/mon-json.py <<'EOF'\n{MON_JSON_PY}\nEOF")
+S.succeed(PYRADOS, MON_JSON)
 for o in OSDS:
     u = str(uuid.uuid4())
     S.succeed(
