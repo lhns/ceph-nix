@@ -150,9 +150,11 @@ let
 
   # Own cephadm smb fix of both tracks (ADR 0015, 0058): a clustered, non-domain smbd imports the users into the CTDB
   # passdb at every start, as the non-clustered one already does; configwatch alone missed changes it read while not
-  # leader. The same file applies to 20.2.5 and 21.2.2; the test is part of it.
+  # leader. 0060 (mgr smb) rejects users sambacc's import fails on (no password or nt_hash), which with 0058 would keep
+  # smbd from starting. The same files apply to 20.2.5 and 21.2.2; the tests are part of them.
   smbPassdbFixes = [
     ./patches/common/0058-cephadm-smb-clustered-passdb-import-at-start.patch
+    ./patches/common/0060-mgr-smb-reject-users-without-a-password.patch
   ];
 
   # The PG-merge race fix of both tracks (ADR 0020), applied after the other lists: 0027 the upstream nopgchange skip in
