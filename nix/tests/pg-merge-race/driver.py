@@ -6,7 +6,6 @@
 import datetime
 import json
 import re
-import uuid
 
 FIXED = P["expect"] == "fixed"
 assert P["expect"] in ("fixed", "race"), P["expect"]

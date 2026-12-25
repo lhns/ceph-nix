@@ -661,8 +661,16 @@ pkgs.testers.runNixOSTest {
           hdr = "-H 'Accept: application/vnd.ceph.api.v1.0+json' -H 'Content-Type: application/json'"
           body = json.dumps({"username": "apiuser", "password": "Dash-pass-1"})
           token = json.loads(node1.succeed(f"curl -sk --max-time 30 -X POST {hdr} -d '{body}' {url}api/auth"))["token"]
-          full = json.loads(node1.succeed(
-              f"curl -sk --max-time 60 {hdr} -H 'Authorization: Bearer {token}' {url}api/health/full"))
+          # the reply is ~330 KB: through succeed() (virtio console) it came back cut and hung test-ceph-host three
+          # times, so it goes through the shared directory
+          node1.succeed(
+              f"curl -sk --max-time 60 {hdr} -H 'Authorization: Bearer {token}' -o /tmp/shared/health-full.json "
+              f"{url}api/health/full")
+          reply = node1.shared_dir / "health-full.json"
+          try:
+              full = json.loads(reply.read_text())
+          finally:
+              reply.unlink(missing_ok=True)
           print(f"dashboard health/full: {full['health']['status']}")
           assert len(full["osd_map"]["osds"]) == 6, full["osd_map"]
 
@@ -998,7 +1006,14 @@ pkgs.testers.runNixOSTest {
 
 
               def journal_since(ts):
-                  return "".join(m.succeed(f"journalctl --no-pager -o cat --since @{ts}") for m in hosts)
+                  # the hosts' whole journal since ts can be 100s of KB: read it through the shared directory (see
+                  # dashboard_health)
+                  text = ""
+                  for m in hosts:
+                      m.succeed(f"journalctl --no-pager -o cat --since @{ts} > /tmp/shared/journal.txt")
+                      text += (m.shared_dir / "journal.txt").read_text(errors="replace")
+                      (m.shared_dir / "journal.txt").unlink()
+                  return text
 
 
               wait_until("prometheus /metrics on 9283", lambda: metrics_ok(9283), 600)

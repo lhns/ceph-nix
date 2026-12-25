@@ -1,6 +1,5 @@
 # Bootstrap and helpers of osd-cluster.nix, appended to driver-prelude.py (`S`, `wait`, `j`, `mon_json`, `PYRADOS`,
 # `MON_JSON`; `P` holds the parameters from Nix). The test's driver is appended to this file.
-import uuid
 
 OSDS = list(range(P["osds"]))
 

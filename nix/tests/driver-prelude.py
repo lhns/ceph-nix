@@ -1,21 +1,27 @@
 # Prepended to the test scripts of osd-cluster.nix, mon-routed-eperm.nix and pg-merge-race.nix (NixOS test driver;
-# `json` and `P` are defined before it). Defines `S` (the node), `wait`, `j`, `PYRADOS`, and `MON_JSON` with
+# `json` and `P` are defined before it). Defines `S` (the node), `wait`, `out`, `j`, `PYRADOS`, and `MON_JSON` with
 # `mon_json` (the latter two need `S.succeed(PYRADOS, MON_JSON)` first).
 import time
+import uuid
 
 S = server  # noqa: F821 (the test driver defines the node)
 
 
+def out(cmd):
+    """Stdout of `cmd` on S, read through the shared directory (guest /tmp/shared, host S.shared_dir). The test driver
+    returns succeed()'s output over the VM's virtio console, and QEMU's virtconsole drops what the host does not read in
+    time: a large reply (100s of KB) can come back cut, and then succeed() waits forever for its trailing newline."""
+    name = f"out-{uuid.uuid4().hex}"
+    try:
+        S.succeed(f"{{ {cmd}\n}} > /tmp/shared/{name}")
+        return (S.shared_dir / name).read_text()
+    finally:
+        (S.shared_dir / name).unlink(missing_ok=True)
+
+
 def j(cmd):
-    # the CLI's stdout is JSON; once in a long poll it came back garbled (two lines, cut off): read it again
-    for attempt in range(5):
-        out = S.succeed(cmd + " -f json 2>/dev/null")
-        try:
-            return json.loads(out)
-        except ValueError:
-            print(f"unparsable output of {cmd!r} (attempt {attempt + 1}): {out[:200]!r}")
-            time.sleep(1)
-    raise Exception(f"no JSON from {cmd!r}")
+    """JSON output of a ceph CLI command."""
+    return json.loads(out(cmd + " -f json 2>/dev/null"))
 
 
 def wait(pred, what, timeout=600, step=2):

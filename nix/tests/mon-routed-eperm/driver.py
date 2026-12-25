@@ -3,8 +3,6 @@
 # peon forwards to the leader) while the leader (mon a, rank 0) is SIGSTOPped for 20 s: the peons time out the lease,
 # elect mon b, and mon c re-sends its unanswered forwards (Monitor::resend_routed_requests). On SIGCONT mon a wins
 # again: a second election and re-send.
-import uuid
-
 MONS = sorted(P["mons"])
 CLIENTS = {"rt": "profile rbd", "rtctl": "allow *"}  # name -> mon caps; rtctl is the control
 THREADS = 8
