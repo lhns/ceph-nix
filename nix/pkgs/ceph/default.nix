@@ -141,10 +141,17 @@ let
     ./patches/common/0030-mgr-prometheus-restart-engine-only-on-own-settings.patch
   ];
 
+  # Own mon fix of both tracks (ADR 0015, 0059): a peon that re-sends its routed requests after an election names their
+  # entity, as the first forward does (without it, unmanaged-snap pool ops of `profile rbd` clients got EPERM). The same
+  # file applies to 20.2.5 and 21.2.2; the test is the VM test mon-routed-eperm.
+  monResendFixes = [
+    ./patches/common/0059-mon-resent-routed-requests-keep-the-entity-name.patch
+  ];
+
   # Own cephadm smb fix of both tracks (ADR 0015, 0058): a clustered, non-domain smbd imports the users into the CTDB
   # passdb at every start, as the non-clustered one already does; configwatch alone missed changes it read while not
   # leader. The same file applies to 20.2.5 and 21.2.2; the test is part of it.
-  smbFixes = [
+  smbPassdbFixes = [
     ./patches/common/0058-cephadm-smb-clustered-passdb-import-at-start.patch
   ];
 
@@ -168,13 +175,6 @@ let
   # Test hook of pg-split-race (osd_debug_shard_map_advance_delay), applied after everything else, and only to the
   # `tentacle-split-hook` and `umbrella-split-hook` variants: test-only options never reach a production build (ADR 0022).
   splitHookPatch = ../../tests/pg-split-race/shard-map-advance-delay.patch;
-
-  # Own mon fix of both tracks (ADR 0015, 0059): a peon that re-sends its routed requests after an election names their
-  # entity, as the first forward does (without it, unmanaged-snap pool ops of `profile rbd` clients got EPERM). The same
-  # file applies to 20.2.5 and 21.2.2; the test is the VM test mon-routed-eperm.
-  monFixes = [
-    ./patches/common/0059-mon-resent-routed-requests-keep-the-entity-name.patch
-  ];
 
   # Own dashboard fix of both tracks (ADR 0015, 0042): the area charts' time axis ends at the data. The tarball ships the
   # dashboard prebuilt (ADR 0002), so besides the source patch (with its jest spec) the same edit goes into every locale's
@@ -204,9 +204,9 @@ let
         ++ deviceLightPatches
         ++ cephadmUpgradeFixes track
         ++ mgrPrometheusFixes
-        ++ monFixes
+        ++ monResendFixes
         ++ dashboardChartFixes
-        ++ smbFixes
+        ++ smbPassdbFixes
         ++ mergeRaceFixes
         ++ splitRaceFixes
         ++ extraPatches;

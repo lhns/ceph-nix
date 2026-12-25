@@ -25,10 +25,10 @@ the build (the store path of a patch is its content and base name).
   files Tentacle applies too), then the same `deviceLightPatches` as Tentacle and `cephadmUpgradeFixes` with the Umbrella
   variants of 0017 and 0039.
 - Both: `mgrPrometheusFixes` (0030), after `cephadmUpgradeFixes`, the same file on both tracks.
-- Both: `monFixes` (0059), after `mgrPrometheusFixes`, the same file on both tracks.
-- Both: `dashboardChartFixes` (0042), after `monFixes`, the same file on both tracks; with the postPatch
+- Both: `monResendFixes` (0059), after `mgrPrometheusFixes`, the same file on both tracks.
+- Both: `dashboardChartFixes` (0042), after `monResendFixes`, the same file on both tracks; with the postPatch
   `dashboardChartBundle`, because the dashboard of the tarball is prebuilt.
-- Both: `smbFixes` (0058), after `dashboardChartFixes`, the same file on both tracks.
+- Both: `smbPassdbFixes` (0058), after `dashboardChartFixes`, the same file on both tracks.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
 - Both, after it: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own

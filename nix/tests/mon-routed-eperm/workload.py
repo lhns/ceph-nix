@@ -23,7 +23,7 @@ def log(line):
         out.write(line + "\n")
 
 
-def session_mon(admin, gid, mons="abc"):
+def session_mon(admin, gid, mons):
     """The mon (of `mons`) that has a session with this global id, or None."""
     for m in mons:
         rc, buf, err = admin.mon_command(json.dumps({"prefix": "sessions", "format": "json"}), b"", timeout=20, target=m)
@@ -37,7 +37,7 @@ def connect(admin):
         c = rados.Rados(name=f"client.{NAME}", conffile=CONF, conf={"rados_mon_op_timeout": "120"})
         c.connect()
         gid = c.get_instance_id()
-        if session_mon(admin, gid, MON):
+        if session_mon(admin, gid, [MON]):
             return c, gid, attempt
         c.shutdown()
         time.sleep(0.5)
@@ -73,6 +73,7 @@ for t in threads:
     t.start()
 for t in threads:
     t.join()
-log(f"END client.{NAME} session_on_mon={session_mon(admin, gid)}")
+rc, buf, err = admin.mon_command(json.dumps({"prefix": "mon dump", "format": "json"}), b"", timeout=20)
+log(f"END client.{NAME} session_on_mon={session_mon(admin, gid, [m['name'] for m in json.loads(buf)['mons']])}")
 client.shutdown()
 admin.shutdown()

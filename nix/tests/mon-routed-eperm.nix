@@ -18,23 +18,15 @@
 let
   inherit (pkgs) lib;
   ip = "192.168.1.10";
+  # port offsets: mon a 3300/6789, b 3301/6790, c 3302/6791
   mons = {
-    a = {
-      v2 = 3300;
-      v1 = 6789;
-    };
-    b = {
-      v2 = 3301;
-      v1 = 6790;
-    };
-    c = {
-      v2 = 3302;
-      v1 = 6791;
-    };
+    a = 0;
+    b = 1;
+    c = 2;
   };
-  addrv = m: "[v2:${ip}:${toString mons.${m}.v2},v1:${ip}:${toString mons.${m}.v1}]";
+  addrv = m: "[v2:${ip}:${toString (3300 + mons.${m})},v1:${ip}:${toString (6789 + mons.${m})}]";
   params = {
-    inherit ip cycles track;
+    inherit cycles;
     fsid = "5d1c7f0a-93b4-4c1e-8a2f-6e0b7d3c4a19";
     mons = lib.mapAttrs (m: _: addrv m) mons;
   };
@@ -99,5 +91,6 @@ pkgs.testers.runNixOSTest {
     import json
     P = json.loads(${builtins.toJSON (builtins.toJSON params)})
   ''
+  + builtins.readFile ./driver-prelude.py
   + builtins.readFile ./mon-routed-eperm/driver.py;
 }
