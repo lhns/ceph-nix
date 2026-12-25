@@ -28,7 +28,7 @@ the build (the store path of a patch is its content and base name).
 - Both: `monResendFixes` (0059), after `mgrPrometheusFixes`, the same file on both tracks.
 - Both: `dashboardChartFixes` (0042), after `monResendFixes`, the same file on both tracks; with the postPatch
   `dashboardChartBundle`, because the dashboard of the tarball is prebuilt.
-- Both: `smbPassdbFixes` (0058), after `dashboardChartFixes`, the same file on both tracks.
+- Both: `smbPassdbFixes` (0058, then 0060), after `dashboardChartFixes`, the same files on both tracks.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
 - Both, after it: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own
@@ -57,7 +57,7 @@ The Tentacle tables follow (the patches carried from upstream, then our own); th
 | `0052-mon-log-acks-reach-daemons-on-peons` | ceph/ceph#72555 (main), Tentacle backport #73630 (open, approved), Umbrella backport #73631 (open, approved; its file, the same code, applies to 20.2.5 with an offset); tracker 81604 | since 20.2.0 a daemon whose mon session is on a peon never gets an `MLogAck`: its cluster-log queue grows without bound and is resent in full on every session reset, in every daemon. Test: none (upstream has none). Drop when a 20.2.x release has #73630 |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
-test of ours in each of 0006-0011, 0014-0017, 0024, 0030, 0039 and 0058 (run by `cephadm-pytest`; the header says how it fails without the patch).
+test of ours in each of 0006-0011, 0014-0017, 0024, 0030, 0039, 0058 and 0060 (run by `cephadm-pytest`; the header says how it fails without the patch).
 0012's test is C++ and not built (`WITH_TESTS=false`); 0013 has none (the ceph-host VM test checks it):
 
 | Patch | Upstream | Why |
@@ -82,6 +82,7 @@ test of ours in each of 0006-0011, 0014-0017, 0024, 0030, 0039 and 0058 (run by 
 | `0057-rocksdb-include-cstdint` | none found for 20.2.x (2026-12); Umbrella's rocksdb fork has the includes | 20.2.5's bundled rocksdb does not compile without `#include <cstdint>` in `db/blob/blob_file_meta.h` and `include/rocksdb/trace_record.h` (it fails with the GCC 15 of nixpkgs 26.05); it replaces the `-includecstdint` CXX flag that `common.nix` forced on the whole build |
 | `0058-cephadm-smb-clustered-passdb-import-at-start` | none in Ceph (main's clustered smbd has no passdb step either). The cause is in sambacc (samba-server image, not patched here): samba-in-kubernetes/sambacc issue 227 and PR 228, both open, the PR not approved | in clustered mode configwatch writes the CTDB passdb only while CTDB leader (otherwise only a (re)deploy seeds it, through the init container and `ctdb-migrate` on node 0); a read while not leader (at its start, before CTDB elects one) still became its baseline, so `ceph smb apply` user and password changes were never imported and a daemon restart did not help (production 2026-12-21, fixed by hand with `samba-container import-users`). The clustered, non-domain smbd now runs `--setup=users_passdb` after `smb_ctdb` (so it writes CTDB, not a local tdb) on every start and node, as the non-clustered smbd already does through sambacc's default steps; idempotent. A failing import keeps smbd down (10 s retries, at most 5 starts in 30 min), e.g. a user without a password, on every node. Still open: a change read while no watcher is leader waits for the next daemon start; removed users stay (sambacc only adds). Test: `src/cephadm/tests/test_smb_passdb.py` (cephadm-pytest; fails without the patch). Drop when a release of the track imports the clustered passdb at start, or the image's sambacc imports on becoming leader |
 | `0059-mon-resent-routed-requests-keep-the-entity-name` | none found (2026-12-25; main's `resend_routed_requests()` is the same; `MForward::entity_name` came in 87734747dca1, 2014, set only in `forward_request_leader()`). Not filed upstream (owner's call; tracker text drafted in ceph-ops) | after an election a peon re-sends its unanswered forwarded requests through `Monitor::resend_routed_requests()`, which left `MForward::entity_name` empty; the new leader then looks up an empty name in the key server, so an unmanaged-snap pool op of a client with mon caps `profile rbd` (ceph-csi) got EPERM. Production: 15 CSI snapshot create/delete EPERMs 2026-10-24 to 12-24, each 0.05-23 s after a new leader; lab: 60 EPERMs on 124 re-sent pool ops in 10 elections, none for an `allow *` control. Now the same four lines as `forward_request_leader()`. Test: VM test `mon-routed-eperm` (both tracks; fails on an EPERM and when no pool op was re-sent). Drop when a release of the track sets the name in the re-send |
+| `0060-mgr-smb-reject-users-without-a-password` | none in Ceph (main's smb staging checks no passwords, 2026-12-25) | with 0058 the clustered smbd imports the users at every start, and sambacc raises on a user with neither a password nor an nt_hash (or a non-hex nt_hash), so one such entry, which the mgr accepted, kept smbd down on every node at its next start. `ceph smb apply` (and `cluster create --define-user-pass 'u%'`) now fails for such a resource with the user names; exactly sambacc's set (`password: null` is the password "None" there and passes); stored resources are not rechecked. Test: `src/pybind/mgr/smb/tests/test_users_passwords.py` (cephadm-pytest, which now runs the smb module's tests; fails without the patch). Drop with 0058, or when a release of the track rejects such users |
 
 Umbrella (21.2.2), per patch:
 
@@ -139,6 +140,7 @@ Umbrella (21.2.2), per patch:
 | 0057 | no | Tentacle only: 21.2.2's rocksdb fork has the includes |
 | 0058 | yes | `SMBDContainer.args()` is the same in 21.2.2 and 20.2.5 (offsets only); the same file applies with no fuzz; the test is a new file |
 | 0059 | yes | `resend_routed_requests()` is the same in 21.2.2 (offset only); the same file applies to both tracks |
+| 0060 | yes | `_check_users_and_groups_present()` and the fixtures are the same in 21.2.2 and 20.2.5 (offsets only); the same file applies with no fuzz; the test is a new file |
 
 Umbrella moved from 21.2.0 to 21.2.2 on 2026-12-23. 21.2.1 (2026-12-14) is the first Umbrella backport release and
 21.2.2 adds one RGW security fix (#75404). They brought 0032-0035, 0040 and the #71980 half of 0031, which were
@@ -159,7 +161,7 @@ Rules:
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 brings none; 0005's is a
   teuthology test, not run here). CI builds with `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run.
   The `cephadm-pytest` job (ceph-nix #42) runs the cephadm and mgr cephadm unit tests on the patched source: the tests
-  of 0002, 0003, 0006-0011, 0015-0017, 0022-0024, 0030 (`tests/test_prometheus_engine_restart.py`), 0039, 0058 (`src/cephadm/tests/test_smb_passdb.py`) and 0037 (`tests/test_mgr_ports.py` on Tentacle, `src/cephadm/tests/test_deploy.py` on Umbrella), the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
+  of 0002, 0003, 0006-0011, 0015-0017, 0022-0024, 0030 (`tests/test_prometheus_engine_restart.py`), 0039, 0058 (`src/cephadm/tests/test_smb_passdb.py`), 0060 (`smb/tests/test_users_passwords.py`, with the smb module's suite) and 0037 (`tests/test_mgr_ports.py` on Tentacle, `src/cephadm/tests/test_deploy.py` on Umbrella), the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
   0014's two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by
   the ceph-host VM test) are not run by it. The functional tests (`tests/cephadm.sh`, VM tests) deploy with the patched
   cephadm and run OSDs with the patched code.
@@ -180,7 +182,7 @@ Rules:
   explicit). Where 21.x moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied
   instead of the file in `patches/tentacle/`; the fix is the same. Checked against the 21.2.2 tarball: each patch
   applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
-  not in these lists; 0005, 0010, 0013-0016, 0019-0021, 0030, 0042, 0044, 0052, 0058 and 0059 are the same file on both tracks
+  not in these lists; 0005, 0010, 0013-0016, 0019-0021, 0030, 0042, 0044, 0052 and 0058-0060 are the same file on both tracks
   (`patches/common/`).
 
 The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped

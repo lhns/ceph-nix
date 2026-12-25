@@ -1,4 +1,4 @@
-# Python unit tests of cephadm (src/cephadm/tests) and of the mgr cephadm and orchestrator modules (src/pybind/mgr/{cephadm,orchestrator}/tests,
+# Python unit tests of cephadm (src/cephadm/tests) and of the mgr cephadm, orchestrator and smb modules (src/pybind/mgr/{cephadm,orchestrator,smb}/tests,
 # plus the tests of patches 0010 and 0030 in src/pybind/mgr/tests), run on
 # the patched Ceph source of a track (`ceph.src`, an applyPatches over the release tarball). Needs no compiled Ceph, so a
 # Python patch is tested in minutes, not after a 2 h build. Mirrors upstream's tox setup (src/cephadm/tox.ini, src/pybind/mgr/tox.ini).
@@ -84,7 +84,7 @@ pkgs.runCommand "cephadm-pytest-${ceph.version}"
     # tests/test_crash.py and tests/test_prometheus_engine_restart.py come with ceph-nix patches 0010 and 0030, which both
     # tracks carry: they must exist
     pushd pybind/mgr
-    UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests orchestrator/tests tests/test_crash.py tests/test_prometheus_engine_restart.py || failed=1
+    UNITTEST=true PYTHONPATH=$PWD/..:$PWD/../../python-common     pytest -p no:cacheprovider -v $(deselect mgr) cephadm/tests orchestrator/tests smb/tests tests/test_crash.py tests/test_prometheus_engine_restart.py || failed=1
     popd
 
     [ $failed = 0 ]

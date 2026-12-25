@@ -8,3 +8,4 @@ umbrella cephadm tests/test_cephadm.py::TestRmClusterConfigCleanup::test_config_
 umbrella cephadm tests/test_cephadm.py::TestRmClusterConfigCleanup::test_config_file_wrong_fsid # pyfakefs 5.3.5 (tox's pin) does not fake shutil.rmtree's fd-based path of Python 3.12 (Umbrella only)
 umbrella cephadm tests/test_cephadm.py::TestRmClusterConfigCleanup::test_config_nonempty_directory # pyfakefs 5.3.5 (tox's pin) does not fake shutil.rmtree's fd-based path of Python 3.12 (Umbrella only)
 umbrella cephadm tests/test_cephadm.py::TestRmClusterConfigCleanup::test_config_not_exists # pyfakefs 5.3.5 (tox's pin) does not fake shutil.rmtree's fd-based path of Python 3.12 (Umbrella only)
+all mgr smb/tests/test_fs.py::test_caching_fs_path_resolver # upstream test isolation, fails unpatched: the mocked cephfs (tests/__init__.py, a Mock) loses ObjectNotFound when test_mocked_fs_path_resolver's monkeypatch is undone, so this setattr raises; passes alone
