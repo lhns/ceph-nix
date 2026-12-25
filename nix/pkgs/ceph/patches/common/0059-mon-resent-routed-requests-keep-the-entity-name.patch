@@ -1,0 +1,31 @@
+# mon: a peon that re-sends its routed requests to a new leader names their entity, as the first forward does.
+# Own patch; no upstream fix or PR found (2026-12-25; main's resend_routed_requests() is the same). Upstream added
+# MForward::entity_name in 87734747dca1 (2014, "stash auth entity name") and set it in forward_request_leader() only.
+# Not filed upstream (owner's call; a tracker text is drafted in ceph-ops state/2026-12-25-mon-routed-eperm).
+# Why: after an election the peon re-sends each request it forwarded and got no answer for through
+# resend_routed_requests(), which builds the MForward with the caps but an empty entity_name. The leader's session for
+# it then has no name, so a check that looks the entity up in the key server fails: an unmanaged-snap pool op from a
+# client whose mon caps lack `osd pool op unmanaged-snap` (mon 'profile rbd', e.g. ceph-csi) gets EPERM ("got
+# unmanaged-snap pool op from entity with insufficient privileges"). Production: 15 ceph-csi snapshot create/delete
+# EPERMs 2026-10-24 to 12-24, each 0.05-23 s after a new leader. Reproduced on the lab (ceph-ops state above).
+# Change: the same four lines as forward_request_leader(). The other fields match the first forward already: caps and
+# con_features from the routed request, client type and addrs from its connection (the decoded copy of the
+# message has none).
+# Test: VM test mon-routed-eperm (both tracks): three mons with cephx, self-managed snap create/remove through the
+# third mon while the leader is stopped and continued; fails on an EPERM, and when no pool op was re-sent.
+# Drop when: a release of the track sets entity_name in resend_routed_requests().
+--- a/src/mon/Monitor.cc
++++ b/src/mon/Monitor.cc
+@@ -4602,6 +4602,12 @@ void Monitor::resend_routed_requests()
+       forward->client_addrs = rr->con->get_peer_addrs();
+       forward->client_socket_addr = rr->con->get_peer_socket_addr();
+       forward->set_priority(req->get_priority());
++      // as forward_request_leader() does: the leader checks caps by this name
++      if (rr->session->auth_handler) {
++        forward->entity_name = rr->session->entity_name;
++      } else if (req->get_source().is_mon()) {
++        forward->entity_name.set_type(CEPH_ENTITY_TYPE_MON);
++      }
+       send_mon_message(forward, mon);
+     }
+   }
