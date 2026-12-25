@@ -27,6 +27,7 @@ the build (the store path of a patch is its content and base name).
 - Both: `mgrPrometheusFixes` (0030), after `cephadmUpgradeFixes`, the same file on both tracks.
 - Both: `dashboardChartFixes` (0042), after `mgrPrometheusFixes`, the same file on both tracks; with the postPatch
   `dashboardChartBundle`, because the dashboard of the tarball is prebuilt.
+- Both: `smbFixes` (0058), after `dashboardChartFixes`, the same file on both tracks.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
 - Both, after it: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own
@@ -55,7 +56,7 @@ The Tentacle tables follow (the patches carried from upstream, then our own); th
 | `0052-mon-log-acks-reach-daemons-on-peons` | ceph/ceph#72555 (main), Tentacle backport #73630 (open, approved), Umbrella backport #73631 (open, approved; its file, the same code, applies to 20.2.5 with an offset); tracker 81604 | since 20.2.0 a daemon whose mon session is on a peon never gets an `MLogAck`: its cluster-log queue grows without bound and is resent in full on every session reset, in every daemon. Test: none (upstream has none). Drop when a 20.2.x release has #73630 |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
-test of ours in each of 0006-0011, 0014-0017, 0024, 0030 and 0039 (run by `cephadm-pytest`; the header says how it fails without the patch).
+test of ours in each of 0006-0011, 0014-0017, 0024, 0030, 0039 and 0058 (run by `cephadm-pytest`; the header says how it fails without the patch).
 0012's test is C++ and not built (`WITH_TESTS=false`); 0013 has none (the ceph-host VM test checks it):
 
 | Patch | Upstream | Why |
@@ -78,6 +79,7 @@ test of ours in each of 0006-0011, 0014-0017, 0024, 0030 and 0039 (run by `cepha
 | `0030-mgr-prometheus-restart-engine-only-on-own-settings` | none found (2026-12; main's serve loop is the same). Tracker 83362 (open, target v20.2.6, no PR) reports it for dashboard logins and suggests this fix; not filed by us (a tracker text is drafted in the PR that added the patch) | `config_notify()` comes for any mgr or global option of any module and when the mgr's mon session re-delivers its config; the serve loop restarted the HTTP engine on each, so `/metrics` was down about 20 s 1-2 times a day (balancer, dashboard, `container_image`, mon elections) and snaptrim-guard went blind. Now it restarts only when what the engine was started with differs: `server_addr`, `server_port`, `scrape_interval`, `stale_cache_strategy`, the scheme from `orch get-security-config` (re-read on every notification, so the mgmt-gateway switch to https still restarts it) and the cephadm root CA (each `generate-certificates` call issues a new certificate, so the CA identifies it). The scheme and the CA are recorded from the `configure()` call that starts the engine, which falls back to http on any unreadable config; an unreadable security config or CA is neither a change nor no change (a restart would drop a healthy https engine to http; ignoring it would lose an http to https switch), so the loop checks again 5 times, 10 s apart, per notification and then keeps the engine. The scrape options are now reread on each start, so their restart applies them. Test: `tests/test_prometheus_engine_restart.py` (cephadm-pytest; its serve-loop test fails without the patch) and the ceph-host VM test (both tracks: `mgr/balancer/mode` keeps the engine, `mgr/prometheus/server_port` moves it). Drop when a release of the track restarts the engine only for its own settings (ceph/ceph#74288, open, only stops the dashboard login's option write) |
 | `0042-dashboard-area-chart-time-axis-ends-at-the-data` | none found (2026-12); main's `area-chart.component.ts` has the same options | the Overview > Performance charts (Carbon line charts) drew their time axis an hour (on a 6 h span) past the first and last point on each side: `timeScale.addSpaceOnEdges` defaults to 1 (measured: 08:40-14:40 data on 07:40-15:40). Now 0, for every `cd-area-chart` of type line. The tarball's dashboard is prebuilt (ADR 0002), so the same edit is made in the minified bundle of every locale by `dashboardChartBundle` (`default.nix`; the build fails if a locale lacks the code to edit) besides the source patch. Tests: the component's jest spec in the patch (not run by CI), and the ceph-host VM test checks every locale's bundle in the package |
 | `0057-rocksdb-include-cstdint` | none found for 20.2.x (2026-12); Umbrella's rocksdb fork has the includes | 20.2.5's bundled rocksdb does not compile without `#include <cstdint>` in `db/blob/blob_file_meta.h` and `include/rocksdb/trace_record.h` (it fails with the GCC 15 of nixpkgs 26.05); it replaces the `-includecstdint` CXX flag that `common.nix` forced on the whole build |
+| `0058-cephadm-smb-clustered-passdb-import-at-start` | none in Ceph (main's clustered smbd has no passdb step either). The cause is in sambacc (samba-server image, not patched here): samba-in-kubernetes/sambacc issue 227 and PR 228, both open, the PR not approved | in clustered mode only configwatch wrote the CTDB passdb, and only while CTDB leader; a read while not leader (at its start, before CTDB elects one) still became its baseline, so `ceph smb apply` user and password changes were never imported and a daemon restart did not help (production 2026-12-21, fixed by hand with `samba-container import-users`). The clustered, non-domain smbd now runs `--setup=users_passdb` after `smb_ctdb` (so it writes CTDB, not a local tdb) on every start and node, as the non-clustered smbd already does through sambacc's default steps; idempotent. Still open: a change read while no watcher is leader waits for the next daemon start; removed users stay (sambacc only adds). Test: `src/cephadm/tests/test_smb_passdb.py` (cephadm-pytest; fails without the patch). Drop when a release of the track imports the clustered passdb at start, or the image's sambacc imports on becoming leader |
 
 Umbrella (21.2.2), per patch:
 
@@ -133,6 +135,7 @@ Umbrella (21.2.2), per patch:
 | 0055 | yes, upstream backport | Umbrella only: #71788 (open, approved; main's #71369, tracker 79952). A flock owner upgrading a shared lock left a bogus `held_locks` entry; every later exclusive lock on the file hung until the MDS restarted (Ganesha, SMB). Unchanged; its teuthology workunit is part of the file, not run |
 | 0056 | yes, upstream backport | Umbrella only: #71794 (open, approved; main's #71075, tracker 79517). `ceph_readdirplus_r()` skipped an entry at a dirfrag hash boundary, so listings through nfs-ganesha missed files in large fragmented directories. Unchanged |
 | 0057 | no | Tentacle only: 21.2.2's rocksdb fork has the includes |
+| 0058 | yes | `SMBDContainer.args()` is the same in 21.2.2 and 20.2.5 (offsets only); the same file applies with no fuzz; the test is a new file |
 
 Umbrella moved from 21.2.0 to 21.2.2 on 2026-12-23. 21.2.1 (2026-12-14) is the first Umbrella backport release and
 21.2.2 adds one RGW security fix (#75404). They brought 0032-0035, 0040 and the #71980 half of 0031, which were
@@ -153,7 +156,7 @@ Rules:
 - Tests: the upstream unit tests are part of the patches where upstream has them (0004 brings none; 0005's is a
   teuthology test, not run here). CI builds with `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run.
   The `cephadm-pytest` job (ceph-nix #42) runs the cephadm and mgr cephadm unit tests on the patched source: the tests
-  of 0002, 0003, 0006-0011, 0015-0017, 0022-0024, 0030, 0039 (`tests/test_prometheus_engine_restart.py`) and 0037 (`tests/test_mgr_ports.py` on Tentacle, `src/cephadm/tests/test_deploy.py` on Umbrella), the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
+  of 0002, 0003, 0006-0011, 0015-0017, 0022-0024, 0030 (`tests/test_prometheus_engine_restart.py`), 0039, 0058 (`src/cephadm/tests/test_smb_passdb.py`) and 0037 (`tests/test_mgr_ports.py` on Tentacle, `src/cephadm/tests/test_deploy.py` on Umbrella), the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
   0014's two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by
   the ceph-host VM test) are not run by it. The functional tests (`tests/cephadm.sh`, VM tests) deploy with the patched
   cephadm and run OSDs with the patched code.
@@ -174,7 +177,7 @@ Rules:
   explicit). Where 21.x moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied
   instead of the file in `patches/tentacle/`; the fix is the same. Checked against the 21.2.2 tarball: each patch
   applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
-  not in these lists; 0005, 0010, 0013-0016, 0019-0021, 0030, 0042, 0044 and 0052 are the same file on both tracks
+  not in these lists; 0005, 0010, 0013-0016, 0019-0021, 0030, 0042, 0044, 0052 and 0058 are the same file on both tracks
   (`patches/common/`).
 
 The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped

@@ -1,0 +1,87 @@
+# cephadm smb: a clustered, non-domain smbd imports the users into the passdb at every start (`--setup=users_passdb`).
+# Own patch, not in official Ceph. Upstream of the cause (sambacc, in the samba-server image, not patched here):
+# samba-in-kubernetes/sambacc issue 227 (open) and PR 228 (open, not approved: the maintainer asks for a real
+# reproduction). Ceph main (2026-12) still starts the clustered smbd without the step; ceph/ceph#70679 (tracker 78870)
+# moves configwatch to `run --wait-for=ctdb configwatch`, which narrows the start race but leaves the gating.
+# Why: in clustered mode the passdb (a CTDB persistent database, shared by the nodes) was written only by configwatch
+# (`update-config --watch`), and only by the leader: sambacc `_when_leader` skips `_sync_passdb` on a node that is not
+# the CTDB leader, but the watch loop still takes that read as its baseline. A watcher that first reads the config
+# while not leader (at its start ctdb has not elected one yet), or a change read while leadership moves, is never
+# imported: `ceph smb apply` password changes did not reach the passdb, and a daemon restart did not help (production
+# 2026-12-21; the fix by hand was `samba-container import-users`). Not clustered, `run smbd` has no --setup and runs
+# sambacc's default steps, which include users_passdb, so only the clustered branch lacked it.
+# Change: SMBDContainer adds `--setup=users_passdb` after `--setup=smb_ctdb` (which makes smb.conf clustered, so the
+# import goes to ctdb, not to a local passdb.tdb); `--wait-for=ctdb` runs before the setup steps. Not leader-gated:
+# every node imports at its start, the same function as import-users, create-or-update (idempotent). Domain members
+# have no local users and get no step. A failing import now keeps smbd from starting (as `--setup=users` and the
+# non-clustered default steps already do), e.g. a user entry without a password (sambacc raises).
+# Not fixed here: a change read while no watcher is leader is still missed until the next daemon start (sambacc PR
+# 228's area); users removed from the config stay in the passdb and passwd (sambacc only adds or updates).
+# Test: src/cephadm/tests/test_smb_passdb.py (new, run by cephadm-pytest): the clustered step order, none for a domain
+# member, the non-clustered args unchanged; the first test fails without the patch. No VM test covers smb.
+# Both tracks, same file (20.2.5: offsets only). Drop when: a release of the track imports the clustered passdb at
+# start, or sambacc's configwatch imports on becoming leader and the image carries it.
+diff --git a/src/cephadm/cephadmlib/daemons/smb.py b/src/cephadm/cephadmlib/daemons/smb.py
+index 3026d65..fcc0ba4 100644
+--- a/src/cephadm/cephadmlib/daemons/smb.py
++++ b/src/cephadm/cephadmlib/daemons/smb.py
+@@ -370,6 +370,14 @@ class SMBDContainer(SambaContainerCommon):
+             auth_kind = 'nsswitch' if self.cfg.domain_member else 'users'
+             args.append(f'--setup={auth_kind}')
+             args.append('--setup=smb_ctdb')
++            if not self.cfg.domain_member:
++                # Import the users into the clustered passdb at every start,
++                # as `run smbd` without --setup does when not clustered.
++                # configwatch only imports on a change it reads while leader,
++                # so a change it read while not leader (at its start, before
++                # ctdb elects one) was never imported. After smb_ctdb, so the
++                # import goes to ctdb and not to a local passdb.tdb.
++                args.append('--setup=users_passdb')
+             args.append('--wait-for=ctdb')
+         args.append('smbd')
+         return args
+diff --git a/src/cephadm/tests/test_smb_passdb.py b/src/cephadm/tests/test_smb_passdb.py
+new file mode 100644
+index 0000000..2d46b99
+--- /dev/null
++++ b/src/cephadm/tests/test_smb_passdb.py
+@@ -0,0 +1,39 @@
++# ceph-nix patch 0058: a clustered smbd imports the users into the passdb at
++# start, after smb_ctdb. Without the patch the step is missing.
++from cephadmlib.daemon_identity import DaemonIdentity
++from cephadmlib.daemons.smb import Config, SMBDContainer
++
++
++def _smbd_args(clustered, domain_member):
++    cfg = Config(
++        identity=DaemonIdentity('fsid', 'smb', 'c1.0.host.abc'),
++        instance_id='c1',
++        source_config='rados://.smb/c1/config.smb',
++        domain_member=domain_member,
++        clustered=clustered,
++    )
++    return SMBDContainer(cfg).args()
++
++
++def _setup_steps(args):
++    return [a for a in args if a.startswith('--setup=')]
++
++
++def test_clustered_smbd_imports_passdb_after_smb_ctdb():
++    args = _smbd_args(clustered=True, domain_member=False)
++    assert _setup_steps(args) == [
++        '--setup=users',
++        '--setup=smb_ctdb',
++        '--setup=users_passdb',
++    ]
++    assert args[-2:] == ['--wait-for=ctdb', 'smbd']
++
++
++def test_clustered_domain_member_smbd_has_no_passdb_step():
++    args = _smbd_args(clustered=True, domain_member=True)
++    assert _setup_steps(args) == ['--setup=nsswitch', '--setup=smb_ctdb']
++
++
++def test_non_clustered_smbd_keeps_default_steps():
++    # no --setup: sambacc runs its default steps, users_passdb included
++    assert _smbd_args(clustered=False, domain_member=False) == ['run', 'smbd']

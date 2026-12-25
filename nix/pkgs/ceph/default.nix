@@ -141,6 +141,13 @@ let
     ./patches/common/0030-mgr-prometheus-restart-engine-only-on-own-settings.patch
   ];
 
+  # Own cephadm smb fix of both tracks (ADR 0015, 0058): a clustered, non-domain smbd imports the users into the CTDB
+  # passdb at every start, as the non-clustered one already does; configwatch alone missed changes it read while not
+  # leader. The same file applies to 20.2.5 and 21.2.2; the test is part of it.
+  smbFixes = [
+    ./patches/common/0058-cephadm-smb-clustered-passdb-import-at-start.patch
+  ];
+
   # The PG-merge race fix of both tracks (ADR 0020), applied after the other lists: 0027 the upstream nopgchange skip in
   # adjust_pgs (5c6e53d3bf, in no release), 0028 (mgr) merges only on stats of the current mapping, 0029 (OSD) backs off a
   # premerge that would wait for backfill. One fix, carried and dropped together; the same files apply to 20.2.5 and
@@ -191,6 +198,7 @@ let
         ++ cephadmUpgradeFixes track
         ++ mgrPrometheusFixes
         ++ dashboardChartFixes
+        ++ smbFixes
         ++ mergeRaceFixes
         ++ splitRaceFixes
         ++ extraPatches;
