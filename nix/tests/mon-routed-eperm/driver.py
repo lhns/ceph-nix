@@ -85,9 +85,10 @@ u = str(uuid.uuid4())
 S.succeed(
     "mkdir -p /var/lib/ceph/osd/ceph-0",
     f"ceph osd new {u}",
-    f"ceph-osd -i 0 --mkfs --mkkey --osd-uuid {u}",
-    "ceph auth add osd.0 osd 'allow *' mon 'allow profile osd' mgr 'allow profile osd'"
-    " -i /var/lib/ceph/osd/ceph-0/keyring",
+    # the key first: --mkfs fetches its config from the mons, which needs cephx
+    "ceph auth get-or-create osd.0 osd 'allow *' mon 'allow profile osd' mgr 'allow profile osd'"
+    " -o /var/lib/ceph/osd/ceph-0/keyring",
+    f"ceph-osd -i 0 --mkfs --osd-uuid {u}",
     "systemd-run --unit=ceph-osd-0 --property=Restart=no ceph-osd -f -i 0",
 )
 S.wait_until_succeeds("ceph osd stat -f json | grep -q '\"num_up_osds\":1'", timeout=300)
