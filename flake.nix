@@ -77,6 +77,19 @@
           memorySize = 6144;
           globalTimeout = 3600;
         };
+
+      # Messages resent into a new session around a markdown (patch 0061, msgr rebind): CLS loops on an optimized EC pool
+      # and a replicated pool while every OSD in turn is marked down, 100 markdowns in all (25 per OSD).
+      ecMarkdownDup =
+        track:
+        import ./nix/tests/osd-cluster.nix {
+          inherit pkgs self track;
+          name = "ec-markdown-dup";
+          driver = ./nix/tests/ec-markdown-dup/driver.py;
+          files."workload.py" = ./nix/tests/ec-markdown-dup/workload.py;
+          # an OSD is marked down far more often than the default allows within osd_max_markdown_period
+          extraConf = "osd_max_markdown_count = 1000";
+        };
     in
     {
       formatter.${system} = pkgs.nixfmt;
@@ -145,25 +158,10 @@
           inherit pkgs self;
           track = "umbrella";
         };
-        # Messages resent into a new session around a markdown (patch 0061, msgr rebind): CLS loops on an optimized EC
-        # pool and a replicated pool while every OSD in turn is marked down, 100 times; both tracks (jobs of
+        # Messages resent into a new session around a markdown (patch 0061), both tracks (jobs of
         # .github/workflows/vm-tests.yml).
-        test-ec-markdown-dup = import ./nix/tests/osd-cluster.nix {
-          inherit pkgs self;
-          name = "ec-markdown-dup";
-          driver = ./nix/tests/ec-markdown-dup/driver.py;
-          files."workload.py" = ./nix/tests/ec-markdown-dup/workload.py;
-          # every OSD is marked down about 25 times within 10 minutes
-          extraConf = "osd_max_markdown_count = 1000";
-        };
-        test-ec-markdown-dup-umbrella = import ./nix/tests/osd-cluster.nix {
-          inherit pkgs self;
-          track = "umbrella";
-          name = "ec-markdown-dup";
-          driver = ./nix/tests/ec-markdown-dup/driver.py;
-          files."workload.py" = ./nix/tests/ec-markdown-dup/workload.py;
-          extraConf = "osd_max_markdown_count = 1000";
-        };
+        test-ec-markdown-dup = ecMarkdownDup "tentacle";
+        test-ec-markdown-dup-umbrella = ecMarkdownDup "umbrella";
         # 6 split cycles in the vm-tests matrix (unfixed, 6-8 of 12 cycles asserted, so a run misses it about 0.4 % of
         # the time); 12 on dispatch (`-long`, e.g. after a change to the OSD's split or map code)
         test-pg-split-race = splitRace "tentacle" 6;
