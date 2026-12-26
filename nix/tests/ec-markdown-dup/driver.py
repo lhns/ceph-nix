@@ -3,13 +3,18 @@
 # processes the map marking it down drops its cluster sessions before its new address is in place, so a peer resends
 # its unacked messages into a fresh session: EC sub-writes, their replies and osd_repops arrive twice at the OSD just
 # marked down. The primary then aborted in handle_sub_write_reply (map::at), a replica in add_log_entry
-# (version <= last_update). Unpatched, 5 of 16 runs of 100 markdowns aborted an OSD (scratch runs, 2026-12-25).
+# (version <= last_update). Unpatched, 5 of 6 runs of 100 markdowns had a resent session and about 30 % aborted an
+# OSD (2026-12-25).
 # Fails on any OSD assert or signal, and on any resent message: a new cluster session whose first message does not
 # have seq 1 (the messenger logs "missed message? skipped from seq 0 to N" at level 0), which is seen far more often
 # than an abort.
 W = "/run/pyrados /etc/ec-markdown-dup/workload.py"
-ROUNDS = P.get("rounds", 25)
-LOOPS = P.get("loops", 6)
+ROUNDS = 25  # markdowns per OSD
+LOOPS = 6  # CLS loops per pool
+WARMUP = 10  # s of load before the first markdown
+SETTLE = 3  # s after a markdown, so the OSD has seen the map marking it down before we wait for it to be up
+UP_TIMEOUT = 300  # s for all OSDs to be up again
+PAUSE = 1  # s between the OSDs being up again and the next markdown
 # the messenger's line for a session whose first message is not seq 1
 SKIPPED = r"missed message\?  skipped from seq 0 to"
 
@@ -26,27 +31,30 @@ S.succeed(
 )
 wait(lambda: clean("ecopt") and clean("rep"), "ecopt and rep active+clean", 600)
 for i in range(LOOPS):
-    S.succeed(f"systemd-run --unit=cls-ec-{i} --setenv=POOL=ecopt {W} {i} 7200")
-    S.succeed(f"systemd-run --unit=cls-rep-{i} --setenv=POOL=rep {W} {i} 7200")
-time.sleep(10)
+    S.succeed(f"systemd-run --unit=cls-ec-{i} --setenv=POOL=ecopt {W} {i}")
+    S.succeed(f"systemd-run --unit=cls-rep-{i} --setenv=POOL=rep {W} {i}")
+time.sleep(WARMUP)
 
 crash = []
 downs = 0
-for r in range(ROUNDS):
-    for o in OSDS:
-        S.succeed(f"ceph osd down {o}")
-        downs += 1
-        time.sleep(3)
-        wait(lambda: up_osds() == len(OSDS) or crashed_osds(), "all OSDs up again (or an OSD abort)", 300)
-        crash = crashed_osds()
-        if crash:
-            break
-        time.sleep(1)
+for downs, o in enumerate((o for _ in range(ROUNDS) for o in OSDS), 1):
+    S.succeed(f"ceph osd down {o}")
+    time.sleep(SETTLE)
+    wait(lambda: up_osds() == len(OSDS) or crashed_osds(), "all OSDs up again (or an OSD abort)", UP_TIMEOUT)
+    crash = crashed_osds()
     if crash:
         break
-    print(f"round {r + 1}: no OSD abort ({downs} downs)")
+    time.sleep(PAUSE)
+    if downs % len(OSDS) == 0:
+        print(f"round {downs // len(OSDS)}: no OSD abort ({downs} downs)")
 
-units = " ".join(f"cls-ec-{i} cls-rep-{i}" for i in range(LOOPS))
+names = [f"cls-{k}-{i}" for i in range(LOOPS) for k in ("ec", "rep")]
+units = " ".join(names)
+# a loop that died on its own would make a pass vacuous (an OSD crash is reported below instead)
+states = out(f"systemctl is-active {units} || true").split()
+dead = [n for n, st in zip(names, states) if st != "active"]
+if dead and not crash:
+    raise Exception(f"workload loop died before the end: {' '.join(dead)}")
 S.succeed(f"systemctl stop {units} || true")
 # lines as logged (a crash dump repeats them indented, with a "-N>" prefix)
 resent = out(f"grep -hE '^[0-9]{{4}}-.*{SKIPPED}' /var/log/ceph/ceph-osd.*.log || true").splitlines()
