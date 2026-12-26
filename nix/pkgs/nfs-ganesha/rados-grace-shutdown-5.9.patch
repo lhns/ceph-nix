@@ -1,0 +1,71 @@
+ganesha-rados-grace: shut down the client before process exit (5.9 port of nfs-ganesha b067d801)
+
+main returned with the librados client still running, so its threads raced C++ static destruction:
+about 0.5-2.4 % of runs aborted (std::bad_variant_access, map::at) or segfaulted at exit.
+
+--- a/src/tools/ganesha-rados-grace.c
++++ b/src/tools/ganesha-rados-grace.c
+@@ -40,8 +40,9 @@
+ #include <rados_grace.h>
+ 
+ static int
+-cluster_connect(rados_ioctx_t *io_ctx, const char *id, const char *cephconf,
+-		const char *pool, const char *ns, bool create)
++cluster_connect(rados_t *cluster, rados_ioctx_t *io_ctx, const char *id,
++		const char *cephconf, const char *pool, const char *ns,
++		bool create)
+ {
+ 	int ret;
+ 	rados_t clnt;
+@@ -51,6 +52,7 @@
+ 		fprintf(stderr, "rados_create: %d\n", ret);
+ 		return ret;
+ 	}
++	*cluster = clnt;
+ 
+ 	ret = rados_conf_read_file(clnt, cephconf);
+ 	if (ret < 0) {
+@@ -101,7 +103,8 @@
+ int main(int argc, char * const *argv)
+ {
+ 	int			ret, nodes = 0;
+-	rados_ioctx_t		io_ctx;
++	rados_t			cluster = NULL;
++	rados_ioctx_t		io_ctx = NULL;
+ 	const char		*cmd = "dump";
+ 	uint64_t		cur, rec;
+ 	char			*userid = NULL;
+@@ -145,10 +148,11 @@
+ 	}
+ 
+ 	do_add = !strcmp(cmd, "add");
+-	ret = cluster_connect(&io_ctx, userid, cephconf, pool, ns, do_add);
++	ret = cluster_connect(&cluster, &io_ctx, userid, cephconf, pool, ns,
++			      do_add);
+ 	if (ret) {
+ 		fprintf(stderr, "Can't connect to cluster: %d\n", ret);
+-		return 1;
++		goto out;
+ 	}
+ 
+ 	if (!strcmp(cmd, "dump")) {
+@@ -166,7 +170,7 @@
+ 		ret = rados_grace_create(io_ctx, oid);
+ 		if (ret < 0 && ret != -EEXIST) {
+ 			fprintf(stderr, "Can't create grace db: %d\n", ret);
+-			return 1;
++			goto out;
+ 		}
+ 		ret = rados_grace_add(io_ctx, oid, nodes, nodeids);
+ 	} else if (!strcmp(cmd, "start")) {
+@@ -196,6 +200,10 @@
+ 		ret = -EINVAL;
+ 	}
+ out:
++	if (io_ctx)
++		rados_ioctx_destroy(io_ctx);
++	if (cluster)
++		rados_shutdown(cluster);
+ 	if (ret) {
+ 		fprintf(stderr, "Failure: %d\n", ret);
+ 		return 1;
