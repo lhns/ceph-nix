@@ -62,15 +62,18 @@ jobs:
         # About 10 minutes: test-ec-write-truncate, a write and an unaligned truncate in one op on an EC pool (patch 0044),
         # with a replicated control. About 15 minutes: test-mon-routed-eperm, a pool op re-sent by a peon after an election
         # must keep its entity name (patch 0059): 3 cephx mons, a leader stopped 4 times, a profile-rbd and an allow-* client.
+        # About 25 minutes: test-ec-markdown-dup, 100 markdowns under CLS load on an optimized EC and a replicated pool
+        # must not make a peer resend messages into a new session or abort an OSD (patch 0061, msgr rebind).
         run: |
           default="test-ceph-cpu:tentacle test-ceph-client:tentacle test-ceph-host:tentacle
             test-cephfs-stat-stall:tentacle test-pg-merge-race:tentacle test-ec-optimized:tentacle test-ec-write-truncate:tentacle
-            test-mon-routed-eperm:tentacle
+            test-mon-routed-eperm:tentacle test-ec-markdown-dup:tentacle
             test-pg-split-race:tentacle test-crc32c-no-pclmul:tentacle
             test-mgr-mapcache-leak:tentacle
             test-ceph-cpu-umbrella:umbrella test-ceph-client-umbrella:umbrella test-ceph-host-umbrella:umbrella
             test-pg-merge-race-umbrella:umbrella test-ec-optimized-umbrella:umbrella
             test-ec-write-truncate-umbrella:umbrella test-mon-routed-eperm-umbrella:umbrella
+            test-ec-markdown-dup-umbrella:umbrella
             test-pg-split-race-umbrella:umbrella test-crc32c-no-pclmul-umbrella:umbrella
             test-mgr-mapcache-leak-umbrella:umbrella
             test-ec-coroutine-leak-umbrella:umbrella test-mds-trim-throttle-umbrella:umbrella"

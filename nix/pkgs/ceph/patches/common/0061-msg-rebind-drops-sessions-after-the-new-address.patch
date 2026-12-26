@@ -1,0 +1,46 @@
+# msg/async: rebind() drops the old sessions only once the new address is in place.
+# Own patch; no upstream fix or PR found (2026-12-25; main's AsyncMessenger::rebind() is the same). Related trackers
+# without a cause: 56207, 56325, 56326, 60055, 75816. Not filed upstream (owner's call; a tracker text is drafted in
+# ceph-ops state/2026-12-25-ec-stale-subwrite).
+# Why: an OSD that sees itself marked down rebinds its cluster messenger. rebind() marked every connection down first
+# and set the new nonce only after binding the new port. PG threads still on the old interval keep sending meanwhile,
+# so a connection opened in that window introduced itself with the old address and a new client cookie. The peer
+# (not yet on the map that marks the OSD down) found its session for that address and, as `lossless_peer` has
+# resetcheck false, kept it: it requeued the messages it had sent but not yet seen acked and resent them, with their
+# old seqs, into the new session, which accepts any seq. So the OSD just marked down got EC sub-writes, their replies
+# and osd_repops twice: the EC primary aborted in handle_sub_write_reply (map::at), replicas in add_log_entry
+# (`e.version > info.last_update`). rebind()'s contract is that peers see a new entity afterwards.
+# Change: mark_down_all() after _finish_bind(), before the processors accept again; on a bind failure as before.
+# Until then the old sessions stay as they were before the rebind, and a connection opened later uses the new nonce.
+# Test: VM test ec-markdown-dup (both tracks): CLS loops on an optimized EC pool and a replicated pool, every OSD marked
+# down in turn 100 times; fails on an OSD abort and on a session whose first message is not seq 1.
+# Drop when: a release of the track marks connections down in rebind() only after the new address is set.
+--- a/src/msg/async/AsyncMessenger.cc
++++ b/src/msg/async/AsyncMessenger.cc
+@@ -660,7 +660,6 @@
+ 
+   for (auto &&p : processors)
+     p->stop();
+-  mark_down_all();
+ 
+   // adjust the nonce; we want our entity_addr_t to be truly unique.
+   nonce += 1000000;
+@@ -681,11 +680,18 @@
+     int r = p->bind(bind_addrs, avoid_ports, &bound_addrs);
+     if (r) {
+       ceph_assert(i == 0);
++      mark_down_all();
+       return r;
+     }
+     ++i;
+   }
+   _finish_bind(bind_addrs, bound_addrs);
++  // Drop the old sessions only once my_addrs has the new nonce. A connection
++  // opened before that (the OSD keeps sending while it rebinds) would
++  // introduce itself with the old address as a new session, and a lossless
++  // peer (resetcheck false) would resend its unacked messages into it: they
++  // would be delivered twice.
++  mark_down_all();
+   for (auto &&p : processors) {
+     p->start();
+   }
