@@ -1,8 +1,7 @@
-# Python unit tests of cephadm (src/cephadm/tests), of ceph-volume (src/ceph-volume/ceph_volume/tests, without the
-# functional ones; patch 0063's tests) and of the mgr cephadm, orchestrator and smb modules (src/pybind/mgr/{cephadm,orchestrator,smb}/tests,
+# Python unit tests of cephadm (src/cephadm/tests), of ceph-volume's process and encryption code (patch 0063's tests) and of the mgr cephadm, orchestrator and smb modules (src/pybind/mgr/{cephadm,orchestrator,smb}/tests,
 # plus the tests of patches 0010 and 0030 in src/pybind/mgr/tests), run on
 # the patched Ceph source of a track (`ceph.src`, an applyPatches over the release tarball). Needs no compiled Ceph, so a
-# Python patch is tested in minutes, not after a 2 h build. Mirrors upstream's tox setup (src/cephadm/tox.ini, src/ceph-volume/tox.ini, src/pybind/mgr/tox.ini).
+# Python patch is tested in minutes, not after a 2 h build. Mirrors upstream's tox setup (src/cephadm/tox.ini, src/pybind/mgr/tox.ini).
 {
   pkgs,
   # one track of nix/pkgs/ceph
@@ -84,9 +83,10 @@ pkgs.runCommand "cephadm-pytest-${ceph.version}"
     PYTHONPATH=$PWD/..:$PWD/../python-common     pytest -p no:cacheprovider -v $(deselect cephadm) tests || failed=1
     popd
 
-    # ceph-volume's functional tests need real devices (tox.ini ignores them too)
+    # ceph-volume: only the files of process.call (0063) and dm-crypt. Most of the rest reads the build host's
+    # /sys/block or runs lsblk and nsenter, which the sandbox lacks (68 failures on 20.2.5 in the first run).
     pushd ceph-volume
-    PYTHONPATH=$PWD:$PWD/../python-common pytest -p no:cacheprovider -v $(deselect ceph-volume) ceph_volume/tests --ignore=ceph_volume/tests/functional || failed=1
+    PYTHONPATH=$PWD:$PWD/../python-common pytest -p no:cacheprovider -v $(deselect ceph-volume) ceph_volume/tests/test_process.py ceph_volume/tests/util/test_encryption.py || failed=1
     popd
 
     # tests/test_crash.py and tests/test_prometheus_engine_restart.py come with ceph-nix patches 0010 and 0030, which both
