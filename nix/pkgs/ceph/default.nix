@@ -77,8 +77,9 @@ let
   # into MDCache's logger (a trim that reaches mds_cache_trim_threshold aborts the MDS). 0044-0056 are open, approved
   # Umbrella backports of fixes merged on main: legacy-EC write+truncate corruption (0044, Tentacle too), optimized-EC
   # data and crash fixes (0045-0050; 0049 is regenerated on 0031), PGLog (0051), the mons' log acks (0052, Tentacle
-  # too), MDS asserts and a flock hang (0053-0055) and a libcephfs readdirplus skip (0056). 21.2.1 brought 0032-0035,
-  # 0040 and the #71980 half of 0031, which are dropped.
+  # too), MDS asserts and a flock hang (0053-0055) and a libcephfs readdirplus skip (0056). 0064 is the open Umbrella-only
+  # backport #73708 (`ceph cephadm osd activate` skipped the OSDs created from a named OSD spec; Tentacle lacks the
+  # filter) with our unit tests. 21.2.1 brought 0032-0035, 0040 and the #71980 half of 0031, which are dropped.
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/common/0005-mds-rogue-reference-to-purging-inode.patch
@@ -114,6 +115,7 @@ let
     ./patches/umbrella/0054-mds-cdir-mark-dirty-out-of-order-commits.patch
     ./patches/umbrella/0055-mds-flock-upgrade-drops-the-shared-lock-entry.patch
     ./patches/umbrella/0056-client-readdirplus-at-a-dirfrag-hash-boundary.patch
+    ./patches/umbrella/0064-cephadm-osd-activate-named-spec-affinity.patch
   ];
 
   # Own patches of both tracks (ADR 0017): the mgr's device list gets the by-path link, and `ceph device light` reports a
