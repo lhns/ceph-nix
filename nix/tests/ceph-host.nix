@@ -5,6 +5,8 @@
 # rbd-mirror, cephfs-mirror, ceph-exporter), checked again after the reboot. Also patch 0030: the mgr prometheus module
 # restarts its engine for a change of its port, not for another module's option. And patch 0039: `ceph orch upgrade
 # check` of the image passes on these x86-64-v2 hosts (the image's label replaces upstream's v3 for 21.x).
+# One OSD of node1 is encrypted (dm-crypt over its LV): it is on dm-crypt, reports its disk, and its key is rotated
+# and the OSD redeployed with the host's /tmp mounted noexec (patch 0062), then it is re-activated by the reboot.
 # And the host's logrotate.service makes the daemons reopen their rotated log files (cephadm's postrotate HUP). cephadm
 # opens its daemons' ports through the module's firewall-cmd shim (ADR 0021), and in the end no unit's journal may hold
 # "command not found".
@@ -200,6 +202,7 @@ pkgs.testers.runNixOSTest {
       boot.kernelModules = [
         "iscsi_tcp"
         "nvme"
+        "dm_crypt" # the encrypted OSD (ceph-volume's cryptsetup runs in a container, which cannot load it)
       ];
       networking.firewall.allowedTCPPorts = [ 2049 ];
       virtualisation.emptyDiskImages = [
@@ -764,11 +767,20 @@ pkgs.testers.runNixOSTest {
               ceph(f"orch host add node2 {ip2}")
               # Explicit devices: the cache disk of node2 carries no signature and would be taken by
               # --all-available-devices.
-              for serial in ["N1OSD1", "N1OSD2", "N1OSD3"]:
+              # N1OSD2 is encrypted (dm-crypt over its LV); N1OSD1 and N1OSD3 have other roles below and stay plain.
+              for serial in ["N1OSD1", "N1OSD3"]:
                   ceph(f"orch daemon add osd node1:{dev(node1, serial)}")
+              osds_before_enc = set(jsonq("ceph osd ls -f json"))
+              ceph(f"orch daemon add osd node1:data_devices={dev(node1, 'N1OSD2')},encrypted=true")
+              wait_until("the encrypted OSD in the osdmap", lambda: set(jsonq("ceph osd ls -f json")) - osds_before_enc, 300, 10)
+              enc_osd = (set(jsonq("ceph osd ls -f json")) - osds_before_enc).pop()
               for serial in ["N2OSD1", "N2OSD2"]:
                   ceph(f"orch daemon add osd node2:{dev(node2, serial)}")
               wait_healthy(5)
+              # the OSD of N1OSD2 is on dm-crypt: the disk's children include a crypt device
+              types = node1.succeed(f"lsblk -nro TYPE {dev(node1, 'N1OSD2')}").split()
+              print(f"RESULT osd.{enc_osd} on N1OSD2: lsblk types {types}")
+              assert "crypt" in types, types
               per_host = osds_per_host()
               print(f"RESULT OSDs per host: {per_host}")
               assert per_host == {"node1": 3, "node2": 2}, per_host
@@ -918,7 +930,8 @@ pkgs.testers.runNixOSTest {
                   raise
 
           # Guards the dm-only path of get_raw_devices(): the other OSDs are LVM OSDs on plain disks (ceph-volume
-          # puts them on LVs) and must still report that disk, as before the patch.
+          # puts them on LVs) and must still report that disk, as before the patch. The encrypted OSD is one of them:
+          # its block device is dm-crypt over an LV over the disk, and patch 0025 follows the slaves down to the disk.
           with subtest("plain LVM OSDs still report their disk"):
               disks = {
                   "node1": {dev(node1, s).rsplit("/", 1)[1] for s in ["N1OSD1", "N1OSD2", "N1OSD3"]},
@@ -1103,6 +1116,56 @@ pkgs.testers.runNixOSTest {
                   m.wait_until_succeeds(
                       "journalctl -b -t ceph-host-keep-units --no-pager | grep 'ceph-keeptest.service lacks X-StopOnRemoval=false'", 60)
                   ok(m, "rm -r /etc/systemd/system/ceph-keeptest.service /etc/systemd/system/ceph-keeptest.service.d")
+
+          # Patch 0062: the helper that writes a rotated key into the bluestore label of an encrypted OSD (cryptsetup
+          # luksOpen in a container) was executed from the host's /tmp; with /tmp noexec the container failed to exec it,
+          # cephadm raised and the OSD stayed down. Here node1's /tmp is noexec for this step only. The mount is a
+          # recursive bind of /tmp over itself, so the test driver's /tmp/shared stays visible.
+          with subtest("encrypted OSD: key rotation with /tmp noexec (0062)"):
+              fsid = quiet("ceph fsid")
+              osd_name = f"osd.{enc_osd}"
+              keyring = f"/var/lib/ceph/{fsid}/{osd_name}/keyring"
+              cephadm_log = "/var/log/ceph/cephadm.log"
+              rotated_msg = f"Successfully rotated {osd_name} keyring"
+
+              def log_count(msg):
+                  return int(node1.succeed(f"grep -c '{msg}' {cephadm_log} || true").strip())
+
+              def osd_up():
+                  return any(o["osd"] == enc_osd and o["up"] == 1 for o in jsonq("ceph osd dump -f json")["osds"])
+
+              old_key = quiet(f"ceph auth get-key {osd_name}")
+              rotated_before = log_count(rotated_msg)
+              opened_before = log_count(f"Opening {osd_name} with crypsetup")
+              node1.succeed("mount --rbind /tmp /tmp && mount -o remount,bind,noexec /tmp")
+              try:
+                  node1.succeed("findmnt -no OPTIONS /tmp | grep -w noexec")
+                  node1.succeed("cp /bin/ls /tmp/noexec-probe")
+                  node1.fail("/tmp/noexec-probe /")
+                  node1.succeed("rm /tmp/noexec-probe")
+                  ceph(f"auth rotate {osd_name} --key_type aes256k")
+                  ceph(f"orch daemon redeploy {osd_name}")
+                  # Without the fix the helper cannot run, cephadm raises before the label is written and the OSD
+                  # stays stopped: the line below never appears.
+                  try:
+                      wait_until(f"cephadm to rotate {osd_name}'s key in its label",
+                                 lambda: log_count(rotated_msg) > rotated_before and osd_up(), 600, 10)
+                  except Exception:
+                      run(node1, f"tail -n 60 {cephadm_log}")
+                      diagnostics()
+                      raise
+              finally:
+                  node1.execute("umount -l /tmp")
+              # /tmp is as before, and the driver's shared directory is still there
+              node1.fail("findmnt -no OPTIONS /tmp | grep -w noexec")
+              node1.succeed("test -d /tmp/shared")
+              assert log_count(f"Opening {osd_name} with crypsetup") > opened_before, "the encrypted path did not run"
+              new_key = quiet(f"ceph auth get-key {osd_name}")
+              file_key = node1.succeed(f"sed -n 's/^[[:space:]]*key = //p' {keyring}").strip()
+              print(f"RESULT {osd_name}: old key {old_key[:6]}..., new key {new_key[:6]}..., keyring file {file_key[:6]}...")
+              assert new_key != old_key, "the key was not rotated"
+              assert file_key == new_key, "the daemon's keyring does not hold the mon's key"
+              wait_healthy(6)
 
           with subtest("reboot both nodes"):
               unmount_clients()

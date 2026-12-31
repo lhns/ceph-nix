@@ -165,6 +165,22 @@ let
     ./patches/common/0061-msg-rebind-drops-sessions-after-the-new-address.patch
   ];
 
+  # Upstream cephadm fix of both tracks (ADR 0015, 0062; #74472 Tentacle backport merged, in no release, #74473 Umbrella
+  # backport open): the helper that rewrites an encrypted OSD's key in its bluestore label is run with /bin/bash, not
+  # executed from the host's /tmp (a noexec /tmp left the OSD stopped). The test hunk of 0062 differs per track (the
+  # next test in the file), so the list takes the track's folder; the tests are part of it, plus the VM test ceph-host.
+  osdKeyRotationHelperFixes = track: [
+    (./patches + "/${track}/0062-cephadm-osd-key-rotation-helper-run-with-bash.patch")
+  ];
+
+  # Upstream ceph-volume fix of both tracks (ADR 0015, 0063; #74292 Tentacle backport merged, in no release, #74291
+  # Umbrella backport open): process.call() always uses communicate(), so a child that fills the stderr pipe cannot
+  # deadlock it (hit on encrypted OSD activation). The same file applies to 20.2.5 and 21.2.2; the tests (upstream's
+  # mock and our reproducer) are part of it and run in the cephadm-pytest job.
+  cephVolumeCallFixes = [
+    ./patches/common/0063-ceph-volume-process-call-communicate.patch
+  ];
+
   # The PG-merge race fix of both tracks (ADR 0020), applied after the other lists: 0027 the upstream nopgchange skip in
   # adjust_pgs (5c6e53d3bf, in no release), 0028 (mgr) merges only on stats of the current mapping, 0029 (OSD) backs off a
   # premerge that would wait for backfill. One fix, carried and dropped together; the same files apply to 20.2.5 and
@@ -218,6 +234,8 @@ let
         ++ dashboardChartFixes
         ++ smbPassdbFixes
         ++ msgrRebindFixes
+        ++ osdKeyRotationHelperFixes track
+        ++ cephVolumeCallFixes
         ++ mergeRaceFixes
         ++ splitRaceFixes
         ++ extraPatches;

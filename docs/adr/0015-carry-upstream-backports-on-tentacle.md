@@ -30,6 +30,9 @@ the build (the store path of a patch is its content and base name).
   `dashboardChartBundle`, because the dashboard of the tarball is prebuilt.
 - Both: `smbPassdbFixes` (0058, then 0060), after `dashboardChartFixes`, the same files on both tracks.
 - Both: `msgrRebindFixes` (0061), after `smbPassdbFixes`, the same file on both tracks.
+- Both: `osdKeyRotationHelperFixes` (0062), after `msgrRebindFixes`; the test hunk differs per track, so the list takes
+  the track's folder (`patches/tentacle/`, `patches/umbrella/`).
+- Both: `cephVolumeCallFixes` (0063), after `osdKeyRotationHelperFixes`, the same file on both tracks.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
 - Both, after it: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own
@@ -56,6 +59,8 @@ The Tentacle tables follow (the patches carried from upstream, then our own); th
 | `0037-cephadm-reconfig-unit-meta-ports` | ceph/ceph#69043 commit 1966b0c917 (merged to main 2026-06-30), no Tentacle backport PR found; Umbrella has #71866; tracker 76565. A port: 20.2.5 lacks `tests/services/` and the `prepare_create()` replacement of the carried-over ports (ceph/ceph#68915, tracker 76564, in 21.2.0), which the port takes with it | `cephadm deploy --reconfig` opened new ports in the firewall but never wrote them to the daemon's `unit.meta` (`ports` was written at the first deploy only), and the mgr's ports were not reconfigured when a module was enabled or disabled. A host that rebuilds its open ports from `unit.meta` at boot (a host-side firewalld shim) lost the ports a reconfig had opened. The mgr service now stores `port:N`/`sd_port:N` as dependencies (so the serve loop reconfigures it when a module's port changes), the reconfig writes `ports` to `unit.meta`, the cached mgr ports follow. Tests: the upstream ones, in the new `tests/test_mgr_ports.py`, and ours for the `unit.meta` write (`test_reconfig_updates_unit_meta_ports` in `src/cephadm/tests/test_deploy.py`, also on Umbrella; upstream has none). Drop when a 20.2.x release has a backport of #69043 |
 | `0044-osd-ectransactionl-write-and-truncate-keep-the-stripe` | ceph/ceph#73689 (main, merged 2026-11-21), Tentacle backport #74183 (open, approved), Umbrella backport #74179 (open, approved; its file, the same hunk, applies to 20.2.5 with an offset); tracker 82864 | `ECTransactionL` (every EC pool without `allow_ec_optimizations`; 20.2.5's line 419 is the same) treated the writes of an op that also truncates into a stripe as appends and zeroed the rest of that stripe: silent data corruption. Test: VM test `ec-write-truncate` (fail-first, 6 of 14 cases lose data unpatched, run 51224476905). Drop when a 20.2.x release has #74183 |
 | `0052-mon-log-acks-reach-daemons-on-peons` | ceph/ceph#72555 (main), Tentacle backport #73630 (open, approved), Umbrella backport #73631 (open, approved; its file, the same code, applies to 20.2.5 with an offset); tracker 81604 | since 20.2.0 a daemon whose mon session is on a peon never gets an `MLogAck`: its cluster-log queue grows without bound and is resent in full on every session reset, in every daemon. Test: none (upstream has none). Drop when a 20.2.x release has #73630 |
+| `0062-cephadm-osd-key-rotation-helper-run-with-bash` | ceph/ceph#74051 (main, merged 2026-11-27), Tentacle backport #74472 (merged 2026-12-31, in no release), Umbrella backport #74473 (open); tracker 83309 | `rotate_osd_lv_keyring()` ran the cryptsetup helper of an encrypted OSD as the container entrypoint from the host's `/tmp`; on a noexec `/tmp` the container failed (`failed to exec pid1: Permission denied`) and the OSD stayed stopped after its key was rotated. Test: upstream's unit test (our file regenerates its hunk on 0037) and the VM test `ceph-host` (encrypted OSD, key rotation and redeploy with `/tmp` noexec). Drop when a 20.2.x release has #74472 |
+| `0063-ceph-volume-process-call-communicate` | ceph/ceph#73731 (main, merged 2026-11-24), Tentacle backport #74292 (merged 2026-12-31, in no release), Umbrella backport #74291 (open); tracker 82995 | `process.call()` read stdout to EOF, then stderr: a child that writes more than the pipe holds (64 KiB) to stderr blocks and the call deadlocks (hit on encrypted OSD activation, the `config-key get dm-crypt/...` call, with debug logging). Now `communicate()`. Test: our reproducer in `test_process.py` (1 MiB of stderr; fails after 60 s unpatched) plus upstream's mock rewrite, run by the `cephadm-pytest` job. Drop when a 20.2.x release has #74292 |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
 test of ours in each of 0006-0011, 0014-0017, 0024, 0030, 0039, 0058 and 0060 (run by `cephadm-pytest`; the header says how it fails without the patch).
@@ -144,6 +149,8 @@ Umbrella (21.2.2), per patch:
 | 0059 | yes | `resend_routed_requests()` is the same in 21.2.2 (offset only); the same file applies to both tracks |
 | 0060 | yes | `_check_users_and_groups_present()` and the fixtures are the same in 21.2.2 and 20.2.5 (offsets only); the same file applies with no fuzz; the test is a new file |
 | 0061 | yes | `AsyncMessenger::rebind()` is the same in 21.2.2 and 20.2.5 (offset only); the same file applies with no fuzz |
+| 0062 | yes, upstream backport, variant | #74473 (open; main's #74051, tracker 83309); 21.2.2 has the same `rotate_osd_lv_keyring()` (with 0009 applied). The test hunk is regenerated per track (Umbrella's next test is `test_deploy_ceph_osd_container_crimson`), the fix hunk is upstream's with an offset |
+| 0063 | yes, upstream backport | #74291 (open; main's #73731, tracker 82995); `process.py` and `test_process.py` are identical in 21.2.2 and 20.2.5, so the same file applies with no fuzz |
 
 Umbrella moved from 21.2.0 to 21.2.2 on 2026-12-23. 21.2.1 (2026-12-14) is the first Umbrella backport release and
 21.2.2 adds one RGW security fix (#75404). They brought 0032-0035, 0040 and the #71980 half of 0031, which were
@@ -185,7 +192,7 @@ Rules:
   explicit). Where 21.x moved the tests or its code differs, the patch has a variant in `patches/umbrella/`, applied
   instead of the file in `patches/tentacle/`; the fix is the same. Checked against the 21.2.2 tarball: each patch
   applies with `patch -p1`, no fuzz, in list order. The blkdev patch of ADR 0014 is applied by `common.nix` to both tracks and is
-  not in these lists; 0005, 0010, 0013-0016, 0019-0021, 0030, 0042, 0044, 0052 and 0058-0061 are the same file on both tracks
+  not in these lists; 0005, 0010, 0013-0016, 0019-0021, 0030, 0042, 0044, 0052, 0058-0061 and 0063 are the same file on both tracks
   (`patches/common/`).
 
 The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped
