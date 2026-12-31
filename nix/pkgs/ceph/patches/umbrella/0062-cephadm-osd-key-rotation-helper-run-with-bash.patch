@@ -1,0 +1,102 @@
+# cephadm: the helper that rewrites an encrypted OSD's key in its bluestore label runs with /bin/bash, not as the entrypoint.
+# Upstream: ceph/ceph#74051 (main, merged 2026-11-27; commits 25c674300c fix and afb729ccc3 test), Tentacle backport #74472
+# (merged 2026-12-31, merge 18f871e97a, in no release), Umbrella backport #74473 (open). Tracker:
+# https://tracker.ceph.com/issues/83309.
+# Differs from upstream: the test hunk is regenerated on top of 0037 (which already adds `import json` to test_deploy.py)
+# and per track (the test that follows differs: test_deploy_ceph_exporter_container on Tentacle,
+# test_deploy_ceph_osd_container_crimson on Umbrella); the fix hunk is upstream's, applied with an offset.
+# Why: OSD.rotate_osd_lv_keyring() wrote the cryptsetup helper for an encrypted OSD to the host's /tmp and used the
+# bind-mounted file as the container entrypoint. The bind mount keeps the noexec flag of /tmp, so the container failed
+# with "failed to exec pid1: Permission denied", cephadm raised and the OSD stayed stopped (its unit was stopped for
+# the label rewrite). Only with a noexec /tmp and an encrypted OSD whose key changed at deploy, redeploy or reconfig
+# (an upgrade's key rotation, or `ceph auth rotate osd.N` then `ceph orch daemon redeploy osd.N`).
+# Test: upstream's test_rotate_osd_lv_keyring_encrypted_noexec_tmp in src/cephadm/tests/test_deploy.py (the
+# cephadm-pytest job; it fails without the fix: the entrypoint is the script, not /bin/bash), and the VM test ceph-host
+# (an encrypted OSD whose key is rotated and redeployed with /tmp mounted noexec).
+# Drop when: a 20.2.x release has #74472 (Tentacle) or a 21.2.x release has #74473 (Umbrella).
+
+From 9f617cb8fd737663296afc092d2562b7eb88118c Mon Sep 17 00:00:00 2001
+From: "Matthew N. Heler" <matthew.heler@hotmail.com>
+Date: Thu, 19 Nov 2026 06:35:43 -0600
+Subject: [PATCH 2/2] cephadm/tests: test the osd key rotation helper for
+ encrypted osds
+
+call rotate_osd_lv_keyring() for an osd that ceph-volume reports as
+encrypted, and check that the luksOpen container runs the helper with
+/bin/bash instead of using it as the entrypoint, and that the helper
+is removed afterwards.
+
+Assisted-by: Claude Opus
+Signed-off-by: Matthew N. Heler <matthew.heler@hotmail.com>
+(cherry picked from commit afb729ccc34aada03bbc554ea3adbbbade4e7062)
+
+---
+ src/cephadm/tests/test_deploy.py | 58 ++++++++++++++++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+
+diff --git a/src/cephadm/tests/test_deploy.py b/src/cephadm/tests/test_deploy.py
+--- a/src/cephadm/tests/test_deploy.py
++++ b/src/cephadm/tests/test_deploy.py
+@@ -533,6 +533,62 @@ def test_deploy_ceph_osd_keyring_key_changed_triggers_bluestore_update(cephadm_f
+     _rotate.assert_called_once()
+ 
+ 
++def test_rotate_osd_lv_keyring_encrypted_noexec_tmp(cephadm_fs):
++    """The cryptsetup helper for an encrypted OSD is written to the host's
++    /tmp, which may be mounted noexec, so it must be run with bash rather
++    than used as the container entrypoint."""
++    from cephadmlib.daemon_identity import DaemonIdentity
++    from cephadmlib.daemons.ceph import OSD
++
++    fsid = 'b01dbeef-701d-9abe-0000-e1e5a47004a7'
++    image = 'quay.io/ceph/ceph:latest'
++    keyring_path = f'/var/lib/ceph/{fsid}/osd.4/keyring'
++    cephadm_fs.create_file(
++        keyring_path,
++        contents='[osd.4]\nkey = AQAf9J9q/JuvFhAAts2n0E559zSx9hu2K8v9Fg==\n',
++    )
++    os.makedirs('/tmp', exist_ok=True)
++    lvm_list = {
++        '4': [
++            {
++                'type': 'block',
++                'lv_path': '/dev/ceph-vg/osd-block-lv',
++                'tags': {'ceph.encrypted': '1'},
++            }
++        ]
++    }
++
++    def _call(ctx, cmd, *args, **kwargs):
++        if 'lvm' in cmd and 'list' in cmd:
++            return json.dumps(lvm_list), '', 0
++        return '', '', 0
++
++    with with_cephadm_ctx([]) as ctx:
++        ctx.container_engine = mock_podman()
++        ctx.fsid = fsid
++        ctx.image = image
++        osd = OSD(
++            ctx,
++            DaemonIdentity(fsid, 'osd', '4'),
++            osd_fsid='00000000-0000-0000-0000-000000000000',
++            osd_dm_crypt_key='dmcryptkey',
++        )
++        with mock.patch('cephadmlib.daemons.ceph.call') as _call_mock:
++            _call_mock.side_effect = _call
++            osd.rotate_osd_lv_keyring(ctx, keyring_path)
++
++    cmds = [c.args[1] for c in _call_mock.call_args_list]
++    luks_open = [
++        cmd
++        for cmd in cmds
++        if any(a.endswith(':/tmp/cryptsetup_action.sh') for a in cmd)
++    ]
++    assert len(luks_open) == 1
++    cmd = luks_open[0]
++    assert cmd[cmd.index('--entrypoint') + 1] == '/bin/bash'
++    assert cmd[-2:] == [image, '/tmp/cryptsetup_action.sh']
++    assert not os.path.exists('/tmp/cephadm-osd-4-rotate-helper.sh')
++
+ def test_deploy_ceph_osd_container_crimson(cephadm_fs, funkypatch):
+     mocks = _common_patches(funkypatch)
+     _make_run_dir = funkypatch.patch('cephadmlib.file_utils.make_run_dir')

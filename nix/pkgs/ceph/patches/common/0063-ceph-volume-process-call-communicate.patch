@@ -1,0 +1,71 @@
+# ceph-volume: process.call() always uses communicate(), so a child that fills the stderr pipe cannot deadlock it.
+# Upstream: ceph/ceph#73731 (main, merged 2026-11-24, commit 66ef524e87), Tentacle backport #74292 (merged 2026-12-31,
+# merge 833190e176, in no release), Umbrella backport #74291 (open, commit a15edc6106). Tracker:
+# https://tracker.ceph.com/issues/82995.
+# Differs from upstream: the same file applies to 20.2.5 and 21.2.2 (process.py and test_process.py are identical); the
+# last part is our reproducer test, which upstream does not have (it only rewrote the mock of the existing tests).
+# Why: with no stdin given, call() read stdout to EOF and then stderr. A child that writes more than the pipe holds
+# (64 KiB) to stderr blocks, stdout never reaches EOF and the call hangs. Seen on the activation of an encrypted OSD
+# (`ceph ... config-key get dm-crypt/osd/<fsid>/luks`) with heavy debug output; any ceph-volume call whose child writes
+# that much to stderr is affected.
+# Test: test_large_stderr_does_not_block in src/ceph-volume/ceph_volume/tests/test_process.py (our reproducer: a child
+# writes 1 MiB to stderr, then a line to stdout; without the fix the call blocks and the test fails after 60 s), run
+# by the cephadm-pytest job.
+# Drop when: a 20.2.x release has #74292 (Tentacle) or a 21.2.x release has #74291 (Umbrella).
+
+diff --git a/src/ceph-volume/ceph_volume/tests/test_process.py b/src/ceph-volume/ceph_volume/tests/test_process.py
+--- a/src/ceph-volume/ceph_volume/tests/test_process.py
++++ b/src/ceph-volume/ceph_volume/tests/test_process.py
+@@ -1,5 +1,8 @@
+ import pytest
+ import logging
++import subprocess
++import sys
++import threading
+ from ceph_volume.tests.conftest import Factory
+ from ceph_volume import process
+ 
+@@ -85,6 +88,43 @@ class TestFunctionalCall(object):
+     def test_unicode_encoding_stdin(self):
+         process.call(['echo'], stdin=u'\xd0'.encode('utf-8'))
+ 
++    def test_large_stderr_does_not_block(self, monkeypatch):
++        # A child that fills the stderr pipe (64 KiB) before it writes to
++        # stdout deadlocks a reader that waits for stdout first. Without the
++        # fix this fails after the timeout instead of hanging.
++        script = (
++            'import signal, sys\n'
++            'signal.alarm(120)\n'  # backstop, in case the test is killed
++            'sys.stderr.write("e" * 1024 * 1024)\n'
++            'sys.stderr.flush()\n'
++            'print("done")\n'
++        )
++        children = []
++        popen = subprocess.Popen
++
++        def recording_popen(*a, **kw):
++            children.append(popen(*a, **kw))
++            return children[-1]
++
++        monkeypatch.setattr('ceph_volume.process.subprocess.Popen', recording_popen)
++        result = []
++        thread = threading.Thread(
++            target=lambda: result.append(process.call([sys.executable, '-c', script])),
++            daemon=True)
++        thread.start()
++        try:
++            thread.join(timeout=60)
++            finished = not thread.is_alive()
++        finally:
++            for child in children:  # unblocks a stuck call
++                if child.poll() is None:
++                    child.kill()
++        assert finished, 'process.call() blocked on a full stderr pipe'
++        stdout, stderr, returncode = result[0]
++        assert stdout == ['done']
++        assert len(stderr[0]) == 1024 * 1024
++        assert returncode == 0
++
+ 
+ class TestFunctionalRun(object):
+ 
