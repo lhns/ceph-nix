@@ -212,6 +212,8 @@
       nixosModules.ceph-host = import ./nix/modules/ceph-host.nix;
 
       checks.${system} = {
+        # TEMPORARY: hot-plug feasibility spike for the osd-move VM test
+        disk-move-spike = import ./nix/tests/disk-move-spike.nix { inherit pkgs; };
         # Evaluates a system using the ceph-host module, without building it.
         ceph-host-eval =
           let
