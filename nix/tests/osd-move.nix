@@ -257,7 +257,7 @@ pkgs.testers.runNixOSTest {
           return m.succeed(f"readlink -f /dev/disk/by-id/virtio-{serial}").strip()
 
 
-      # QEMU monitor and the hot-plug of a movable disk (see the disk-move spike: the image lock needs device_del, the
+      # QEMU monitor and the hot-plug of a movable disk (the image lock needs device_del, the
       # DEVICE_DELETED event and drive_del on the old node before the new node opens the file).
       def hmp(m, cmd):
           out = m.send_monitor_command(cmd)
