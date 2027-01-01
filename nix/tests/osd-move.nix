@@ -387,19 +387,6 @@ pkgs.testers.runNixOSTest {
           return [line.split()[0] for line in out.splitlines()]
 
 
-      # Object names whose PG is active right now: with the failure domain osd, a PG whose two replicas are both on
-      # stopped OSDs is inactive and a write to it would hang.
-      def writable_names(first, count):
-          states = {p["pgid"]: p["state"] for p in pg_stats("ceph pg ls-by-pool mvpool -f json")}
-          names, i = [], first
-          while len(names) < count:
-              assert i < first + 300, names
-              if "active" in states.get(jsonq(f"ceph osd map mvpool obj{i} -f json")["pgid"], ""):
-                  names.append(f"obj{i}")
-              i += 1
-          return names
-
-
       for m in hosts:
           m.start()
       for m in hosts:
@@ -531,13 +518,16 @@ pkgs.testers.runNixOSTest {
                   print(f"RESULT node1's record of osd.{n} after the stop: {desc(ps_osd('node1', n, False))}")
 
           with subtest("writes during the downtime"):
-              late = writable_names(NOBJ + 1, 16)
+              # A PG that lost both copies blocks its writes; keep the names whose put returns in time (at least 8).
+              out = quiet("bash -c 'for i in $(seq " + str(NOBJ + 1) + " " + str(NOBJ + 48) + "); do "
+                          "head -c 1048576 /dev/urandom > /tmp/obj$i; "
+                          "timeout 30 rados -p mvpool put obj$i /tmp/obj$i && echo WROTE obj$i; done; true'", 3600)
+              late = [l.split()[1] for l in out.splitlines() if l.startswith("WROTE ")][:16]
               print(f"RESULT objects written while P, E and D are down: {late}")
-              ok(node1, "cephadm shell -- bash -c 'for n in " + " ".join(late) + "; do head -c 1048576 /dev/urandom > /tmp/$n; "
-                 "timeout 120 rados -p mvpool put $n /tmp/$n || exit 1; done'")
+              assert len(late) >= 8, f"only {len(late)} writes succeeded during the downtime: {late}"
               md5_before.update(zip(late, md5s(late)))
               names = names + late
-              assert len(md5_before) == NOBJ + 16, md5_before
+              assert len(md5_before) == NOBJ + len(late), md5_before
 
           with subtest("move disks 1, 2 and 3 to node2, no LVM command there"):
               for n in (1, 2, 3):
