@@ -1,19 +1,22 @@
-# VM test for the native contract that a disk-move tool relies on: an OSD whose disk is moved from cephadm host A to host
-# B is activated on B by `ceph cephadm osd activate B`, with the same id, fsid, key and data, and CRUSH keeps it under A
-# until an explicit `osd crush move`. Two nodes on the nixos-cloudinit base, as in ceph-host.nix.
-# The moved OSDs are created from named OSD specs (LV tag ceph.osdspec_affinity set), one of them encrypted: Ceph 21.2.2
-# skips those in `osd activate` (ceph/ceph#69247, our patch 0064 on Umbrella; Tentacle never had the bug), so on Umbrella
-# without the patch this test fails at the activation assertion. The disks are qcow2 images that QEMU hot-unplugs on
-# node1 and hot-plugs on node2.
-# Asserted: the LV tags (affinity), the dm-crypt mapping closed on A's stop and open on B, the daemons deployed on B with the
-# same osd fsids while A's old record still exists (encrypted OSD) or was removed with `cephadm rm-daemon` (plain OSD:
-# its key survives), a non-default CRUSH weight and device class kept,
-# CRUSH held on A with osd_crush_update_on_start=false until `osd crush move`, a stopped record on A that cephadm does not
-# clean up by itself (so the tool's rm-daemon step stays necessary), object checksums and a clean deep scrub after the move.
-# Not part of the move contract: the LUKS key of an encrypted OSD lives in the mon config-key dm-crypt/osd/<fsid>/luks, so
-# the disk carries no key; the test only checks that it exists.
+# VM test for the contract that a disk-move tool relies on: `ceph cephadm osd activate <host>` adopts the OSDs whose LVs
+# are on that host (patch 0065), and cephadm cleans up the old host's records by itself. Two nodes on the nixos-cloudinit
+# base, as in ceph-host.nix; mon and mgr on node1 only, so that node2 can crash. The movable OSDs are created from named
+# OSD specs (mvplain, mvenc encrypted, mvdb with a separate DB disk), so `osd activate` must not skip named-spec OSDs
+# (ceph/ceph#69247, patch 0064). The disks are qcow2 images that QEMU hot-unplugs on one node and hot-plugs on the other.
+# Asserted:
+# - the three OSDs are stopped on node1, disks 1 to 3 move to node2 (no LVM command there), the DB disk stays behind;
+# - `osd activate node2` deploys the plain and the encrypted OSD with the same osd fsids (dm-crypt open on node2), and
+#   REFUSES the OSD whose DB LV is missing: the output says "osd.N not deployed: db LV <uuid> not found", health warning
+#   CEPHADM_OSD_INCOMPLETE lists it, and node2 has no record or data dir of it;
+# - CRUSH follows at boot (host node2) with weight and device class unchanged (there is no hold);
+# - without any command, cephadm's serve loop removes node1's stopped records of the adopted OSDs (rm-daemon --force,
+#   data dir in /var/lib/ceph/<fsid>/removed/, the auth key stays) and keeps the record of the refused OSD;
+# - when the DB disk arrives, a second `osd activate node2` deploys it, the warning clears and its old record goes too;
+# - `ceph device ls` locates the moved disks on node2; object checksums and a clean deep scrub after the move;
+# - node2 crashes and all four disks plug into node1: `osd activate node1` adopts the three OSDs while node2 is offline,
+#   the offline node2's cached records are dropped, and when node2 returns its stale records are removed for real.
 #
-# Slow (about 25 to 40 minutes, 2 GB image), so it is a package run by .github/workflows/vm-tests.yml, not a check.
+# Slow (about 45 minutes, 2 GB image), so it is a package run by .github/workflows/vm-tests.yml, not a check.
 {
   pkgs,
   self,
@@ -155,8 +158,8 @@ pkgs.testers.runNixOSTest {
       NOBJ = 64
 
       # The movable disks: qcow2 images next to the VM state, hot-plugged on whichever node holds them.
-      IMG = {n: node1.state_dir.parent / f"move{n}.qcow2" for n in (1, 2)}
-      DISK = {n: f"/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_MOVE{n}" for n in (1, 2)}
+      IMG = {n: node1.state_dir.parent / f"move{n}.qcow2" for n in (1, 2, 3, 4)}
+      DISK = {n: f"/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_MOVE{n}" for n in (1, 2, 3, 4)}
       for img in IMG.values():
           subprocess.run(["${pkgs.qemu_kvm}/bin/qemu-img", "create", "-f", "qcow2", str(img), "8G"], check=True)
 
@@ -195,11 +198,14 @@ pkgs.testers.runNixOSTest {
 
 
       def diagnostics():
-          for c in ["health detail", "orch ps", "osd tree", "log last 100 cephadm"]:
+          for c in ["health detail", "orch ps", "orch host ls", "osd tree", "log last 100 cephadm"]:
               run(node1, f"cephadm shell -- ceph {c}", 600)
           for m in hosts:
-              run(m, "systemctl list-units 'ceph*' --all --no-pager")
-              run(m, "journalctl -u 'ceph*' --no-pager -n 150")
+              try:
+                  run(m, "systemctl list-units 'ceph*' --all --no-pager")
+                  run(m, "journalctl -u 'ceph*' --no-pager -n 150")
+              except Exception as e:  # a crashed node
+                  print(f"no diagnostics from {m.name}: {e}")
 
 
       def jsonq(cmd):
@@ -283,7 +289,7 @@ pkgs.testers.runNixOSTest {
 
 
       # The tags of the OSD LVs on a host, only the keys we need: the lockbox secret is a tag too and is never printed.
-      LV_KEYS = ("osd_id", "osd_fsid", "osdspec_affinity", "encrypted")
+      LV_KEYS = ("osd_id", "osd_fsid", "osdspec_affinity", "encrypted", "type", "db_uuid")
 
 
       def lvs_osd(m):
@@ -301,7 +307,7 @@ pkgs.testers.runNixOSTest {
 
 
       def lv_of(m, osd):
-          found = [e for e in lvs_osd(m) if e["osd_id"] == str(osd)]
+          found = [e for e in lvs_osd(m) if e["osd_id"] == str(osd) and e["type"] == "block"]
           assert len(found) == 1, (m.name, osd, found)
           return found[0]
 
@@ -321,17 +327,43 @@ pkgs.testers.runNixOSTest {
           return {"host": loc.get("host"), "weight": node["crush_weight"], "class": node["device_class"]}
 
 
-      def ps_osd(host, n):
-          ps = jsonq(f"ceph orch ps {host} --refresh -f json")
-          return next((d for d in ps if d["daemon_type"] == "osd" and d["daemon_id"] == str(n)), None)
+      def ps_host(host, refresh=True):
+          # osd id -> orch ps record; an offline host is read from the mgr cache (no refresh)
+          ps = jsonq(f"ceph orch ps {host}{' --refresh' if refresh else ''} -f json")
+          return {int(d["daemon_id"]): d for d in ps if d["daemon_type"] == "osd"}
+
+
+      def ps_osd(host, n, refresh=True):
+          return ps_host(host, refresh).get(n)
+
+
+      def desc(rec):
+          return rec and (rec.get("status_desc"), rec.get("status"))
+
+
+      def osd_host(n):
+          return jsonq(f"ceph osd metadata {n} -f json")["hostname"]
+
+
+      def host_offline(host):
+          hs = next(h for h in jsonq("ceph orch host ls -f json") if h["hostname"] == host)
+          return "offline" in str(hs.get("status", "")).lower()
+
+
+      def removed_entries(m):
+          return m.succeed(f"ls /var/lib/ceph/{fsid}/removed/ 2>/dev/null || true").split()
+
+
+      def in_removed(m, n):
+          return any(e.startswith(f"osd.{n}_") for e in removed_entries(m))
 
 
       def auth_exists(n):
           return silent_rc(node1, f"cephadm shell -- ceph auth get osd.{n}") == 0
 
 
-      def is_crypt(m, osd):
-          return "crypt" in m.succeed(f"lsblk -nro TYPE {DISK[disk_of[osd]]}").split()
+      def is_crypt(m, disk):
+          return "crypt" in m.succeed(f"lsblk -nro TYPE {DISK[disk]}").split()
 
 
       def pg_stats(cmd):
@@ -339,17 +371,32 @@ pkgs.testers.runNixOSTest {
           return d if isinstance(d, list) else d.get("pg_stats", [])
 
 
-      def spec_yaml(sid, path, encrypted):
+      def spec_yaml(sid, path, encrypted, db=None):
           lines = ["service_type: osd", f"service_id: {sid}", "placement:", "  hosts: [node1]", "spec:",
                    "  data_devices:", f"    paths: [{path}]"]
+          if db:
+              lines += ["  db_devices:", f"    paths: [{db}]"]
           if encrypted:
               lines.append("  encrypted: true")
           return "\n".join(lines)
 
 
-      def md5s():
-          out = quiet(f"bash -c 'for i in $(seq 1 {NOBJ}); do rados -p mvpool get obj$i - | md5sum; done'")
+      def md5s(names):
+          out = quiet("bash -c 'for n in " + " ".join(names) + "; do rados -p mvpool get $n - | md5sum; done'")
           return [line.split()[0] for line in out.splitlines()]
+
+
+      # Object names whose PG is active right now: with the failure domain osd, a PG whose two replicas are both on
+      # stopped OSDs is inactive and a write to it would hang.
+      def writable_names(first, count):
+          states = {p["pgid"]: p["state"] for p in pg_stats("ceph pg ls-by-pool mvpool -f json")}
+          names, i = [], first
+          while len(names) < count:
+              assert i < first + 300, names
+              if "active" in states.get(jsonq(f"ceph osd map mvpool obj{i} -f json")["pgid"], ""):
+                  names.append(f"obj{i}")
+              i += 1
+          return names
 
 
       for m in hosts:
@@ -397,32 +444,47 @@ pkgs.testers.runNixOSTest {
               ceph(f"orch daemon add osd node2:{dev(node2, 'N2STAY')}")
               wait_healthy(2)
 
+          with subtest("mon and mgr on node1 only, so that node2 can crash"):
+              ceph("orch apply mon --placement=node1")
+              ceph("orch apply mgr --placement=node1")
+              wait_until("no mon or mgr on node2",
+                         lambda: not [d for d in jsonq("ceph orch ps node2 --refresh -f json") if d["daemon_type"] in ("mon", "mgr")],
+                         300, 15)
+              # node1 alone must be able to report node2's OSDs down after a crash
+              ceph("config set mon mon_osd_min_down_reporters 1")
+              # the serve loop's cleanup must not wait 10 minutes for a daemon refresh
+              ceph("config set mgr mgr/cephadm/daemon_cache_timeout 60")
+
           with subtest("the movable OSDs from named specs, on node1 only"):
-              for n in (1, 2):
+              for n in (1, 2, 3, 4):
                   plug(node1, n)
-              paths = {n: node1.succeed(f"readlink -f {DISK[n]}").strip() for n in (1, 2)}
+              paths = {n: node1.succeed(f"readlink -f {DISK[n]}").strip() for n in (1, 2, 3, 4)}
               wait_until("the movable disks in the inventory",
                          lambda: all(p in ceph("orch device ls node1 --refresh") for p in paths.values()), 300, 15)
               # placement node1 only: a spec that also covered node2 could adopt the moved OSD and hide the bug
-              for sid, n, enc in [("mvplain", 1, False), ("mvenc", 2, True)]:
-                  node1.succeed(f"cat > /var/tmp/{sid}.yaml <<'EOF'\n{spec_yaml(sid, paths[n], enc)}\nEOF")
+              specs = [("mvplain", spec_yaml("mvplain", paths[1], False)),
+                       ("mvenc", spec_yaml("mvenc", paths[2], True)),
+                       ("mvdb", spec_yaml("mvdb", paths[3], False, db=paths[4]))]
+              for sid, y in specs:
+                  node1.succeed(f"cat > /var/tmp/{sid}.yaml <<'EOF'\n{y}\nEOF")
                   ok(node1, f"cephadm shell -m /var/tmp:/hostvar -- ceph orch apply -i /hostvar/{sid}.yaml")
-              wait_until("4 OSDs", lambda: len(jsonq("ceph osd ls -f json")) == 4, 900, 15)
-              wait_healthy(4)
+              wait_until("5 OSDs", lambda: len(jsonq("ceph osd ls -f json")) == 5, 900, 15)
+              wait_healthy(5)
               # production keeps OSD services unmanaged
-              for sid in ("mvplain", "mvenc"):
+              for sid, _ in specs:
                   ceph(f"orch set-unmanaged osd.{sid}")
               lvs = lvs_osd(node1)
               print(f"RESULT LV tags on node1: {lvs}")
-              plain_lv = next(e for e in lvs if e["osdspec_affinity"] == "mvplain")
-              enc_lv = next(e for e in lvs if e["osdspec_affinity"] == "mvenc")
-              P, E = int(plain_lv["osd_id"]), int(enc_lv["osd_id"])
-              disk_of = {P: 1, E: 2}
+              by = lambda aff, typ: next(e for e in lvs if e["osdspec_affinity"] == aff and e["type"] == typ)
+              plain_lv, enc_lv, db_lv = by("mvplain", "block"), by("mvenc", "block"), by("mvdb", "block")
+              P, E, D = int(plain_lv["osd_id"]), int(enc_lv["osd_id"]), int(db_lv["osd_id"])
               assert plain_lv["encrypted"] != "1" and enc_lv["encrypted"] == "1", (plain_lv, enc_lv)
-              assert is_crypt(node1, E) and not is_crypt(node1, P)
-              print(f"RESULT movable OSDs: plain osd.{P} (affinity mvplain), encrypted osd.{E} (affinity mvenc)")
-              movable = {P: plain_lv, E: enc_lv}
+              assert is_crypt(node1, 2) and not is_crypt(node1, 1)
+              assert db_lv["db_uuid"] and by("mvdb", "db")["osd_id"] == str(D), db_lv
+              db_uuid = db_lv["db_uuid"]
+              movable = {P: plain_lv, E: enc_lv, D: db_lv}
               fsids = {n: lv["osd_fsid"] for n, lv in movable.items()}
+              print(f"RESULT movable OSDs: plain osd.{P}, encrypted osd.{E}, osd.{D} with a separate DB LV {db_uuid}; fsids {fsids}")
 
           with subtest("a CRUSH weight and device class that are not the defaults"):
               for n, w in [(P, "0.05"), (E, "0.06")]:
@@ -441,116 +503,152 @@ pkgs.testers.runNixOSTest {
               ceph("osd pool set mvpool size 2")
               ceph("osd pool set mvpool min_size 1")
               ceph("osd pool application enable mvpool rados")
-              wait_until("PGs clean", lambda: osds_up_clean(4), 600, 15)
+              wait_until("PGs clean", lambda: osds_up_clean(5), 600, 15)
               ok(node1, f"cephadm shell -- bash -c 'for i in $(seq 1 {NOBJ}); do head -c 1048576 /dev/urandom > /tmp/o$i; "
                  "rados -p mvpool put obj$i /tmp/o$i; done'")
-              md5_before = md5s()
-              assert len(md5_before) == NOBJ and len(set(md5_before)) == NOBJ, md5_before
+              names = [f"obj{i}" for i in range(1, NOBJ + 1)]
+              md5_before = dict(zip(names, md5s(names)))
+              assert len(md5_before) == NOBJ and len(set(md5_before.values())) == NOBJ, md5_before
               pool_id = next(p["pool_id"] for p in jsonq("ceph osd pool ls detail -f json") if p["pool_name"] == "mvpool")
-              for n in (P, E):
+              for n in (P, E, D):
                   pgs = [p for p in pg_stats(f"ceph pg ls-by-osd osd.{n} -f json") if p["pgid"].startswith(f"{pool_id}.")]
                   print(f"osd.{n} holds {len(pgs)} PGs of mvpool")
                   assert pgs, n
-              wait_until("PGs clean", lambda: osds_up_clean(4), 600, 15)
-
-          with subtest("hold: noout and no CRUSH update at boot"):
+              wait_until("PGs clean", lambda: osds_up_clean(5), 600, 15)
               ceph("osd set noout")
-              for n in (P, E):
-                  ceph(f"config set osd.{n} osd_crush_update_on_start false")
 
           with subtest("stop the movable OSDs on node1"):
-              for n in (P, E):
+              for n in (P, E, D):
                   ok(node1, f"systemctl stop ceph-{fsid}@osd.{n}.service")
-              wait_until("both OSDs down", lambda: not osd_up(P) and not osd_up(E), 300, 10)
+              wait_until("P, E and D down", lambda: not any(osd_up(n) for n in (P, E, D)), 300, 10)
               # cephadm's poststop (ceph-volume lvm deactivate) closes the mapping
-              wait_until("the dm-crypt mapping closed", lambda: not is_crypt(node1, E), 60, 5)
-              for n in (P, E):
-                  ok(node1, f"vgchange -an {movable[n]['vg']}")
+              wait_until("the dm-crypt mapping closed", lambda: not is_crypt(node1, 2), 60, 5)
+              # the daemon cache can be stale: wait until node1's records show none of them running
+              wait_until("node1's records of P, E and D not running",
+                         lambda: not any((ps_osd("node1", n) or {}).get("status_desc") == "running" for n in (P, E, D)),
+                         600, 20)
+              for n in (P, E, D):
+                  print(f"RESULT node1's record of osd.{n} after the stop: {desc(ps_osd('node1', n, False))}")
 
-          with subtest("old daemon records on node1"):
-              # plain OSD: the tool's rm-daemon step, the key stays
-              ok(node1, f"cephadm rm-daemon --name osd.{P} --fsid {fsid} --force")
-              wait_until(f"osd.{P} gone from node1's orch ps", lambda: ps_osd("node1", P) is None, 300, 15)
-              assert auth_exists(P), "auth key of the plain OSD was removed"
-              # encrypted OSD: A's record stays for now
-              rec = ps_osd("node1", E)
-              print(f"RESULT node1's record of osd.{E} before the move: {rec and (rec.get('status_desc'), rec.get('status'))}")
-              assert rec is not None, "record of the encrypted OSD vanished by itself"
+          with subtest("writes during the downtime"):
+              late = writable_names(NOBJ + 1, 16)
+              print(f"RESULT objects written while P, E and D are down: {late}")
+              ok(node1, "cephadm shell -- bash -c 'for n in " + " ".join(late) + "; do head -c 1048576 /dev/urandom > /tmp/$n; "
+                 "timeout 120 rados -p mvpool put $n /tmp/$n || exit 1; done'")
+              md5_before.update(zip(late, md5s(late)))
+              names = names + late
+              assert len(md5_before) == NOBJ + 16, md5_before
 
-          with subtest("move the disks"):
-              for n in (1, 2):
+          with subtest("move disks 1, 2 and 3 to node2, no LVM command there"):
+              for n in (1, 2, 3):
                   unplug(node1, n)
                   plug(node2, n)
-              node2.succeed("pvscan --cache")
-              for n in (P, E):
-                  # a host that uses an LVM devices file does not know the new disk; harmless where it is not in use
-                  run(node2, f"lvmdevices --adddev {DISK[disk_of[n]]}")
-                  ok(node2, f"vgchange -ay {movable[n]['vg']}")
-              moved = {n: lv_of(node2, n) for n in (P, E)}
-              for n in (P, E):
-                  assert moved[n]["osd_fsid"] == fsids[n], (moved[n], fsids[n])
+              wait_until("the moved LVs visible on node2",
+                         lambda: {e["osd_id"] for e in lvs_osd(node2)} >= {str(P), str(E), str(D)}, 120, 5)
+              for n in (P, E, D):
+                  assert lv_of(node2, n)["osd_fsid"] == fsids[n], (n, lv_of(node2, n), fsids[n])
 
-          with subtest("osd activate on node2 deploys both OSDs (ceph/ceph#69247)"):
-              rc, out = run(node1, "cephadm shell -- ceph cephadm osd activate node2", 900)
-              print(f"RESULT osd activate node2: rc={rc} {out.strip()[-400:]}")
-              # unpatched Umbrella also returns 0 ("Created no osd(s)"), so the wait below is what fails first
-              assert rc == 0, f"osd activate node2 failed: rc={rc} {out.strip()[-400:]}"
+          with subtest("osd activate node2 adopts P and E, and refuses D (DB LV missing)"):
+              rc, act_out = run(node1, "cephadm shell -- ceph cephadm osd activate node2", 900)
+              print(f"RESULT osd activate node2: rc={rc} {act_out.strip()[-600:]}")
 
-              def activated():
-                  return all(osd_up(n) and ps_osd("node2", n) is not None for n in (P, E))
+              def adopted(n):
+                  rec = ps_osd("node2", n)
+                  return osd_up(n) and osd_host(n) == "node2" and rec is not None and rec.get("status_desc") == "running"
 
               try:
-                  wait_until("osd.%d and osd.%d deployed on node2 and up" % (P, E), activated, 600, 15)
+                  wait_until(f"osd.{P} and osd.{E} up on node2", lambda: adopted(P) and adopted(E), 600, 15)
               except Exception:
-                  raise Exception("osd activate skipped the named-spec OSD (ceph/ceph#69247 missing?): "
-                                  f"osd.{P} / osd.{E} not deployed on node2 after 600 s")
+                  raise Exception(f"ADOPTION contract: osd.{P} / osd.{E} not up on node2 within 600 s of `osd activate node2`")
               for n in (P, E):
-                  assert osd_dump(n)["uuid"] == fsids[n] == moved[n]["osd_fsid"], (n, osd_dump(n)["uuid"], fsids[n])
-              assert is_crypt(node2, E), "the encrypted OSD is not on dm-crypt on node2"
-              assert not is_crypt(node2, P)
+                  assert osd_dump(n)["uuid"] == fsids[n], (n, osd_dump(n)["uuid"], fsids[n])
+              assert is_crypt(node2, 2), "the encrypted OSD is not on dm-crypt on node2"
+              assert not is_crypt(node2, 1)
               assert silent_rc(node1, f"cephadm shell -- ceph config-key exists dm-crypt/osd/{fsids[E]}/luks") == 0
               print(f"RESULT osd.{P} and osd.{E} up on node2 with their osd fsids, osd.{E} on dm-crypt")
 
-          with subtest("hold: CRUSH still says node1 while the daemons run on node2"):
-              for n in (P, E):
-                  host_of = jsonq(f"ceph osd metadata {n} -f json")["hostname"]
-                  state = crush_state(n)
-                  print(f"RESULT osd.{n}: daemon host {host_of}, CRUSH {state}")
-                  assert host_of == "node2" and state["host"] == "node1", (host_of, state)
+              # D: its DB LV is on disk 4, which is still on node1
+              d_rec = ps_osd("node2", D)
+              d_dir = node2.execute(f"test -e /var/lib/ceph/{fsid}/osd.{D}")[0] == 0
+              print(f"RESULT osd.{D} on node2: orch ps record {desc(d_rec)}, data dir exists: {d_dir}")
+              assert f"osd.{D} not deployed" in act_out and "not found" in act_out, \
+                  f"MISSING-DB contract: the output of `osd activate node2` has no 'osd.{D} not deployed ... not found' line"
+              assert str(db_uuid) in act_out, f"MISSING-DB contract: the refusal does not name the db LV {db_uuid}"
 
-          with subtest("the stopped record of the encrypted OSD stays on node1"):
-              rec = ps_osd("node1", E)
-              print(f"RESULT node1's record of osd.{E} after activation: {rec}")
-              time.sleep(120)  # at least one serve-loop pass of cephadm's _check_for_moved_osds
-              rec = ps_osd("node1", E)
-              print(f"RESULT node1's record of osd.{E} after 2 minutes: {rec}")
-              if rec is None or rec.get("status_desc") != "stopped":
-                  raise Exception(f"unexpected record of osd.{E} on node1: {rec} (expected status_desc stopped)")
-              # only an error-state duplicate is removed by cephadm: the tool's rm-daemon step stays necessary
-              ok(node1, f"cephadm rm-daemon --name osd.{E} --fsid {fsid} --force")
-              wait_until(f"osd.{E} gone from node1's orch ps", lambda: ps_osd("node1", E) is None, 300, 15)
-              assert osd_up(E), f"osd.{E} went down with the old record"
-              assert auth_exists(E), "auth key of the encrypted OSD was removed"
-              assert ps_osd("node2", E) is not None
+              def incomplete():
+                  h = quiet("ceph health detail")
+                  return "CEPHADM_OSD_INCOMPLETE" in h and f"osd.{D}" in h
 
-          with subtest("all PGs active+clean"):
-              wait_until("PGs clean", lambda: osds_up_clean(4), 1200, 20)
+              wait_until("CEPHADM_OSD_INCOMPLETE naming the refused OSD", incomplete, 180, 15)
+              assert d_rec is None, f"MISSING-DB contract: node2 has a record of osd.{D}: {desc(d_rec)}"
+              assert not d_dir, f"MISSING-DB contract: node2 has a data dir of osd.{D}"
+              print(f"RESULT osd.{D} refused: 'not deployed' in the output, CEPHADM_OSD_INCOMPLETE set, no record, no dir")
 
-          with subtest("crush move, then the weight and class are the ones before the move"):
-              for n in (P, E):
-                  ceph(f"osd crush move osd.{n} host=node2")
+          with subtest("CRUSH moved at boot, weight and class unchanged (no hold)"):
               after = {n: crush_state(n) for n in (P, E)}
-              print(f"RESULT CRUSH after: {after}")
+              print(f"RESULT CRUSH after boot: {after}; before {before}")
               for n in (P, E):
-                  assert after[n] == {**before[n], "host": "node2"}, (before[n], after[n])
-              for n in (P, E):
-                  ceph(f"config rm osd.{n} osd_crush_update_on_start")
-              ceph("osd unset noout")
+                  assert after[n] == {**before[n], "host": "node2"}, f"CRUSH contract: osd.{n} before {before[n]}, after {after[n]}"
 
-          with subtest("data survived the move"):
-              wait_healthy(4)
-              md5_after = md5s()
-              print(f"RESULT md5 of {NOBJ} objects: same={md5_after == md5_before}")
+          with subtest("cleanup of node1's records by the serve loop, with no command"):
+              def old_gone():
+                  ps_host("node2")  # the cleanup needs node2's records to show running: refresh them
+                  gone = [n for n in (P, E) if ps_osd("node1", n) is None]
+                  print(f"node1 records gone: {gone}")
+                  return len(gone) == 2
+
+              try:
+                  wait_until("node1's records of P and E removed", old_gone, 600, 30)
+              except Exception:
+                  print(f"RESULT node1's records after 10 minutes: { {n: desc(ps_osd('node1', n, False)) for n in (P, E, D)} }")
+                  raise Exception(f"CLEANUP contract: node1's records of osd.{P} / osd.{E} are still there 10 minutes after "
+                                  "they run on node2")
+              print(f"RESULT node1 removed/: {removed_entries(node1)}")
+              for n in (P, E):
+                  assert in_removed(node1, n), f"CLEANUP contract: no removed/ entry of osd.{n} on node1: {removed_entries(node1)}"
+                  assert auth_exists(n), f"CLEANUP contract: the auth key of osd.{n} was removed"
+                  assert osd_up(n), f"osd.{n} went down with the cleanup"
+              rec = ps_osd("node1", D)
+              print(f"RESULT node1's record of osd.{D}: {desc(rec)}")
+              assert rec is not None, f"node1's record of osd.{D} vanished although it runs nowhere"
+              # observation for the service names, not an assertion
+              for n in (P, E):
+                  print(f"RESULT node2 osd.{n} service_name: {ps_osd('node2', n).get('service_name')}")
+              print(f"RESULT orch ls osd: {[s.get('service_name') for s in jsonq('ceph orch ls osd -f json')]}")
+
+          with subtest("D's DB disk arrives, osd activate node2 again"):
+              unplug(node1, 4)
+              plug(node2, 4)
+              wait_until("the DB LV visible on node2",
+                         lambda: any(e["type"] == "db" and e["osd_id"] == str(D) for e in lvs_osd(node2)), 120, 5)
+              rc, out = run(node1, "cephadm shell -- ceph cephadm osd activate node2", 900)
+              print(f"RESULT second osd activate node2: rc={rc} {out.strip()[-600:]}")
+              wait_until(f"osd.{D} up on node2", lambda: osd_up(D) and osd_host(D) == "node2", 600, 15)
+              assert osd_dump(D)["uuid"] == fsids[D]
+              wait_until("CEPHADM_OSD_INCOMPLETE cleared", lambda: "CEPHADM_OSD_INCOMPLETE" not in quiet("ceph health detail"),
+                         300, 15)
+              try:
+                  wait_until(f"node1's record of osd.{D} removed", lambda: ps_osd("node1", D) is None, 600, 30)
+              except Exception:
+                  raise Exception(f"CLEANUP contract: node1's record of osd.{D} is still there 10 minutes after it runs on node2")
+              assert in_removed(node1, D), f"CLEANUP contract: no removed/ entry of osd.{D} on node1"
+              assert auth_exists(D), f"the auth key of osd.{D} was removed"
+              print(f"RESULT osd.{D} adopted on node2 after its DB disk arrived; node1's record cleaned, key kept")
+
+          with subtest("device health follows the disks"):
+              devs = jsonq("ceph device ls -f json")
+              for d in devs:
+                  print(f"RESULT device ls: devid={d['devid']} location={d.get('location')} daemons={d.get('daemons')}")
+              moved_devs = [d for d in devs if "MOVE" in d["devid"]]
+              assert len(moved_devs) == 4, moved_devs
+              for d in moved_devs:
+                  assert {f"osd.{n}" for n in (P, E, D)} & set(d["daemons"]), d
+                  assert {l["host"] for l in d["location"]} == {"node2"}, f"device ls: {d['devid']} is not located on node2: {d}"
+
+          with subtest("all PGs active+clean, data survived"):
+              wait_until("PGs clean", lambda: osds_up_clean(5), 1200, 20)
+              md5_after = dict(zip(names, md5s(names)))
+              print(f"RESULT md5 of {len(names)} objects: same={md5_after == md5_before}")
               assert md5_after == md5_before
               time.sleep(2)  # stamps have a resolution of 1 s
               requested = node1.succeed("date -u +%Y-%m-%dT%H:%M:%S").strip()
@@ -564,6 +662,58 @@ pkgs.testers.runNixOSTest {
               inconsistent = jsonq("rados list-inconsistent-pg mvpool")
               print(f"RESULT deep scrub of mvpool: inconsistent PGs {inconsistent}")
               assert inconsistent == [], inconsistent
+
+          with subtest("host node2 crashes, the disks move back to node1"):
+              left = ps_host("node1")
+              assert not {P, E, D} & set(left), f"node1 still has records of {sorted({P, E, D} & set(left))}"
+              node2.crash()
+              for n in (1, 2, 3, 4):
+                  plug(node1, n)
+              try:
+                  wait_until("P, E and D down in the osdmap", lambda: not any(osd_up(n) for n in (P, E, D)), 600, 15)
+              except Exception:
+                  raise Exception("osds of the crashed node2 are not marked down within 10 min (mon_osd_min_down_reporters)")
+              wait_until("node2 offline in orch host ls", lambda: host_offline("node2"), 600, 15)
+              rc, out = run(node1, "cephadm shell -- ceph cephadm osd activate node1", 900)
+              print(f"RESULT osd activate node1: rc={rc} {out.strip()[-600:]}")
+
+              def on_node1():
+                  return all(osd_up(n) and osd_host(n) == "node1" for n in (P, E, D))
+
+              wait_until("P, E and D up on node1", on_node1, 600, 15)
+              for n in (P, E, D):
+                  assert osd_dump(n)["uuid"] == fsids[n], (n, osd_dump(n)["uuid"], fsids[n])
+              assert is_crypt(node1, 2), "the encrypted OSD is not on dm-crypt on node1"
+              print(f"RESULT osd.{P}, osd.{E} and osd.{D} adopted on node1 while node2 is offline")
+              try:
+                  wait_until("node2's cached records of P, E and D dropped",
+                             lambda: not {P, E, D} & set(ps_host("node2", False)), 600, 30)
+              except Exception:
+                  print(f"RESULT node2's cached records: { {n: desc(ps_osd('node2', n, False)) for n in (P, E, D)} }")
+                  raise Exception("OFFLINE-FORGET contract: node2's cached records of P, E and D are not dropped while it is offline")
+
+          with subtest("node2 returns, its stale records are removed for real"):
+              node2.start()
+              node2.wait_for_unit("multi-user.target")
+              wait_until("node2 online in orch host ls", lambda: not host_offline("node2"), 600, 15)
+
+              def node2_clean():
+                  recs = ps_host("node2")
+                  print(f"node2 records: { {n: desc(r) for n, r in recs.items()} }, removed/: {removed_entries(node2)}")
+                  return not {P, E, D} & set(recs) and all(in_removed(node2, n) for n in (P, E, D))
+
+              try:
+                  wait_until("node2's stale records of P, E and D removed", node2_clean, 600, 30)
+              except Exception:
+                  raise Exception("OFFLINE-FORGET contract: node2's stale records of P, E and D are not removed within 10 "
+                                  "minutes of its return")
+              for n in (P, E, D):
+                  assert auth_exists(n), f"the auth key of osd.{n} was removed"
+                  assert osd_up(n) and osd_host(n) == "node1", (n, osd_host(n))
+              wait_until("PGs clean", lambda: osds_up_clean(5), 1200, 20)
+              md5_end = dict(zip(names, md5s(names)))
+              print(f"RESULT md5 of {len(names)} objects after node2's return: same={md5_end == md5_before}")
+              assert md5_end == md5_before
       except Exception:
           diagnostics()
           raise
