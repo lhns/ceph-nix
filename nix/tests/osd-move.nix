@@ -329,7 +329,8 @@ pkgs.testers.runNixOSTest {
 
       def ps_host(host, refresh=True):
           # osd id -> orch ps record; an offline host is read from the mgr cache (no refresh)
-          ps = jsonq(f"ceph orch ps {host}{' --refresh' if refresh else ''} -f json")
+          flag = " --refresh" if refresh else ""
+          ps = jsonq(f"ceph orch ps {host}{flag} -f json")
           return {int(d["daemon_id"]): d for d in ps if d["daemon_type"] == "osd"}
 
 
