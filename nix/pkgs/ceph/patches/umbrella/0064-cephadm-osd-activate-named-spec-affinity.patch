@@ -60,14 +60,14 @@ Subject: [PATCH 2/2] mgr/cephadm: test osd activate of OSDs with an osdspec_affi
 osd activate must adopt an OSD whose LV tag ceph.osdspec_affinity names an OSD
 spec, and a spec with a service_id must still skip the OSDs of other specs.
 ---
- src/pybind/mgr/cephadm/tests/test_cephadm.py | 39 ++++++++++++++++++++++++++++
- 1 file changed, 39 insertions(+)
+ src/pybind/mgr/cephadm/tests/test_cephadm.py | 40 ++++++++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
 
 diff --git a/src/pybind/mgr/cephadm/tests/test_cephadm.py b/src/pybind/mgr/cephadm/tests/test_cephadm.py
 index b429235..a526655 100644
 --- a/src/pybind/mgr/cephadm/tests/test_cephadm.py
 +++ b/src/pybind/mgr/cephadm/tests/test_cephadm.py
-@@ -2776,6 +2776,45 @@ Traceback (most recent call last):
+@@ -2776,6 +2776,46 @@ Traceback (most recent call last):
              with with_osd_daemon(cephadm_module, _run_cephadm, 'test', 1):
                  pass
  
@@ -94,6 +94,7 @@ index b429235..a526655 100644
 +                }), '', 0
 +            return '{}', '', 0
 +
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
 +        with with_host(cephadm_module, 'test', refresh_hosts=False):
 +            cephadm_module.mock_store_set('_ceph_get', 'osd_map', {
 +                'osds': [{'osd': 1, 'up': 0, 'up_from': 0, 'uuid': 'uuid'}]
