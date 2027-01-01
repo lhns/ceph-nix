@@ -184,11 +184,21 @@ let
     ./patches/common/0029-osd-back-off-premerge-that-waits-for-backfill.patch
   ];
 
-  # Own OSD fix of both tracks (ADR 0015, 0036), applied last: split children of a PG created during a map change are
-  # primed (the _finish_splits pg_slots abort). The same file applies to both. The test hook that pg-split-race needs is
+  # Own OSD fix of both tracks (ADR 0015, 0036), applied after the other lists but 0065: split children of a PG created
+  # during a map change are primed (the _finish_splits pg_slots abort). The same file applies to both. The test hook that pg-split-race needs is
   # not in it: it is `splitHookPatch`, applied only to the `*-split-hook` variants below (ADR 0022).
   splitRaceFixes = [
     ./patches/common/0036-osd-prime-split-children-of-pgs-created-during-a-map-change.patch
+  ];
+
+  # Own cephadm feature of both tracks (ADR 0015, 0065), applied after the other lists: an OSD lives wherever its LVs are
+  # found. A host whose inventory shows the LVs of an OSD that is down and last ran elsewhere gets its daemon without an
+  # explicit `ceph cephadm osd activate` (module option osd_adopt_on_arrival, default on); an OSD whose db/wal LV is
+  # missing is never deployed (health warning CEPHADM_OSD_INCOMPLETE); the old host's stale daemon record is removed
+  # (stopped ones too, and those on offline hosts are forgotten). The code differs per track (Tentacle has no
+  # post_create_cfg), so the list takes the track's folder; the tests are part of each file.
+  osdAdoptOnArrival = track: [
+    (./patches + "/${track}/0065-cephadm-osd-adopt-on-arrival.patch")
   ];
 
   # Test hook of pg-split-race (osd_debug_shard_map_advance_delay), applied after everything else, and only to the
@@ -229,6 +239,7 @@ let
         ++ msgrRebindFixes
         ++ mergeRaceFixes
         ++ splitRaceFixes
+        ++ osdAdoptOnArrival track
         ++ extraPatches;
       postPatch = (old.postPatch or "") + dashboardChartBundle;
     });

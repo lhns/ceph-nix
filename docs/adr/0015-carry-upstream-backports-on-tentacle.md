@@ -34,7 +34,8 @@ the build (the store path of a patch is its content and base name).
   files; the lists define the order.
 - Both, after it: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own
   section below.
-- Both, last: `splitRaceFixes` (0036), the same file on both tracks; its rows are in their own section below.
+- Both, then: `splitRaceFixes` (0036), the same file on both tracks; its rows are in their own section below.
+- Both, last: `osdAdoptOnArrival` (0065), own, Umbrella and Tentacle variants (the code differs: Tentacle has no `post_create_cfg`); the list takes the track's folder.
 
 The Tentacle tables follow (the patches carried from upstream, then our own); the Umbrella table is further down.
 
@@ -60,7 +61,7 @@ The Tentacle tables follow (the patches carried from upstream, then our own); th
 | `0063-ceph-volume-process-call-communicate` | ceph/ceph#73731 (main, merged 2026-11-24), Tentacle backport #74292 (merged 2026-12-31, in no release), Umbrella backport #74291 (open); tracker 82995 | `process.call()` read stdout to EOF, then stderr: a child that writes more than the pipe holds (64 KiB) to stderr blocks and the call deadlocks (hit on encrypted OSD activation, the `config-key get dm-crypt/...` call, with debug logging). Now `communicate()`. Test: our reproducer in `test_process.py` (1 MiB of stderr; fails after 60 s unpatched) plus upstream's mock rewrite, run by the `cephadm-pytest` job. Drop when a 20.2.x release has #74292 |
 
 Patches of our own, for defects found in production that have no upstream fix. Same mechanism and rules, with a unit
-test of ours in each of 0006-0011, 0014-0017, 0024, 0030, 0039, 0058 and 0060 (run by `cephadm-pytest`; the header says how it fails without the patch).
+test of ours in each of 0006-0011, 0014-0017, 0024, 0030, 0039, 0058, 0060 and 0065 (run by `cephadm-pytest`; the header says how it fails without the patch).
 0012's test is C++ and not built (`WITH_TESTS=false`); 0013 has none (the ceph-host VM test checks it):
 
 | Patch | Upstream | Why |
@@ -87,6 +88,7 @@ test of ours in each of 0006-0011, 0014-0017, 0024, 0030, 0039, 0058 and 0060 (r
 | `0059-mon-resent-routed-requests-keep-the-entity-name` | none found (2026-12-25; main's `resend_routed_requests()` is the same; `MForward::entity_name` came in 87734747dca1, 2014, set only in `forward_request_leader()`). Not filed upstream (owner's call; tracker text drafted in ceph-ops) | after an election a peon re-sends its unanswered forwarded requests through `Monitor::resend_routed_requests()`, which left `MForward::entity_name` empty; the new leader then looks up an empty name in the key server, so an unmanaged-snap pool op of a client with mon caps `profile rbd` (ceph-csi) got EPERM. Production: 15 CSI snapshot create/delete EPERMs 2026-10-24 to 12-24, each 0.05-23 s after a new leader; lab: 60 EPERMs on 124 re-sent pool ops in 10 elections, none for an `allow *` control. Now the same four lines as `forward_request_leader()`. Test: VM test `mon-routed-eperm` (both tracks; fails on an EPERM and when no pool op was re-sent). Drop when a release of the track sets the name in the re-send |
 | `0060-mgr-smb-reject-users-without-a-password` | none in Ceph (main's smb staging checks no passwords, 2026-12-25) | with 0058 the clustered smbd imports the users at every start, and sambacc raises on a user with neither a password nor an nt_hash (or a non-hex nt_hash), so one such entry, which the mgr accepted, kept smbd down on every node at its next start. `ceph smb apply` (and `cluster create --define-user-pass 'u%'`) now fails for such a resource with the user names; exactly sambacc's set (`password: null` is the password "None" there and passes); stored resources are not rechecked. Test: `src/pybind/mgr/smb/tests/test_users_passwords.py` (cephadm-pytest, which now runs the smb module's tests; fails without the patch). Drop with 0058, or when a release of the track rejects such users |
 | `0061-msg-rebind-drops-sessions-after-the-new-address` | none found (2026-12-25; main's `AsyncMessenger::rebind()` is the same); related trackers without a cause: 56207, 56325, 56326, 60055, 75816. Not filed upstream (owner's call; tracker text drafted in ceph-ops) | an OSD that sees itself marked down rebinds its cluster messenger; `rebind()` marked every connection down before the new nonce was set, so a connection a PG thread opened in that window introduced itself with the old address. The peer kept its session for that address (`lossless_peer`, resetcheck false) and resent its unacked messages into the new one: EC sub-writes, their replies and osd_repops reached the OSD just marked down twice, and the EC primary aborted in `handle_sub_write_reply` (map::at), replicas in `add_log_entry`. Now the connections are marked down after `_finish_bind()`. Test: VM test `ec-markdown-dup` (both tracks; fails on an OSD abort and on a session whose first message is not seq 1). Drop when a release marks connections down in `rebind()` only after the new address is set |
+| `0065-cephadm-osd-adopt-on-arrival` | none (ours, upstream-shaped; not filed) | a disk with a complete OSD that arrives on another cephadm host got its daemon only from an explicit `ceph cephadm osd activate <host>`, and the old host kept a stale `stopped` (or, when offline, any) daemon record that `_check_for_moved_osds` never removed; an OSD whose db/wal LV was missing was deployed anyway (`ceph-volume lvm activate` opened the block LUKS mapping, then failed on `could not find db with uuid`, leaving a crash-looping unit). Now the serve loop deploys such an OSD on the host where its LVs appear (module option `osd_adopt_on_arrival`, default on), a missing db/wal LV is never deployed and raises `CEPHADM_OSD_INCOMPLETE`, and the duplicate record is removed once the OSD runs and is up on the new host. Tests: `test_cephadm.py` (`test_adopt_arrived_osd*`, `test_osd_activate_*_lv`, `test_deploy_osd_daemons_only_osd_ids`, `test_adopt_arrived_osd_failure_does_not_stop_the_loop`, `test_remove_duplicate_osds_of_a_moved_osd`); without the fix each has a failing case. Drop when upstream has an equivalent |
 
 Umbrella (21.2.2), per patch:
 
@@ -149,6 +151,7 @@ Umbrella (21.2.2), per patch:
 | 0062 | yes, upstream backport, variant | #74473 (open; main's #74051, tracker 83309); 21.2.2 has the same `rotate_osd_lv_keyring()` (with 0009 applied). The test hunk is regenerated per track (Umbrella's next test is `test_deploy_ceph_osd_container_crimson`), the fix hunk is upstream's with an offset |
 | 0063 | yes, upstream backport | #74291 (open; main's #73731, tracker 82995); `process.py` and `test_process.py` are identical in 21.2.2 and 20.2.5, so the same file applies with no fuzz |
 | 0064 | yes, upstream backport | Umbrella only: #73708 (open; main's #69247, tracker 76979). `ceph cephadm osd activate` skipped every OSD whose LV tag `ceph.osdspec_affinity` is set (an OSD created from a named spec): #67315 (tracker 74885, in 21.x) compares the tag with the synthetic spec's empty `service_id`. Tentacle lacks the filter (#67315 is in neither 20.2.5 nor the tentacle branch, checked 2026-12-31), so it has no file. The fix hunk is upstream's with the line number of 21.2.2; our tests in `test_cephadm.py` (an activate of a named-spec OSD; a named spec still skips other specs' OSDs). Drop when a 21.2.x release has #73708 |
+| 0065 | yes, own, variant | Umbrella's `deploy_osd_daemons_for_existing_osds` has `post_create_cfg` (and 0064's affinity filter), Tentacle's does not; the serve-loop and `_check_for_moved_osds` hunks are the same code on both tracks. Tests as on Tentacle. Drop when upstream has an equivalent |
 
 Umbrella moved from 21.2.0 to 21.2.2 on 2026-12-23. 21.2.1 (2026-12-14) is the first Umbrella backport release and
 21.2.2 adds one RGW security fix (#75404). They brought 0032-0035, 0040 and the #71980 half of 0031, which were
@@ -194,7 +197,7 @@ Rules:
   not in these lists; 0005, 0010, 0013-0016, 0019-0021, 0030, 0042, 0044, 0052, 0058-0061 and 0063 are the same file on both tracks
   (`patches/common/`).
 
-The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied last on both tracks; one fix, carried and dropped
+The PG-merge race fix (ADR 0020), list `mergeRaceFixes`, applied after the other lists on both tracks; one fix, carried and dropped
 together. Tested by the VM test `nix/tests/pg-merge-race.nix` (`test-pg-merge-race` and `test-pg-merge-race-umbrella`, in vm-tests):
 unpatched runs 49319892547 and 49353275794 (the final test; `expect = "race"`, main's Ceph: 3 of 3 pools stuck premerge+remapped, a frozen pool's pins stripped at once, then `pg_num_actual` every mgr tick (16 in 30 s, run 49440292702; the 24 first recorded also counted entries from before the window, a test bug fixed with case 3's time window), a manual `pg_num_actual` stuck premerge), patched runs 49353296823 and 49373370050 (the final test; case 1 never premerge, the mgr waited 58 times, pg_num at 12 55 s after `nobackfill`; case 2 37 s quiet vs 36 s under 1.75 epochs/s of churn and writes, no back-off; case 3 pins kept, no dispatch; cases 4 and 4b backed off, 4b across osd.2/osd.0; case 5 20 back-offs, 19 and 20 ready reports suppressed by the latch, no OSD assert). Control: 0029 without its bookkeeping hunks backs off once and never again in case 4b (run 49353425183).
 
@@ -208,7 +211,7 @@ unpatched runs 49319892547 and 49353275794 (the final test; `expect = "race"`, m
 |---|---|---|
 | 0027, 0028, 0029 | yes | `adjust_pgs`, the premerge code of `PeeringState` and `OSDService`'s merge bookkeeping are the same in 21.2.2 (offsets only; `assert` vs `ceph_assert` lines are outside the hunks), so the same files apply with no fuzz. The VM test runs on both tracks (`test-pg-merge-race-umbrella`) |
 
-The PG-split race fix, list `splitRaceFixes`, applied last on both tracks. It carried the test hook
+The PG-split race fix, list `splitRaceFixes`, applied after `mergeRaceFixes` on both tracks. It carried the test hook
 `osd_debug_shard_map_advance_delay` (dev, default 0), which only `test-pg-split-race` sets; not a feature switch. That
 sentence is superseded by [0022](0022-test-hooks-in-a-test-only-build.md): the hook is now a separate patch applied
 to a test build only, and 0036 is the fix alone.
