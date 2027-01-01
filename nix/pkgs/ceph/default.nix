@@ -191,12 +191,11 @@ let
     ./patches/common/0036-osd-prime-split-children-of-pgs-created-during-a-map-change.patch
   ];
 
-  # Own cephadm feature of both tracks (ADR 0015, 0065), applied after the other lists: an OSD lives wherever its LVs are
-  # found. A host whose inventory shows the LVs of an OSD that is down and last ran elsewhere gets its daemon without an
-  # explicit `ceph cephadm osd activate` (module option osd_adopt_on_arrival, default on); an OSD whose db/wal LV is
-  # missing is never deployed (health warning CEPHADM_OSD_INCOMPLETE); the old host's stale daemon record is removed
-  # (stopped ones too, and those on offline hosts are forgotten). The code differs per track (Tentacle has no
-  # post_create_cfg), so the list takes the track's folder; the tests are part of each file.
+  # Own cephadm fixes of both tracks (ADR 0015, 0065), applied after the other lists: `ceph cephadm osd activate` (the
+  # explicit adoption of the OSDs of a moved disk) never deploys an OSD whose db/wal LV is missing (health warning
+  # CEPHADM_OSD_INCOMPLETE) or that runs on another reachable host, and says why it skipped one; the cleanup of the old
+  # host's stale daemon record covers stopped records too, and forgets those of unreachable hosts. The code differs per
+  # track (Tentacle has no post_create_cfg), so the list takes the track's folder; the tests are part of each file.
   osdAdoptOnArrival = track: [
     (./patches + "/${track}/0065-cephadm-osd-adopt-on-arrival.patch")
   ];

@@ -1,88 +1,53 @@
-# cephadm: an OSD lives wherever its LVs are found: the disk of a complete OSD that arrives on another cephadm host is deployed there, and the old host's stale daemon record goes.
+# cephadm: `ceph cephadm osd activate` adopts the OSDs of a moved disk only when they can run, and says why it skips one; the stale daemon record of the old host goes.
 # Upstream: none (ours, upstream-shaped; not filed).
 # Differs from upstream: new code, nothing to compare. Umbrella's deploy_osd_daemons_for_existing_osds has post_create_cfg and
-# 0064's affinity filter, Tentacle's does not, so each track has its own file; the serve-loop and _check_for_moved_osds code is the same.
-# Why: the daemon of an OSD whose disk moved to another host was deployed only by an explicit `ceph cephadm osd activate <host>`,
-# and `_check_for_moved_osds` removed the old host's duplicate record only when it was in status `error` (never `stopped`; on an
-# offline host the removal could not run). An OSD whose DB/WAL LV was missing on the new host was deployed anyway:
-# ceph-volume lvm activate created the osd dir, opened the block LUKS mapping, then raised "could not find db with uuid", which left
-# a crash-looping unit. Now (1) the serve loop (`_adopt_arrived_osds`, once per device inventory of a host and deploy attempt) calls
-# deploy_osd_daemons_for_existing_osds with the new parameter `only_osd_ids` for the OSDs of this cluster with a block LV in the
-# inventory that are down in the osdmap with the same uuid, not being removed, without a record on this host or a running one
-# elsewhere, and whose mgr metadata says they last ran on another host (module option osd_adopt_on_arrival, default true;
-# unmanaged OSD services are ignored, as `osd activate` does); (2) an OSD whose db or wal LV is missing is never deployed, and
-# health warning CEPHADM_OSD_INCOMPLETE lists it (a wal entry is no longer processed as if it were the OSD); (3) when the OSD
-# that is up runs on one host (osdmap up, metadata hostname), its duplicate records are removed: `stopped` ones like `error`
-# ones (still without `auth rm`), those on offline hosts are only dropped from the cache (`cephadm ls` brings them back when the
-# host returns, the next pass removes them).
-# Test: in src/pybind/mgr/cephadm/tests/test_cephadm.py (the cephadm-pytest job; without the fix, each of these but test_remove_duplicate_osds has a failing case):
-# test_adopt_arrived_osd, test_adopt_arrived_osd_candidates (17 cases), test_adopt_arrived_osd_once_per_inventory, test_adopt_arrived_osd_rejected_candidate_is_rescanned, test_adopt_arrived_osd_failure_does_not_stop_the_loop,
+# 0064's affinity filter, Tentacle's does not, so each track has its own file; the _check_for_moved_osds code is the same.
+# Why: osd activate deployed an OSD whose DB/WAL LV was missing on the new host: ceph-volume lvm activate created the osd dir,
+# opened the block LUKS mapping, then raised "could not find db with uuid", which left a crash-looping unit. It could also start a
+# second copy of an OSD that runs on another host, and it skipped OSDs without a word ("Created no osd(s) ... already created?").
+# `_check_for_moved_osds` removed the old host's duplicate record only when it was `error` (never `stopped`). Now (1) an OSD
+# whose db or wal LV is missing is never deployed and health warning CEPHADM_OSD_INCOMPLETE lists it (replaced on each run for
+# the host; a wal entry is no longer processed as if it were the OSD); (2) an OSD with a `running` record on another reachable
+# host (not offline, not in maintenance) is not deployed, after that host's daemons are re-read once, since a cached status
+# can read running for minutes after a stop; (3) the answer appends why an OSD was skipped (it runs on host X, db/wal LV
+# not found, it is up in the osdmap, this host has a record of it); (4) when the OSD that is up runs on one reachable host
+# (osdmap up, metadata hostname), its duplicate records are removed: `stopped` ones like `error` ones (still without `auth rm`),
+# those on unreachable hosts are only dropped from the cache (`cephadm ls` brings them back when the host returns, the next
+# pass removes them), and the memory of the host that lost the OSD is tuned again.
+# Test: in src/pybind/mgr/cephadm/tests/test_cephadm.py (the cephadm-pytest job; without the fix each of these has a failing case):
 # test_osd_activate_needs_db_and_wal_lv, test_osd_activate_incomplete_osd_warning_clears, test_osd_activate_wal_entry_is_not_an_osd,
-# test_deploy_osd_daemons_only_osd_ids and test_remove_duplicate_osds_of_a_moved_osd; test_remove_duplicate_osds now mocks the
-# metadata that the new rule reads.
+# test_osd_activate_skips_osd_running_elsewhere, test_osd_activate_says_why_it_skips,
+# test_remove_duplicate_osds_of_a_moved_osd and test_remove_duplicate_osds_on_a_maintenance_host; test_remove_duplicate_osds
+# now mocks the metadata that the new rule reads.
 # Drop when: upstream has an equivalent.
 
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ceph-nix <ceph-nix@localhost>
 Date: Thu, 31 Dec 2026 00:00:00 +0000
-Subject: [PATCH 1/2] mgr/cephadm: adopt the OSDs of a disk that arrives on a
- host
+Subject: [PATCH 1/2] mgr/cephadm: osd activate refuses OSDs that cannot run,
+ say why
 
-An OSD lives wherever its LVs are found. When the LVs of an OSD that is down
-and last ran on another host appear in a host's inventory, deploy the OSD
-there (module option osd_adopt_on_arrival, default on), as `ceph cephadm osd
-activate` does, and never deploy an OSD whose db or wal LV is missing:
-ceph-volume lvm activate opens the block LUKS mapping and then fails, leaving
-a crash-looping unit. The missing LV is reported as CEPHADM_OSD_INCOMPLETE.
+`ceph cephadm osd activate` deployed an OSD whose db or wal LV is missing:
+ceph-volume lvm activate opens the block LUKS mapping and then fails,
+leaving a crash-looping unit. It could also start a second copy of an OSD
+that runs on another host. Now it skips both (the missing LV is reported as
+CEPHADM_OSD_INCOMPLETE; a running record on a reachable host is re-read
+once first, a cached status can be minutes old), and the answer says why it
+skipped an OSD.
 
 _check_for_moved_osds also removes the stale record of a stopped duplicate,
-and forgets the record on an offline host, once the OSD that is up runs on
-the other host.
+forgets the record on an unreachable host (offline or in maintenance) and
+re-tunes the memory of the host that lost the OSD.
 ---
- src/pybind/mgr/cephadm/module.py       |   7 ++
- src/pybind/mgr/cephadm/serve.py        | 103 ++++++++++++++++++++++++-
- src/pybind/mgr/cephadm/services/osd.py |  51 +++++++++++-
- 3 files changed, 156 insertions(+), 5 deletions(-)
+ src/pybind/mgr/cephadm/serve.py        | 33 ++++++++-
+ src/pybind/mgr/cephadm/services/osd.py | 99 +++++++++++++++++++++++++-
+ 2 files changed, 126 insertions(+), 6 deletions(-)
 
-diff --git a/src/pybind/mgr/cephadm/module.py b/src/pybind/mgr/cephadm/module.py
-index 510d2d9..147e15a 100644
---- a/src/pybind/mgr/cephadm/module.py
-+++ b/src/pybind/mgr/cephadm/module.py
-@@ -427,6 +427,12 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
-             default=10,
-             desc='Max number of OSDs that will be drained simultaneously when OSDs are removed'
-         ),
-+        Option(
-+            'osd_adopt_on_arrival',
-+            type='bool',
-+            default=True,
-+            desc='Deploy an OSD daemon when the LVs of an OSD that is down and last ran on another host appear on a host (a moved disk)'
-+        ),
-         Option(
-             'max_parallel_osd_upgrades',
-             type='int',
-@@ -637,6 +643,7 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
-             self.secure_monitoring_stack = False
-             self.apply_spec_fails: List[Tuple[str, str]] = []
-             self.max_osd_draining_count = 10
-+            self.osd_adopt_on_arrival = True
-             self.max_parallel_osd_upgrades = 16
-             self.device_enhanced_scan = False
-             self.inventory_list_all = False
 diff --git a/src/pybind/mgr/cephadm/serve.py b/src/pybind/mgr/cephadm/serve.py
-index 8e6f190..a9926b0 100644
+index 8e6f190..136efd1 100644
 --- a/src/pybind/mgr/cephadm/serve.py
 +++ b/src/pybind/mgr/cephadm/serve.py
-@@ -119,6 +119,8 @@ class CephadmServe:
- 
-                     self._check_daemons()
- 
-+                    self._adopt_arrived_osds()
-+
-                     self._check_certificates()
- 
-                     self._purge_deleted_services()
-@@ -605,8 +607,9 @@ class CephadmServe:
+@@ -605,8 +605,9 @@ class CephadmServe:
          for osd_id, dds in all_osds.items():
              if len(dds) <= 1:
                  continue
@@ -90,11 +55,11 @@ index 8e6f190..a9926b0 100644
 -            error = [dd for dd in dds if dd.status == DaemonDescriptionStatus.error]
 +            running = [dd for dd in dds
 +                       if dd.status == DaemonDescriptionStatus.running
-+                       and dd.hostname not in self.mgr.offline_hosts]
++                       and not self.mgr.cache.is_host_unreachable(dd.hostname)]
              msg = f'Found duplicate OSDs: {", ".join(str(dd) for dd in dds)}'
              logger.info(msg)
              if len(running) != 1:
-@@ -614,9 +617,26 @@ class CephadmServe:
+@@ -614,12 +615,32 @@ class CephadmServe:
              osd = self.mgr.get_osd_by_id(osd_id)
              if not osd or not osd['up']:
                  continue
@@ -107,13 +72,14 @@ index 8e6f190..a9926b0 100644
                  assert e.hostname
 +                if e is running[0]:
 +                    continue
-+                if e.hostname in self.mgr.offline_hosts:
-+                    # nothing can be run there; `cephadm ls` brings the record back when the host returns,
++                if self.mgr.cache.is_host_unreachable(e.hostname):
++                    # offline or in maintenance, nothing can be run there; `cephadm ls` brings the record back when the host returns,
 +                    # and the next pass removes it then
 +                    self.mgr.cache.rm_daemon(e.hostname, e.name())
 +                    self.mgr.cache.save_host(e.hostname)
 +                    self.mgr.events.for_daemon(
 +                        e.name(), 'INFO', f"Forgot duplicated daemon on offline host '{e.hostname}'")
++                    self.mgr.cache.invalidate_autotune(e.hostname)
 +                    continue
 +                if e.status not in (DaemonDescriptionStatus.error, DaemonDescriptionStatus.stopped):
 +                    continue
@@ -122,109 +88,34 @@ index 8e6f190..a9926b0 100644
                      self._remove_daemon(e.name(), e.hostname, no_post_remove=True)
                      self.mgr.events.for_daemon(
                          e.name(), 'INFO', f"Removed duplicated daemon on host '{e.hostname}'")
-@@ -624,6 +644,79 @@ class CephadmServe:
++                    # the host lost an OSD: its osd_memory_target is tuned again
++                    self.mgr.cache.invalidate_autotune(e.hostname)
+                 except OrchestratorError as ex:
                      self.mgr.events.from_orch_error(ex)
                      logger.exception(f'failed to remove duplicated daemon {e}')
- 
-+    def _adopt_arrived_osds(self) -> None:
-+        """
-+        An OSD lives wherever its LVs are found: deploy the OSDs that are down and last ran on
-+        another host when their LVs appear in the inventory of a host (a moved disk), without
-+        an explicit `ceph cephadm osd activate`. Once per inventory of a host.
-+        """
-+        if not self.mgr.osd_adopt_on_arrival:
-+            return
-+        self.log.debug('_adopt_arrived_osds')
-+        osd_service = self.mgr.osd_service
-+        hosts = self.mgr.cache.get_hosts()
-+        for host in list(osd_service.arrival_scanned):
-+            if host not in hosts:
-+                del osd_service.arrival_scanned[host]
-+        for host in list(osd_service.incomplete_osds):
-+            if host not in hosts:
-+                osd_service.set_incomplete_osds(host, [])
-+        for host in hosts:
-+            if self.mgr.cache.is_host_unreachable(host) or self.mgr.cache.is_host_draining(host):
-+                continue
-+            stamp = self.mgr.cache.last_device_update.get(host)
-+            if stamp is None or osd_service.arrival_scanned.get(host) == stamp:
-+                continue
-+            try:
-+                osd_ids = self._arrived_osd_ids(host)
-+                if not osd_ids:
-+                    # nothing recorded: a candidate rejected for a transient reason (an old record still cached
-+                    # as running, an OSD not yet down) is found by a later pass without a new inventory
-+                    osd_service.set_incomplete_osds(host, [])
-+                    continue
-+                osd_service.arrival_scanned[host] = stamp
-+                self.log.info(f'LVs of OSD(s) {", ".join(osd_ids)} that last ran elsewhere found on {host}: deploying')
-+                with self.mgr.async_timeout_handler(host, 'cephadm deploy (osd daemon)'):
-+                    out = self.mgr.wait_async(osd_service.deploy_osd_daemons_for_existing_osds(
-+                        host, DriveGroupSpec(service_type='osd', service_id=''), only_osd_ids=osd_ids))
-+                self.log.info(out)
-+            except OrchestratorError as e:
-+                self.mgr.events.from_orch_error(e)
-+                self.log.error(f'failed to adopt the OSDs that arrived on {host}: {e}')
-+            except Exception:
-+                # an opportunistic step (e.g. MonCommandFailed: the key of an OSD removed with its old daemon)
-+                # must not stop the serve loop, which only tolerates OrchestratorError
-+                self.log.exception(f'failed to adopt the OSDs that arrived on {host}')
-+
-+    def _arrived_osd_ids(self, host: str) -> List[str]:
-+        """The OSDs of this cluster with a block LV in the inventory of `host` that are down and last ran elsewhere"""
-+        osdmap = {o['osd']: o for o in self.mgr.get('osd_map')['osds']}
-+        removing = self.mgr.to_remove_osds.as_osd_ids()
-+        osd_ids: List[str] = []
-+        for dev in self.mgr.cache.devices.get(host, []):
-+            for lv in dev.lvs or []:
-+                if lv.get('cluster_fsid') != self.mgr._cluster_fsid or lv.get('type') != 'block':
-+                    continue
-+                osd_id = lv.get('osd_id', '')
-+                if not osd_id.isdigit() or osd_id in osd_ids:
-+                    continue
-+                osd = osdmap.get(int(osd_id))
-+                if (not osd or osd.get('uuid') != lv.get('osd_fsid') or osd.get('up')
-+                        or 'destroyed' in osd.get('state', [])):
-+                    continue
-+                if int(osd_id) in removing or self.mgr.cache.has_daemon(f'osd.{osd_id}', host):
-+                    continue
-+                if any(dd.daemon_id == osd_id and dd.status == DaemonDescriptionStatus.running
-+                       and dd.hostname not in self.mgr.offline_hosts
-+                       for dd in self.mgr.cache.get_daemons_by_type('osd')):
-+                    continue
-+                # no metadata: the OSD never booted, so it is not a moved one; the same host: not an arrival
-+                md = self.mgr.get_metadata('osd', osd_id)
-+                if not md or not md.get('hostname') or _short_host(md['hostname']) == _short_host(host):
-+                    continue
-+                osd_ids.append(osd_id)
-+        return osd_ids
-+
-     def _apply_all_services(self) -> bool:
-         self.log.debug('_apply_all_services')
-         r = False
-@@ -2060,6 +2153,10 @@ class CephadmServe:
+@@ -2060,6 +2081,12 @@ class CephadmServe:
              svc.update_failed_fencing_services_remove_missing(to_remove)
  
  
 +def _short_host(hostname: Optional[str]) -> str:
-+    return (hostname or '').split('.')[0]
++    if not hostname:
++        return ''
++    return hostname.split('.')[0]
 +
 +
  def _host_selector(svc: Any) -> Optional[HostSelector]:
      if hasattr(svc, 'filter_host_candidates'):
          return cast(HostSelector, svc)
 diff --git a/src/pybind/mgr/cephadm/services/osd.py b/src/pybind/mgr/cephadm/services/osd.py
-index 28cd55c..65e6644 100644
+index 28cd55c..379e764 100644
 --- a/src/pybind/mgr/cephadm/services/osd.py
 +++ b/src/pybind/mgr/cephadm/services/osd.py
-@@ -31,6 +31,26 @@ logger = logging.getLogger(__name__)
+@@ -31,6 +31,24 @@ logger = logging.getLogger(__name__)
  class OSDService(CephService):
      TYPE = 'osd'
  
 +    def __init__(self, mgr: "CephadmOrchestrator") -> None:
 +        super().__init__(mgr)
-+        # host -> inventory stamp when the host was last scanned for arrived OSDs (serve.py)
-+        self.arrival_scanned: Dict[str, datetime] = {}
 +        # host -> the OSDs found there that are not deployed for lack of a db or wal LV
 +        self.incomplete_osds: Dict[str, List[str]] = {}
 +
@@ -244,54 +135,73 @@ index 28cd55c..65e6644 100644
      def _apply_osd_config_to_daemon(
          self,
          osd_id: str,
-@@ -171,7 +191,8 @@ class OSDService(CephService):
- 
-     async def deploy_osd_daemons_for_existing_osds(self, host: str, spec: DriveGroupSpec,
-                                                    replace_osd_ids: Optional[List[str]] = None,
--                                                   post_create_cfg: Optional[dict[str, str]] = None) -> str:
-+                                                   post_create_cfg: Optional[dict[str, str]] = None,
-+                                                   only_osd_ids: Optional[List[str]] = None) -> str:
- 
-         if replace_osd_ids is None:
-             replace_osd_ids = OsdIdClaims(self.mgr).filtered_by_host(host)
-@@ -200,9 +221,12 @@ class OSDService(CephService):
+@@ -200,9 +218,12 @@ class OSDService(CephService):
          fsid = self.mgr._cluster_fsid
          osd_uuid_map = self.mgr.get_osd_uuid_map()
          created = []
 +        incomplete: List[str] = []
++        skipped: List[str] = []  # why OSDs are not deployed, for the answer
++        reread: Set[str] = set()  # hosts whose daemons were re-read for a running record of an OSD
          for osd_id, osds in osds_elems.items():
-+            if only_osd_ids is not None and osd_id not in only_osd_ids:
-+                continue
              for osd in osds:
 -                if osd['type'] == 'db':
 +                if osd['type'] in ('db', 'wal'):
                      continue
                  if osd['tags']['ceph.cluster_fsid'] != fsid:
                      logger.debug('mismatched fsid, skipping %s' % osd)
-@@ -226,6 +250,13 @@ class OSDService(CephService):
+@@ -212,10 +233,12 @@ class OSDService(CephService):
+                     continue
+                 if osd_id in before_osd_uuid_map and osd_id not in replace_osd_ids:
+                     # if it exists but is part of the replacement operation, don't skip
++                    self._note_not_deployed(osd_id, host, skipped)
+                     continue
+                 if self.mgr.cache.has_daemon(f'osd.{osd_id}', host):
+                     # cephadm daemon instance already exists
+                     logger.debug(f'osd id {osd_id} daemon already exists')
++                    self._note_not_deployed(osd_id, host, skipped)
+                     continue
+                 if osd_id not in osd_uuid_map:
+                     logger.debug('osd id {} does not exist in cluster'.format(osd_id))
+@@ -226,6 +249,16 @@ class OSDService(CephService):
                                       osd_uuid_map.get(osd_id),
                                       osd['tags']['ceph.osd_fsid']))
                      continue
++                if await self._running_elsewhere(osd_id, host, skipped, reread):
++                    continue
 +                missing = self._missing_db_or_wal(osd, osds)
 +                if missing:
 +                    # ceph-volume lvm activate would create the osd dir and open the block LUKS mapping, then fail
 +                    msg = f'osd.{osd_id} on {host}: {missing}'
 +                    logger.warning(f'not deploying {msg}')
 +                    incomplete.append(msg)
++                    skipped.append(f'osd.{osd_id} not deployed: {missing}')
 +                    continue
  
                  created.append(osd_id)
                  daemon_spec: CephadmDaemonDeploySpec = self.make_daemon_spec(
-@@ -254,6 +285,8 @@ class OSDService(CephService):
-             if osd.get('ceph_fsid') != fsid:
-                 continue
+@@ -256,10 +289,12 @@ class OSDService(CephService):
              osd_id = str(osd.get('osd_id', '-1'))
-+            if only_osd_ids is not None and osd_id not in only_osd_ids:
-+                continue
              if osd_id in before_osd_uuid_map and osd_id not in replace_osd_ids:
                  # if it exists but is part of the replacement operation, don't skip
++                self._note_not_deployed(osd_id, host, skipped)
                  continue
-@@ -285,6 +318,7 @@ class OSDService(CephService):
+             if self.mgr.cache.has_daemon(f'osd.{osd_id}', host):
+                 # cephadm daemon instance already exists
+                 logger.debug(f'osd id {osd_id} daemon already exists')
++                self._note_not_deployed(osd_id, host, skipped)
+                 continue
+             if osd_id not in osd_uuid_map:
+                 logger.debug('osd id {} does not exist in cluster'.format(osd_id))
+@@ -270,6 +305,8 @@ class OSDService(CephService):
+                 continue
+             if osd_id in created:
+                 continue
++            if await self._running_elsewhere(osd_id, host, skipped, reread):
++                continue
+ 
+             created.append(osd_id)
+             daemon_spec = self.make_daemon_spec(
+@@ -285,12 +322,68 @@ class OSDService(CephService):
                  daemon_spec,
                  osd_uuid_map=osd_uuid_map)
  
@@ -299,10 +209,54 @@ index 28cd55c..65e6644 100644
          if created:
              self.mgr.cache.invalidate_host_devices(host)
              self.mgr.cache.invalidate_autotune(host)
-@@ -292,6 +326,19 @@ class OSDService(CephService):
+-            return "Created osd(s) %s on host '%s'" % (','.join(created), host)
++            out = "Created osd(s) %s on host '%s'" % (','.join(created), host)
++        else:
++            out = "Created no osd(s) on host %s; already created?" % host
++        return out + ''.join(f'\n{s}' for s in skipped)
++
++    def _note_not_deployed(self, osd_id: str, host: str, skipped: List[str]) -> None:
++        """Say in the answer why an OSD of this host is left alone: it is up and nothing here runs it, or a record says it is not running"""
++        dd = next((d for d in self.mgr.cache.get_daemons_by_host(host) if d.name() == f'osd.{osd_id}'), None)
++        if dd is None:
++            reason = 'it is up in the osdmap'
++        elif dd.status == DaemonDescriptionStatus.running:
++            return
          else:
-             return "Created no osd(s) on host %s; already created?" % host
- 
+-            return "Created no osd(s) on host %s; already created?" % host
++            status = dd.status.name if dd.status is not None else 'unknown'
++            reason = f'this host has a record of it (status {status})'
++        note = f'osd.{osd_id} not deployed: {reason}'
++        if note not in skipped:
++            skipped.append(note)
++
++    async def _running_elsewhere(self, osd_id: str, host: str, skipped: List[str], reread: Set[str]) -> bool:
++        """
++        A running daemon of the OSD on another reachable host: do not start a second copy. The cached status of an
++        OSD that was just stopped can read running for minutes, so the host's daemons are re-read once first.
++        """
++        name = f'osd.{osd_id}'
++        for dd in self.mgr.cache.get_daemons_by_type('osd'):
++            other = dd.hostname
++            if (dd.name() != name or not other or other == host or dd.status != DaemonDescriptionStatus.running
++                    or self.mgr.cache.is_host_unreachable(other)):
++                continue
++            if other not in reread:
++                reread.add(other)
++                try:
++                    ls = await CephadmServe(self.mgr)._run_cephadm_json(other, 'mon', 'ls', [], no_fsid=True)
++                    self.mgr._process_ls_output(other, ls)
++                except OrchestratorError as e:
++                    logger.warning(f'could not re-read the daemons of {other}: {e}')
++            if self.mgr.cache.has_daemon(name, other) and \
++                    self.mgr.cache.get_daemon(name, other).status == DaemonDescriptionStatus.running:
++                logger.info(f'{name} runs on {other}, not deploying it on {host}')
++                note = f'{name} not deployed: it runs on host {other}'
++                if note not in skipped:
++                    skipped.append(note)
++                return True
++        return False
++
 +    @staticmethod
 +    def _missing_db_or_wal(osd: Dict[str, Any], entries: List[Dict[str, Any]]) -> str:
 +        """
@@ -315,45 +269,31 @@ index 28cd55c..65e6644 100644
 +                                for e in entries):
 +                return f'{kind} LV {uuid} not found'
 +        return ''
-+
+ 
      def prepare_drivegroup(self, drive_group: DriveGroupSpec) -> List[Tuple[str, DriveSelection]]:
          # 1) use fn_filter to determine matching_hosts
-         matching_hosts = drive_group.placement.filter_matching_hostspecs(
 
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ceph-nix <ceph-nix@localhost>
 Date: Thu, 31 Dec 2026 00:00:00 +0000
-Subject: [PATCH 2/2] mgr/cephadm: test the adoption of the OSDs of an arrived
- disk
+Subject: [PATCH 2/2] mgr/cephadm: test osd activate of moved OSDs and the
+ duplicate cleanup
 
-The arrival scan (candidates, once per inventory, option), the db/wal LV
-completeness check and only_osd_ids of deploy_osd_daemons_for_existing_osds,
-and the removal of the duplicate daemon records of a moved OSD.
+Missing db/wal LV, an OSD running elsewhere (stale and confirmed records,
+unreachable hosts), the skip reasons in the answer, and the removal of the
+duplicate daemon records of a moved OSD.
 ---
- src/pybind/mgr/cephadm/tests/test_cephadm.py | 372 ++++++++++++++++++-
- 1 file changed, 371 insertions(+), 1 deletion(-)
+ src/pybind/mgr/cephadm/tests/test_cephadm.py | 273 ++++++++++++++++++-
+ 1 file changed, 272 insertions(+), 1 deletion(-)
 
 diff --git a/src/pybind/mgr/cephadm/tests/test_cephadm.py b/src/pybind/mgr/cephadm/tests/test_cephadm.py
-index a526655..18e453b 100644
+index a526655..58973d8 100644
 --- a/src/pybind/mgr/cephadm/tests/test_cephadm.py
 +++ b/src/pybind/mgr/cephadm/tests/test_cephadm.py
-@@ -150,6 +150,72 @@ def with_osd_daemon(cephadm_module: CephadmOrchestrator, _run_cephadm, host: str
+@@ -150,6 +150,38 @@ def with_osd_daemon(cephadm_module: CephadmOrchestrator, _run_cephadm, host: str
      cephadm_module._remove_daemons([(f'osd.{osd_id}', host)])
  
  
-+def _ceph_lv(cephadm_module, osd_id=1, osd_fsid='uuid', type_='block', cluster_fsid=None):
-+    # one LV as in the `lvs` of a device of the inventory (ceph-volume's Volume.report())
-+    return {
-+        'name': f'osd-{type_}-{osd_id}',
-+        'osd_id': str(osd_id),
-+        'cluster_name': 'ceph',
-+        'type': type_,
-+        'osd_fsid': osd_fsid,
-+        'cluster_fsid': cluster_fsid or cephadm_module._cluster_fsid,
-+        'osdspec_affinity': '',
-+        f'{type_}_uuid': 'lv-uuid',
-+    }
-+
 +
 +def _lvm_list_entry(cephadm_module, type_, lv_uuid, osd_fsid='uuid', **tags):
 +    # one entry of `ceph-volume lvm list --format json`
@@ -369,8 +309,10 @@ index a526655..18e453b 100644
 +    }
 +
 +
-+def _ceph_volume_side_effect(lvm=None, raw=None):
++def _ceph_volume_side_effect(lvm=None, raw=None, ls=None):
 +    async def _ceph_volume(s, host, entity, cmd, **kwargs):
++        if entity == 'ls':
++            return json.dumps(ls or []), '', 0
 +        if 'lvm' in cmd:
 +            return json.dumps(lvm or {}), '', 0
 +        if 'raw' in cmd:
@@ -383,34 +325,11 @@ index a526655..18e453b 100644
 +    return [c.args[0] for c in _run_cephadm.mock_calls if c.args[2] == ['_orch', 'deploy']]
 +
 +
-+@contextmanager
-+def with_arrived_osd(cephadm_module: CephadmOrchestrator, _run_cephadm, host: str = 'host2',
-+                     up: int = 0, state=None, osd_fsid: str = 'uuid', cluster_fsid=None,
-+                     lv_type: str = 'block', metadata_host='host1'):
-+    # osd.1 is in the osdmap; the LVs of an OSD are in the inventory of `host`;
-+    # the mgr's metadata says that the OSD last ran on `metadata_host`
-+    cephadm_module.mock_store_set('_ceph_get', 'osd_map', {
-+        'osds': [{'osd': 1, 'up_from': 0, 'up': up, 'uuid': 'uuid', 'state': state or ['exists']}]
-+    })
-+    cephadm_module.cache.update_host_devices(host, [Device(
-+        '/dev/sdb', lvs=[_ceph_lv(cephadm_module, osd_fsid=osd_fsid, cluster_fsid=cluster_fsid, type_=lv_type)])])
-+    cephadm_module.osd_adopt_on_arrival = True
-+    _run_cephadm.reset_mock(return_value=True, side_effect=True)
-+    _run_cephadm.side_effect = _ceph_volume_side_effect(
-+        lvm={'1': [_lvm_list_entry(cephadm_module, 'block', 'lv-uuid')]})
-+
-+    def get_metadata(svc_type, svc_id, default=None):
-+        assert (svc_type, svc_id) == ('osd', '1')
-+        return {'hostname': metadata_host} if metadata_host else default
-+
-+    with mock.patch.object(cephadm_module, 'get_metadata', side_effect=get_metadata):
-+        yield
-+
 +
  class TestCephadm(object):
  
      def test_get_osd_uuid_map_includes_down_osds_when_only_up_false(self, cephadm_module):
-@@ -1737,7 +1803,10 @@ class TestCephadm(object):
+@@ -1737,7 +1769,10 @@ class TestCephadm(object):
                                  {'osd': 1, 'up_from': 0, 'up': 1, 'uuid': 'uuid'}
                              ]
                          })
@@ -422,151 +341,10 @@ index a526655..18e453b 100644
                          assert len(cephadm_module.cache.get_daemons()) == 1
  
                          assert cephadm_module.events.get_for_daemon('osd.1') == [
-@@ -1760,6 +1829,307 @@ class TestCephadm(object):
+@@ -1760,6 +1795,242 @@ class TestCephadm(object):
                      'entity': 'osd.1',
                  })
  
-+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
-+    def test_adopt_arrived_osd(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
-+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
-+        with with_host(cephadm_module, 'host1', refresh_hosts=False), \
-+                with_host(cephadm_module, 'host2', refresh_hosts=False):
-+            with with_arrived_osd(cephadm_module, _run_cephadm):
-+                CephadmServe(cephadm_module)._adopt_arrived_osds()
-+                assert _deploys(_run_cephadm) == ['host2']
-+                assert cephadm_module.cache.has_daemon('osd.1', 'host2')
-+                assert [e.message for e in cephadm_module.events.get_for_daemon('osd.1')] == [
-+                    "Deployed osd.1 on host 'host2'"]
-+
-+    @pytest.mark.parametrize(
-+        "scenario, deploys",
-+        [
-+            ('arrived', True),
-+            ('running on an offline host', True),
-+            ('up', False),
-+            ('destroyed', False),
-+            ('other osd uuid', False),
-+            ('other cluster', False),
-+            ('same host', False),
-+            ('same host, fqdn', False),
-+            ('no metadata', False),
-+            ('record on this host', False),
-+            ('running on another host', False),
-+            ('in the removal queue', False),
-+            ('option off', False),
-+            ('host offline', False),
-+            ('host in maintenance', False),
-+            ('host draining', False),
-+            ('no inventory yet', False),
-+        ])
-+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
-+    def test_adopt_arrived_osd_candidates(self, _run_cephadm, scenario, deploys,
-+                                          cephadm_module: CephadmOrchestrator):
-+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
-+        kwargs: dict = {}
-+        if scenario == 'up':
-+            kwargs['up'] = 1
-+        elif scenario == 'destroyed':
-+            kwargs['state'] = ['exists', 'destroyed']
-+        elif scenario == 'other osd uuid':
-+            kwargs['osd_fsid'] = 'another-uuid'
-+        elif scenario == 'other cluster':
-+            kwargs['cluster_fsid'] = 'another-cluster'
-+        elif scenario == 'same host':
-+            kwargs['metadata_host'] = 'host2'
-+        elif scenario == 'same host, fqdn':
-+            kwargs['metadata_host'] = 'host2.example.com'
-+        elif scenario == 'no metadata':
-+            kwargs['metadata_host'] = None
-+        with with_host(cephadm_module, 'host1', refresh_hosts=False), \
-+                with_host(cephadm_module, 'host2', refresh_hosts=False), \
-+                with_arrived_osd(cephadm_module, _run_cephadm, **kwargs), \
-+                mock.patch.object(cephadm_module.osd_service, 'deploy_osd_daemons_for_existing_osds',
-+                                  new_callable=mock.AsyncMock, return_value='') as deploy:
-+            def running(host):
-+                return DaemonDescription(daemon_type='osd', daemon_id='1', hostname=host,
-+                                         status=DaemonDescriptionStatus.running)
-+
-+            if scenario == 'record on this host':
-+                cephadm_module.cache.update_host_daemons('host2', {'osd.1': running('host2')})
-+            elif scenario in ('running on another host', 'running on an offline host'):
-+                cephadm_module.cache.update_host_daemons('host1', {'osd.1': running('host1')})
-+            if scenario == 'option off':
-+                cephadm_module.osd_adopt_on_arrival = False
-+            if scenario == 'no inventory yet':
-+                cephadm_module.cache.invalidate_host_devices('host2')
-+            if scenario == 'host in maintenance':
-+                cephadm_module.inventory._inventory['host2']['status'] = 'maintenance'
-+            if scenario == 'host draining':
-+                cephadm_module.inventory.add_label('host2', SpecialHostLabels.DRAIN_DAEMONS)
-+            if scenario == 'in the removal queue':
-+                queue = mock.patch.object(cephadm_module.to_remove_osds, 'as_osd_ids', return_value=[1])
-+            else:
-+                queue = mock.patch.object(cephadm_module.to_remove_osds, 'as_osd_ids', return_value=[])
-+            offline = {'host2'} if scenario == 'host offline' else \
-+                {'host1'} if scenario == 'running on an offline host' else set()
-+            with queue, mock.patch.object(cephadm_module, 'offline_hosts', offline):
-+                CephadmServe(cephadm_module)._adopt_arrived_osds()
-+            if deploys:
-+                deploy.assert_called_once()
-+                assert deploy.call_args.args[0] == 'host2'
-+                assert deploy.call_args.kwargs['only_osd_ids'] == ['1']
-+            else:
-+                deploy.assert_not_called()
-+
-+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
-+    def test_adopt_arrived_osd_once_per_inventory(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
-+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
-+        with with_host(cephadm_module, 'host1', refresh_hosts=False), \
-+                with_host(cephadm_module, 'host2', refresh_hosts=False), \
-+                with_arrived_osd(cephadm_module, _run_cephadm), \
-+                mock.patch.object(cephadm_module.osd_service, 'deploy_osd_daemons_for_existing_osds',
-+                                  new_callable=mock.AsyncMock,
-+                                  side_effect=OrchestratorError('no ssh')) as deploy:
-+            # a failing deploy does not stop the loop, and is not retried for the same inventory
-+            CephadmServe(cephadm_module)._adopt_arrived_osds()
-+            CephadmServe(cephadm_module)._adopt_arrived_osds()
-+            assert deploy.call_count == 1
-+            # a new inventory of the host is scanned again
-+            cephadm_module.cache.update_host_devices('host2', cephadm_module.cache.devices['host2'])
-+            CephadmServe(cephadm_module)._adopt_arrived_osds()
-+            assert deploy.call_count == 2
-+
-+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
-+    def test_adopt_arrived_osd_rejected_candidate_is_rescanned(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
-+        # only a deploy attempt waits for a new inventory; a candidate rejected for a transient reason does not
-+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
-+        with with_host(cephadm_module, 'host1', refresh_hosts=False), \
-+                with_host(cephadm_module, 'host2', refresh_hosts=False), \
-+                with_arrived_osd(cephadm_module, _run_cephadm), \
-+                mock.patch.object(cephadm_module.osd_service, 'deploy_osd_daemons_for_existing_osds',
-+                                  new_callable=mock.AsyncMock, return_value='') as deploy:
-+            dd = DaemonDescription(daemon_type='osd', daemon_id='1', hostname='host1',
-+                                   status=DaemonDescriptionStatus.running)
-+            cephadm_module.cache.update_host_daemons('host1', {'osd.1': dd})
-+            CephadmServe(cephadm_module)._adopt_arrived_osds()
-+            deploy.assert_not_called()
-+            # the old host's record is refreshed: same inventory, now a candidate
-+            dd.status = DaemonDescriptionStatus.stopped
-+            CephadmServe(cephadm_module)._adopt_arrived_osds()
-+            deploy.assert_called_once()
-+            CephadmServe(cephadm_module)._adopt_arrived_osds()
-+            deploy.assert_called_once()
-+
-+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
-+    def test_adopt_arrived_osd_failure_does_not_stop_the_loop(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
-+        # e.g. the key of the OSD was removed with its old daemon: `auth get` fails in generate_config, and the
-+        # serve loop only tolerates OrchestratorError
-+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
-+        with with_host(cephadm_module, 'host1', refresh_hosts=False), \
-+                with_host(cephadm_module, 'host2', refresh_hosts=False), \
-+                with_arrived_osd(cephadm_module, _run_cephadm), \
-+                mock.patch.object(cephadm_module.osd_service, 'deploy_osd_daemons_for_existing_osds',
-+                                  new_callable=mock.AsyncMock,
-+                                  side_effect=MonCommandFailed('auth get osd.1 failed')) as deploy:
-+            CephadmServe(cephadm_module)._adopt_arrived_osds()
-+            deploy.assert_called_once()
-+
 +    @pytest.mark.parametrize(
 +        "kind, entries, deploys",
 +        [
@@ -599,7 +377,8 @@ index a526655..18e453b 100644
 +            _run_cephadm.side_effect = _ceph_volume_side_effect(lvm={'1': lvm_entries})
 +            assert cephadm_module._osd_activate(['test']).stdout == (
 +                "Created osd(s) 1 on host 'test'" if deploys
-+                else 'Created no osd(s) on host test; already created?')
++                else 'Created no osd(s) on host test; already created?\n'
++                     f'osd.1 not deployed: {kind} LV X not found')
 +            assert _deploys(_run_cephadm) == (['test'] if deploys else [])
 +            if deploys:
 +                assert 'CEPHADM_OSD_INCOMPLETE' not in cephadm_module.health_checks
@@ -631,6 +410,82 @@ index a526655..18e453b 100644
 +            assert _deploys(_run_cephadm) == ['test']
 +            assert 'CEPHADM_OSD_INCOMPLETE' not in cephadm_module.health_checks
 +
++    @pytest.mark.parametrize("raw", [False, True])
++    @pytest.mark.parametrize(
++        "cached, listed, host_state, deploys",
++        [
++            # the record says running and `cephadm ls` of that host agrees: not deployed
++            (DaemonDescriptionStatus.running, 'running', '', False),
++            # the record was stale (the OSD was just stopped): the re-read shows it
++            (DaemonDescriptionStatus.running, 'stopped', '', True),
++            (DaemonDescriptionStatus.stopped, None, '', True),
++            (DaemonDescriptionStatus.error, None, '', True),
++            # an unreachable host is not asked, and its record does not count
++            (DaemonDescriptionStatus.running, 'running', 'offline', True),
++            (DaemonDescriptionStatus.running, 'running', 'maintenance', True),
++        ])
++    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
++    def test_osd_activate_skips_osd_running_elsewhere(self, _run_cephadm, cached, listed, host_state, deploys, raw,
++                                                      cephadm_module: CephadmOrchestrator):
++        # osd activate must not start a second copy of an OSD that runs on another reachable host
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++        with with_host(cephadm_module, 'host1', refresh_hosts=False), \
++                with_host(cephadm_module, 'test', refresh_hosts=False):
++            cephadm_module.mock_store_set('_ceph_get', 'osd_map', {
++                'osds': [{'osd': 1, 'up': 0, 'up_from': 0, 'uuid': 'uuid'}]
++            })
++            cephadm_module.cache.update_host_daemons('host1', {'osd.1': DaemonDescription(
++                daemon_type='osd', daemon_id='1', hostname='host1', status=cached)})
++            _run_cephadm.reset_mock(return_value=True, side_effect=True)
++            ls = [{'style': 'cephadm:v1', 'fsid': cephadm_module._cluster_fsid, 'name': 'osd.1',
++                   'state': listed}] if listed else []
++            if raw:
++                _run_cephadm.side_effect = _ceph_volume_side_effect(ls=ls, raw={'uuid': {
++                    'ceph_fsid': cephadm_module._cluster_fsid, 'osd_id': 1, 'osd_uuid': 'uuid',
++                    'type': 'bluestore'}})
++            else:
++                _run_cephadm.side_effect = _ceph_volume_side_effect(
++                    ls=ls, lvm={'1': [_lvm_list_entry(cephadm_module, 'block', 'lv-uuid')]})
++            offline = {'host1'} if host_state == 'offline' else set()
++            if host_state == 'maintenance':
++                cephadm_module.inventory._inventory['host1']['status'] = 'maintenance'
++            try:
++                with mock.patch.object(cephadm_module, 'offline_hosts', offline):
++                    out = cephadm_module._osd_activate(['test']).stdout
++            finally:
++                cephadm_module.inventory._inventory['host1']['status'] = ''
++            assert out == ("Created osd(s) 1 on host 'test'" if deploys
++                           else 'Created no osd(s) on host test; already created?\n'
++                                'osd.1 not deployed: it runs on host host1')
++            assert _deploys(_run_cephadm) == (['test'] if deploys else [])
++            rereads = [c.args[0] for c in _run_cephadm.mock_calls if c.args[2] == 'ls']
++            assert rereads == (['host1'] if cached == DaemonDescriptionStatus.running and not host_state else [])
++
++    @pytest.mark.parametrize(
++        "up, record, note",
++        [
++            (1, None, 'osd.1 not deployed: it is up in the osdmap'),
++            (1, DaemonDescriptionStatus.running, None),
++            (1, DaemonDescriptionStatus.stopped, 'osd.1 not deployed: this host has a record of it (status stopped)'),
++            (0, DaemonDescriptionStatus.error, 'osd.1 not deployed: this host has a record of it (status error)'),
++            (0, DaemonDescriptionStatus.running, None),
++        ])
++    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
++    def test_osd_activate_says_why_it_skips(self, _run_cephadm, up, record, note, cephadm_module: CephadmOrchestrator):
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++        with with_host(cephadm_module, 'test', refresh_hosts=False):
++            cephadm_module.mock_store_set('_ceph_get', 'osd_map', {
++                'osds': [{'osd': 1, 'up': up, 'up_from': 0, 'uuid': 'uuid'}]
++            })
++            if record is not None:
++                cephadm_module.cache.update_host_daemons('test', {'osd.1': DaemonDescription(
++                    daemon_type='osd', daemon_id='1', hostname='test', status=record)})
++            _run_cephadm.reset_mock(return_value=True, side_effect=True)
++            _run_cephadm.side_effect = _ceph_volume_side_effect(
++                lvm={'1': [_lvm_list_entry(cephadm_module, 'block', 'lv-uuid')]})
++            assert cephadm_module._osd_activate(['test']).stdout == (
++                'Created no osd(s) on host test; already created?' + (f'\n{note}' if note else ''))
++
 +    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
 +    def test_osd_activate_wal_entry_is_not_an_osd(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
 +        # the wal entry of a partition has no cluster_fsid tag: it used to be processed like a block entry
@@ -645,38 +500,6 @@ index a526655..18e453b 100644
 +                {'type': 'wal', 'path': '/dev/sdc1', 'tags': {'PARTUUID': 'X'}},
 +            ]})
 +            assert cephadm_module._osd_activate(['test']).stdout == "Created osd(s) 1 on host 'test'"
-+
-+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
-+    def test_deploy_osd_daemons_only_osd_ids(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
-+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
-+        with with_host(cephadm_module, 'test', refresh_hosts=False):
-+            cephadm_module.mock_store_set('_ceph_get', 'osd_map', {
-+                'osds': [{'osd': 1, 'up': 0, 'up_from': 0, 'uuid': 'uuid1'},
-+                         {'osd': 2, 'up': 0, 'up_from': 0, 'uuid': 'uuid2'},
-+                         {'osd': 3, 'up': 0, 'up_from': 0, 'uuid': 'uuid3'}]
-+            })
-+            _run_cephadm.reset_mock(return_value=True, side_effect=True)
-+            _run_cephadm.side_effect = _ceph_volume_side_effect(
-+                lvm={str(i): [_lvm_list_entry(cephadm_module, 'block', 'lv-uuid', osd_fsid=f'uuid{i}')]
-+                     for i in (1, 2)},
-+                raw={'uuid3': {'ceph_fsid': cephadm_module._cluster_fsid, 'osd_id': 3,
-+                               'osd_uuid': 'uuid3', 'type': 'bluestore'}})
-+
-+            def deploy(only_osd_ids):
-+                with mock.patch('cephadm.services.osd.to_thread', new_callable=mock.AsyncMock) as to_thread:
-+                    to_thread.return_value = 0
-+                    return cephadm_module.wait_async(
-+                        cephadm_module.osd_service.deploy_osd_daemons_for_existing_osds(
-+                            'test', DriveGroupSpec(service_type='osd', service_id=''),
-+                            replace_osd_ids=[], only_osd_ids=only_osd_ids))
-+
-+            assert deploy([]) == 'Created no osd(s) on host test; already created?'
-+            assert deploy(['2']) == "Created osd(s) 2 on host 'test'"
-+            assert deploy(['3']) == "Created osd(s) 3 on host 'test'"
-+            assert deploy(['2', '3']) == 'Created no osd(s) on host test; already created?'  # both have a daemon now
-+            assert deploy(None) == "Created osd(s) 1 on host 'test'"
-+            assert [c.args[1] for c in _run_cephadm.mock_calls if c.args[2] == ['_orch', 'deploy']] == [
-+                'osd.2', 'osd.3', 'osd.1']
 +
 +    @pytest.mark.parametrize(
 +        "status2, metadata_host, offline, rm_daemon, dropped",
@@ -712,12 +535,16 @@ index a526655..18e453b 100644
 +                    'osds': [{'osd': 1, 'up_from': 0, 'up': 1, 'uuid': 'uuid'}]
 +                })
 +                _run_cephadm.reset_mock(return_value=True)
++                cephadm_module.cache.last_autotune.update({'host1': datetime_now(), 'host2': datetime_now()})
 +                with mock.patch.object(cephadm_module, 'offline_hosts', {'host2'} if offline else set()), \
 +                        mock.patch.object(cephadm_module, 'get_metadata',
 +                                          return_value={'hostname': metadata_host} if metadata_host else None):
 +                    CephadmServe(cephadm_module)._check_for_moved_osds()
 +                assert cephadm_module.cache.has_daemon('osd.1', 'host2') == (not dropped)
 +                assert cephadm_module.cache.has_daemon('osd.1', 'host1')
++                # the host that lost the OSD is tuned again
++                assert ('host2' in cephadm_module.cache.last_autotune) == (not dropped)
++                assert 'host1' in cephadm_module.cache.last_autotune
 +                assert [c.args[0] for c in _run_cephadm.mock_calls if c.args[2] == 'rm-daemon'] == (
 +                    ['host2'] if rm_daemon else [])
 +                # the OSD's key is the OSD's, not the duplicate's
@@ -726,6 +553,33 @@ index a526655..18e453b 100644
 +                if dropped and offline:
 +                    assert [e.message for e in cephadm_module.events.get_for_daemon('osd.1')][-1] == \
 +                        "Forgot duplicated daemon on offline host 'host2'"
++
++    @pytest.mark.parametrize("status2", [DaemonDescriptionStatus.running, DaemonDescriptionStatus.stopped])
++    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
++    def test_remove_duplicate_osds_on_a_maintenance_host(self, _run_cephadm, status2,
++                                                        cephadm_module: CephadmOrchestrator):
++        # nothing can be run on a host in maintenance (its cached statuses are stale): the record is only forgotten
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++        with with_host(cephadm_module, 'host1'), with_host(cephadm_module, 'host2'):
++            with with_osd_daemon(cephadm_module, _run_cephadm, 'host1', 1) as dd1, \
++                    with_osd_daemon(cephadm_module, _run_cephadm, 'host2', 1) as dd2:
++                dd1.status = DaemonDescriptionStatus.running
++                dd2.status = status2
++                cephadm_module.cache.update_host_daemons('host1', {dd1.name(): dd1})
++                cephadm_module.cache.update_host_daemons('host2', {dd2.name(): dd2})
++                cephadm_module.mock_store_set('_ceph_get', 'osd_map', {
++                    'osds': [{'osd': 1, 'up_from': 0, 'up': 1, 'uuid': 'uuid'}]
++                })
++                _run_cephadm.reset_mock(return_value=True)
++                cephadm_module.inventory._inventory['host2']['status'] = 'maintenance'
++                try:
++                    with mock.patch.object(cephadm_module, 'get_metadata', return_value={'hostname': 'host1'}):
++                        CephadmServe(cephadm_module)._check_for_moved_osds()
++                finally:
++                    cephadm_module.inventory._inventory['host2']['status'] = ''
++                assert not cephadm_module.cache.has_daemon('osd.1', 'host2')
++                assert cephadm_module.cache.has_daemon('osd.1', 'host1')
++                assert [c for c in _run_cephadm.mock_calls if c.args[2] == 'rm-daemon'] == []
 +
      @pytest.mark.parametrize(
          "spec",
