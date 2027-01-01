@@ -443,7 +443,7 @@ pkgs.testers.runNixOSTest {
                  "rados -p mvpool put obj$i /tmp/o$i; done'")
               md5_before = md5s()
               assert len(md5_before) == NOBJ and len(set(md5_before)) == NOBJ, md5_before
-              pool_id = next(p["pool"] for p in jsonq("ceph osd pool ls detail -f json") if p["pool_name"] == "mvpool")
+              pool_id = next(p["pool_id"] for p in jsonq("ceph osd pool ls detail -f json") if p["pool_name"] == "mvpool")
               for n in (P, E):
                   pgs = [p for p in pg_stats(f"ceph pg ls-by-osd osd.{n} -f json") if p["pgid"].startswith(f"{pool_id}.")]
                   print(f"osd.{n} holds {len(pgs)} PGs of mvpool")
