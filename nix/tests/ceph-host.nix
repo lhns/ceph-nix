@@ -932,7 +932,7 @@ pkgs.testers.runNixOSTest {
           # Guards the dm-only path of get_raw_devices(): the other OSDs are LVM OSDs on plain disks (ceph-volume
           # puts them on LVs) and must still report that disk, as before the patch. The encrypted OSD is one of them:
           # its block device is dm-crypt over an LV over the disk, and patch 0025 follows the slaves down to the disk.
-          with subtest("plain LVM OSDs still report their disk"):
+          with subtest("LVM OSDs (plain and dm-crypt) still report their disk"):
               disks = {
                   "node1": {dev(node1, s).rsplit("/", 1)[1] for s in ["N1OSD1", "N1OSD2", "N1OSD3"]},
                   "node2": {dev(node2, s).rsplit("/", 1)[1] for s in ["N2OSD1", "N2OSD2"]},
@@ -1136,7 +1136,7 @@ pkgs.testers.runNixOSTest {
 
               old_key = quiet(f"ceph auth get-key {osd_name}")
               rotated_before = log_count(rotated_msg)
-              opened_before = log_count(f"Opening {osd_name} with crypsetup")
+              opened_before = log_count(f"Opening {osd_name} with crypsetup")  # sic: cephadm's log text
               node1.succeed("mount --rbind /tmp /tmp && mount -o remount,bind,noexec /tmp")
               try:
                   node1.succeed("findmnt -no OPTIONS /tmp | grep -w noexec")
@@ -1152,14 +1152,13 @@ pkgs.testers.runNixOSTest {
                                  lambda: log_count(rotated_msg) > rotated_before and osd_up(), 600, 10)
                   except Exception:
                       run(node1, f"tail -n 60 {cephadm_log}")
-                      diagnostics()
                       raise
               finally:
                   node1.execute("umount -l /tmp")
               # /tmp is as before, and the driver's shared directory is still there
               node1.fail("findmnt -no OPTIONS /tmp | grep -w noexec")
               node1.succeed("test -d /tmp/shared")
-              assert log_count(f"Opening {osd_name} with crypsetup") > opened_before, "the encrypted path did not run"
+              assert log_count(f"Opening {osd_name} with crypsetup") > opened_before, "the encrypted path did not run"  # sic: cephadm's log text
               new_key = quiet(f"ceph auth get-key {osd_name}")
               file_key = node1.succeed(f"sed -n 's/^[[:space:]]*key = //p' {keyring}").strip()
               print(f"RESULT {osd_name}: old key {old_key[:6]}..., new key {new_key[:6]}..., keyring file {file_key[:6]}...")

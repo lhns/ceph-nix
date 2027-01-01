@@ -1,6 +1,7 @@
 # cephadm: the helper that rewrites an encrypted OSD's key in its bluestore label runs with /bin/bash, not as the entrypoint.
 # Upstream: ceph/ceph#74051 (main, merged 2026-11-27; commits 25c674300c fix and afb729ccc3 test), Tentacle backport #74472
-# (merged 2026-12-31, merge 18f871e97a, in no release), Umbrella backport #74473 (open). Tracker:
+# (merged 2026-12-31, merge 18f871e97a, in no release), Umbrella backport #74473 (open; commits a1d71b2b0e and
+# c8dc957acb). Tracker:
 # https://tracker.ceph.com/issues/83309.
 # Differs from upstream: the test hunk is regenerated on top of 0037 (which already adds `import json` to test_deploy.py)
 # and per track (the test that follows differs: test_deploy_ceph_exporter_container on Tentacle,
@@ -71,8 +72,8 @@ Signed-off-by: Matthew N. Heler <matthew.heler@hotmail.com>
 (cherry picked from commit afb729ccc34aada03bbc554ea3adbbbade4e7062)
 
 ---
- src/cephadm/tests/test_deploy.py | 58 ++++++++++++++++++++++++++++++++
- 1 file changed, 58 insertions(+)
+ src/cephadm/tests/test_deploy.py | 56 ++++++++++++++++++++++++++++++++
+ 1 file changed, 56 insertions(+)
 
 diff --git a/src/cephadm/tests/test_deploy.py b/src/cephadm/tests/test_deploy.py
 --- a/src/cephadm/tests/test_deploy.py

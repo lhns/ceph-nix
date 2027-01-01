@@ -5,11 +5,13 @@
 # skips those in `osd activate` (ceph/ceph#69247, our patch 0064 on Umbrella; Tentacle never had the bug), so on Umbrella
 # without the patch this test fails at the activation assertion. The disks are qcow2 images that QEMU hot-unplugs on
 # node1 and hot-plugs on node2.
-# Asserted: the LV tags (affinity), the dm-crypt mapping closed on A's stop and open on B (its LUKS key is a mon
-# config-key), the daemons deployed on B with the same osd fsids while A's old record still exists (encrypted OSD) or was
-# removed with `cephadm rm-daemon` (plain OSD: its key survives), a non-default CRUSH weight and device class kept,
+# Asserted: the LV tags (affinity), the dm-crypt mapping closed on A's stop and open on B, the daemons deployed on B with the
+# same osd fsids while A's old record still exists (encrypted OSD) or was removed with `cephadm rm-daemon` (plain OSD:
+# its key survives), a non-default CRUSH weight and device class kept,
 # CRUSH held on A with osd_crush_update_on_start=false until `osd crush move`, a stopped record on A that cephadm does not
 # clean up by itself (so the tool's rm-daemon step stays necessary), object checksums and a clean deep scrub after the move.
+# Not part of the move contract: the LUKS key of an encrypted OSD lives in the mon config-key dm-crypt/osd/<fsid>/luks, so
+# the disk carries no key; the test only checks that it exists.
 #
 # Slow (about 25 to 40 minutes, 2 GB image), so it is a package run by .github/workflows/vm-tests.yml, not a check.
 {
@@ -328,8 +330,8 @@ pkgs.testers.runNixOSTest {
           return silent_rc(node1, f"cephadm shell -- ceph auth get osd.{n}") == 0
 
 
-      def is_crypt(m, n):
-          return "crypt" in m.succeed(f"lsblk -nro TYPE {DISK[n]}").split()
+      def is_crypt(m, osd):
+          return "crypt" in m.succeed(f"lsblk -nro TYPE {DISK[disk_of[osd]]}").split()
 
 
       def pg_stats(cmd):
@@ -415,8 +417,9 @@ pkgs.testers.runNixOSTest {
               plain_lv = next(e for e in lvs if e["osdspec_affinity"] == "mvplain")
               enc_lv = next(e for e in lvs if e["osdspec_affinity"] == "mvenc")
               P, E = int(plain_lv["osd_id"]), int(enc_lv["osd_id"])
+              disk_of = {P: 1, E: 2}
               assert plain_lv["encrypted"] != "1" and enc_lv["encrypted"] == "1", (plain_lv, enc_lv)
-              assert is_crypt(node1, 2) and not is_crypt(node1, 1)
+              assert is_crypt(node1, E) and not is_crypt(node1, P)
               print(f"RESULT movable OSDs: plain osd.{P} (affinity mvplain), encrypted osd.{E} (affinity mvenc)")
               movable = {P: plain_lv, E: enc_lv}
               fsids = {n: lv["osd_fsid"] for n, lv in movable.items()}
@@ -460,7 +463,7 @@ pkgs.testers.runNixOSTest {
                   ok(node1, f"systemctl stop ceph-{fsid}@osd.{n}.service")
               wait_until("both OSDs down", lambda: not osd_up(P) and not osd_up(E), 300, 10)
               # cephadm's poststop (ceph-volume lvm deactivate) closes the mapping
-              wait_until("the dm-crypt mapping closed", lambda: not is_crypt(node1, 2), 60, 5)
+              wait_until("the dm-crypt mapping closed", lambda: not is_crypt(node1, E), 60, 5)
               for n in (P, E):
                   ok(node1, f"vgchange -an {movable[n]['vg']}")
 
@@ -481,7 +484,7 @@ pkgs.testers.runNixOSTest {
               node2.succeed("pvscan --cache")
               for n in (P, E):
                   # a host that uses an LVM devices file does not know the new disk; harmless where it is not in use
-                  run(node2, f"lvmdevices --adddev {DISK[1 if n == P else 2]}")
+                  run(node2, f"lvmdevices --adddev {DISK[disk_of[n]]}")
                   ok(node2, f"vgchange -ay {movable[n]['vg']}")
               moved = {n: lv_of(node2, n) for n in (P, E)}
               for n in (P, E):
@@ -490,6 +493,8 @@ pkgs.testers.runNixOSTest {
           with subtest("osd activate on node2 deploys both OSDs (ceph/ceph#69247)"):
               rc, out = run(node1, "cephadm shell -- ceph cephadm osd activate node2", 900)
               print(f"RESULT osd activate node2: rc={rc} {out.strip()[-400:]}")
+              # unpatched Umbrella also returns 0 ("Created no osd(s)"), so the wait below is what fails first
+              assert rc == 0, f"osd activate node2 failed: rc={rc} {out.strip()[-400:]}"
 
               def activated():
                   return all(osd_up(n) and ps_osd("node2", n) is not None for n in (P, E))
@@ -497,13 +502,12 @@ pkgs.testers.runNixOSTest {
               try:
                   wait_until("osd.%d and osd.%d deployed on node2 and up" % (P, E), activated, 600, 15)
               except Exception:
-                  run(node1, "cephadm shell -- ceph log last 50 cephadm")
                   raise Exception("osd activate skipped the named-spec OSD (ceph/ceph#69247 missing?): "
                                   f"osd.{P} / osd.{E} not deployed on node2 after 600 s")
               for n in (P, E):
                   assert osd_dump(n)["uuid"] == fsids[n] == moved[n]["osd_fsid"], (n, osd_dump(n)["uuid"], fsids[n])
-              assert is_crypt(node2, 2), "the encrypted OSD is not on dm-crypt on node2"
-              assert not is_crypt(node2, 1)
+              assert is_crypt(node2, E), "the encrypted OSD is not on dm-crypt on node2"
+              assert not is_crypt(node2, P)
               assert silent_rc(node1, f"cephadm shell -- ceph config-key exists dm-crypt/osd/{fsids[E]}/luks") == 0
               print(f"RESULT osd.{P} and osd.{E} up on node2 with their osd fsids, osd.{E} on dm-crypt")
 
@@ -521,7 +525,6 @@ pkgs.testers.runNixOSTest {
               rec = ps_osd("node1", E)
               print(f"RESULT node1's record of osd.{E} after 2 minutes: {rec}")
               if rec is None or rec.get("status_desc") != "stopped":
-                  diagnostics()
                   raise Exception(f"unexpected record of osd.{E} on node1: {rec} (expected status_desc stopped)")
               # only an error-state duplicate is removed by cephadm: the tool's rm-daemon step stays necessary
               ok(node1, f"cephadm rm-daemon --name osd.{E} --fsid {fsid} --force")

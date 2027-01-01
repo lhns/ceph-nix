@@ -17,12 +17,12 @@ says where a file applies: `common/` unchanged on both tracks, `tentacle/` and `
 Umbrella variant keeps its Tentacle file's name; moving a file between folders keeps its name, so it does not change
 the build (the store path of a patch is its content and base name).
 
-- Tentacle: `tentacleBackports` (0001-0005, 0018-0023, 0026, 0034, 0037, 0044 and 0052, the upstream fixes; 0006-0012, 0024 and 0057 own), `deviceLightPatches` (0013,
+- Tentacle: `tentacleBackports` (0001-0005, 0018-0023, 0026, 0034, 0037, 0044, 0052, 0062 and 0063, the upstream fixes; 0006-0012, 0024 and 0057 own), `deviceLightPatches` (0013,
   0014) and `cephadmUpgradeFixes` (0015-0017, 0039; 0017 and 0039 from `patches/tentacle/`).
-- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024, 0026, 0031, 0037, 0038, 0041, 0043-0056 and 0064, what 21.2.2 still lacks, with the
+- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024, 0026, 0031, 0037, 0038, 0041, 0043-0056 and 0062-0064, what 21.2.2 still lacks, with the
   variants in `patches/umbrella/`; 0031, 0038, 0043 and 0045-0051, 0053-0056 and 0064 are Umbrella-only open backports (0049 regenerated on 0031), 0041 an
-  Umbrella-only fix from main, 0037 only our test of a fix that 21.2.1 brought, 0044 and 0052 open backports whose
-  files Tentacle applies too), then the same `deviceLightPatches` as Tentacle and `cephadmUpgradeFixes` with the Umbrella
+  Umbrella-only fix from main, 0037 only our test of a fix that 21.2.1 brought, 0044, 0052, 0062 (its test hunk per track) and 0063 open
+  backports that Tentacle carries too), then the same `deviceLightPatches` as Tentacle and `cephadmUpgradeFixes` with the Umbrella
   variants of 0017 and 0039.
 - Both: `mgrPrometheusFixes` (0030), after `cephadmUpgradeFixes`, the same file on both tracks.
 - Both: `monResendFixes` (0059), after `mgrPrometheusFixes`, the same file on both tracks.
@@ -30,9 +30,6 @@ the build (the store path of a patch is its content and base name).
   `dashboardChartBundle`, because the dashboard of the tarball is prebuilt.
 - Both: `smbPassdbFixes` (0058, then 0060), after `dashboardChartFixes`, the same files on both tracks.
 - Both: `msgrRebindFixes` (0061), after `smbPassdbFixes`, the same file on both tracks.
-- Both: `osdKeyRotationHelperFixes` (0062), after `msgrRebindFixes`; the test hunk differs per track, so the list takes
-  the track's folder (`patches/tentacle/`, `patches/umbrella/`).
-- Both: `cephVolumeCallFixes` (0063), after `osdKeyRotationHelperFixes`, the same file on both tracks.
 - Both: `common/0025-blkdev-stacked-devices.patch` (ADR 0014, `common.nix`), applied first. The numbers only name the
   files; the lists define the order.
 - Both, after it: `mergeRaceFixes` (0027-0029, ADR 0020), the same files on both tracks; their rows are in their own
@@ -160,8 +157,7 @@ rejoin, the mon `osd new` ack race and the like). A review of `umbrella` after 2
 on 2026-12-23 added 0044-0056 (crash, data integrity, leak or hang in something we use; all open and approved, all
 merged on main). Not carried, lower impact for us or tied to a setting we do not use: the OSD slow-shutdown assert
 (#74799, only with `osd_fast_shutdown=false`), BlueStore compression fixes (#73926, #73927), the optimized-EC omap
-journal leak (#73091, omap only), the read balancer and split-read fixes (off here), mgr/smb bookkeeping, and the
-cephadm and ceph-volume fixes for encrypted OSDs.
+journal leak (#73091, omap only), the read balancer and split-read fixes (off here), and mgr/smb bookkeeping.
 
 Rules:
 
@@ -173,7 +169,9 @@ Rules:
   teuthology test, not run here). CI builds with `WITH_TESTS=false`, so `unittest_scrubber_run` is not built or run.
   The `cephadm-pytest` job (ceph-nix #42) runs the cephadm and mgr cephadm unit tests on the patched source: the tests
   of 0002, 0003, 0006-0011, 0015-0017, 0022-0024, 0030 (`tests/test_prometheus_engine_restart.py`), 0039, 0058 (`src/cephadm/tests/test_smb_passdb.py`), 0060 (`smb/tests/test_users_passwords.py`, with the smb module's suite) and 0037 (`tests/test_mgr_ports.py` on Tentacle, `src/cephadm/tests/test_deploy.py` on Umbrella), the existing suite over 0004's code, `tests/test_crash.py` for 0010 and
-  0014's two new test files (`orchestrator/tests`, `cephadm/tests`). 0012's C++ test and 0013 (no unit test; checked by
+  0014's two new test files (`orchestrator/tests`, `cephadm/tests`), 0062's `test_rotate_osd_lv_keyring_encrypted_noexec_tmp`
+  (`src/cephadm/tests/test_deploy.py`), 0063's `test_process.py` and the `test_encryption.py` on its dm-crypt path (the
+  ceph-volume suite, two files only) and 0064's `test_deploy_osd_daemons_named_spec_affinity` (`test_cephadm.py`). 0012's C++ test and 0013 (no unit test; checked by
   the ceph-host VM test) are not run by it. The functional tests (`tests/cephadm.sh`, VM tests) deploy with the patched
   cephadm and run OSDs with the patched code.
 - Header: every numbered patch starts with a `#` header that names its upstream (`Upstream:`) or says `Own patch`, why

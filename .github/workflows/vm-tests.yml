@@ -64,7 +64,7 @@ jobs:
         # must keep its entity name (patch 0059): 3 cephx mons, a leader stopped 4 times, a profile-rbd and an allow-* client.
         # About 25 minutes: test-ec-markdown-dup, 100 markdowns under CLS load on an optimized EC and a replicated pool
         # must not make a peer resend messages into a new session or abort an OSD (patch 0061, msgr rebind).
-        # About 30 minutes: test-osd-move, a named-spec and an encrypted OSD moved between hosts must be activated by
+        # About 25 to 40 minutes: test-osd-move, a named-spec and an encrypted OSD moved between hosts must be activated by
         # `ceph cephadm osd activate` with CRUSH held until the move (patch 0064 on Umbrella, ceph/ceph#69247).
         run: |
           default="test-ceph-cpu:tentacle test-ceph-client:tentacle test-ceph-host:tentacle

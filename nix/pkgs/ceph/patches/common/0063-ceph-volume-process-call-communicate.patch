@@ -3,7 +3,7 @@
 # merge 833190e176, in no release), Umbrella backport #74291 (open, commit a15edc6106). Tracker:
 # https://tracker.ceph.com/issues/82995.
 # Differs from upstream: the same file applies to 20.2.5 and 21.2.2 (process.py and test_process.py are identical); the
-# last part is our reproducer test, which upstream does not have (it only rewrote the mock of the existing tests).
+# second mail is our reproducer test, which upstream does not have (it only rewrote the mock of the existing tests).
 # Why: with no stdin given, call() read stdout to EOF and then stderr. A child that writes more than the pipe holds
 # (64 KiB) to stderr blocks, stdout never reaches EOF and the call hangs. Seen on the activation of an encrypted OSD
 # (`ceph ... config-key get dm-crypt/osd/<fsid>/luks`) with heavy debug output; any ceph-volume call whose child writes
@@ -16,7 +16,7 @@
 From dfefb550a0b2b5499a0d0a6d87b63748251c04ac Mon Sep 17 00:00:00 2001
 From: Manuel Federanko <m.federanko@proxmox.com>
 Date: Tue, 10 Nov 2026 13:59:38 +0100
-Subject: [PATCH] ceph-volume: fix deadlock when a lot of debug logs are
+Subject: [PATCH 1/2] ceph-volume: fix deadlock when a lot of debug logs are
  generated.
 
 When a process generates a lot of debug output stderr might fill up,
@@ -79,6 +79,18 @@ index 46e5c40e6e54..cfc6e0d905bd 100644
          )
  
          monkeypatch.setattr(
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ceph-nix <ceph-nix@localhost>
+Date: Thu, 31 Dec 2026 00:00:00 +0000
+Subject: [PATCH 2/2] ceph-volume: test that process.call() does not block on a full
+ stderr pipe
+
+A child that writes 1 MiB to stderr before it writes to stdout must not
+block the call.
+---
+ src/ceph-volume/ceph_volume/tests/test_process.py | 40 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
 
 diff --git a/src/ceph-volume/ceph_volume/tests/test_process.py b/src/ceph-volume/ceph_volume/tests/test_process.py
 --- a/src/ceph-volume/ceph_volume/tests/test_process.py
