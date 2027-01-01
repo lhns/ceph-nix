@@ -196,8 +196,8 @@ let
   # CEPHADM_OSD_INCOMPLETE) or that runs on another reachable host, and says why it skipped one; the cleanup of the old
   # host's stale daemon record covers stopped records too, and forgets those of unreachable hosts. The code differs per
   # track (Tentacle has no post_create_cfg), so the list takes the track's folder; the tests are part of each file.
-  osdAdoptOnArrival = track: [
-    (./patches + "/${track}/0065-cephadm-osd-adopt-on-arrival.patch")
+  osdMoveFixes = track: [
+    (./patches + "/${track}/0065-cephadm-osd-activate-moved-osd.patch")
   ];
 
   # Test hook of pg-split-race (osd_debug_shard_map_advance_delay), applied after everything else, and only to the
@@ -238,7 +238,7 @@ let
         ++ msgrRebindFixes
         ++ mergeRaceFixes
         ++ splitRaceFixes
-        ++ osdAdoptOnArrival track
+        ++ osdMoveFixes track
         ++ extraPatches;
       postPatch = (old.postPatch or "") + dashboardChartBundle;
     });
