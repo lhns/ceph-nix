@@ -83,7 +83,8 @@ pkgs.runCommand "cephadm-pytest-${ceph.version}"
     PYTHONPATH=$PWD/..:$PWD/../python-common     pytest -p no:cacheprovider -v $(deselect cephadm) tests || failed=1
     popd
 
-    # ceph-volume: only the files of process.call (0063) and dm-crypt. Most of the rest reads the build host's
+    # ceph-volume: only the files of process.call (0063) and dm-crypt. test_encryption.py is touched by no patch: it
+    # guards the process.call() callers on the dm-crypt path that 0063 changes. Most of the rest reads the build host's
     # /sys/block or runs lsblk and nsenter, which the sandbox lacks (68 failures on 20.2.5 in the first run).
     pushd ceph-volume
     PYTHONPATH=$PWD:$PWD/../python-common pytest -p no:cacheprovider -v $(deselect ceph-volume) ceph_volume/tests/test_process.py ceph_volume/tests/util/test_encryption.py || failed=1

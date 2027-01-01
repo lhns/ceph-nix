@@ -32,8 +32,9 @@ let
   # Fixes that Tentacle carries until a 20.2.x release has them (ADR 0015): upstream fixes that 20.2.5 lacks
   # (0001-0005; 0018, a port of an open PR; 0019-0020, open PRs; 0021, a commit on main; 0022, an open backport; 0023, a
   # port of a commit on main; 0026, an open backport; 0034, a merged backport; 0037, a port of a commit on main; 0044 and
-  # 0052, open Umbrella backports whose code equals the open Tentacle backports, the same files as Umbrella's) and patches
-  # of our own (0006-0012, 0024, 0057). Added to nixpkgs' ceph-src patches, so they
+  # 0052, open Umbrella backports whose code equals the open Tentacle backports, the same files as Umbrella's; 0062 and
+  # 0063, the encrypted-OSD fixes: the Tentacle backports #74472 (merged, in no release) and #74292 (merged, in no
+  # release)) and patches of our own (0006-0012, 0024, 0057). Added to nixpkgs' ceph-src patches, so they
   # reach the whole build: the OSD, the mgr's cephadm module and the cephadm of image and host (nix/pkgs/cephadm.nix
   # reads it from the ceph output).
   tentacleBackports = [
@@ -62,6 +63,8 @@ let
     ./patches/common/0044-osd-ectransactionl-write-and-truncate-keep-the-stripe.patch
     ./patches/common/0052-mon-log-acks-reach-daemons-on-peons.patch
     ./patches/tentacle/0057-rocksdb-include-cstdint.patch
+    ./patches/tentacle/0062-cephadm-osd-key-rotation-helper-run-with-bash.patch
+    ./patches/common/0063-ceph-volume-process-call-communicate.patch
   ];
 
   # The own and upstream fixes that Umbrella (21.2.2) still lacks, per patch as in ADR 0015. 0006, 0007, 0008 and 0011
@@ -79,7 +82,9 @@ let
   # data and crash fixes (0045-0050; 0049 is regenerated on 0031), PGLog (0051), the mons' log acks (0052, Tentacle
   # too), MDS asserts and a flock hang (0053-0055) and a libcephfs readdirplus skip (0056). 0064 is the open Umbrella-only
   # backport #73708 (`ceph cephadm osd activate` skipped the OSDs created from a named OSD spec; Tentacle lacks the
-  # filter) with our unit tests. 21.2.1 brought 0032-0035, 0040 and the #71980 half of 0031, which are dropped.
+  # filter) with our unit tests. 0062 (cephadm: the key-rotation helper runs with /bin/bash, not from a noexec /tmp;
+  # open Umbrella backport #74473) and 0063 (ceph-volume: process.call() always uses communicate(); open Umbrella
+  # backport #74291, the same file as Tentacle's) fix encrypted OSDs. 21.2.1 brought 0032-0035, 0040 and the #71980 half of 0031, which are dropped.
   umbrellaBackports = [
     ./patches/umbrella/0001-osd-snapmapper-purged-snaps-scrub.patch
     ./patches/common/0005-mds-rogue-reference-to-purging-inode.patch
@@ -115,6 +120,8 @@ let
     ./patches/umbrella/0054-mds-cdir-mark-dirty-out-of-order-commits.patch
     ./patches/umbrella/0055-mds-flock-upgrade-drops-the-shared-lock-entry.patch
     ./patches/umbrella/0056-client-readdirplus-at-a-dirfrag-hash-boundary.patch
+    ./patches/umbrella/0062-cephadm-osd-key-rotation-helper-run-with-bash.patch
+    ./patches/common/0063-ceph-volume-process-call-communicate.patch
     ./patches/umbrella/0064-cephadm-osd-activate-named-spec-affinity.patch
   ];
 
@@ -165,22 +172,6 @@ let
   # ec-markdown-dup.
   msgrRebindFixes = [
     ./patches/common/0061-msg-rebind-drops-sessions-after-the-new-address.patch
-  ];
-
-  # Upstream cephadm fix of both tracks (ADR 0015, 0062; #74472 Tentacle backport merged, in no release, #74473 Umbrella
-  # backport open): the helper that rewrites an encrypted OSD's key in its bluestore label is run with /bin/bash, not
-  # executed from the host's /tmp (a noexec /tmp left the OSD stopped). The test hunk of 0062 differs per track (the
-  # next test in the file), so the list takes the track's folder; the tests are part of it, plus the VM test ceph-host.
-  osdKeyRotationHelperFixes = track: [
-    (./patches + "/${track}/0062-cephadm-osd-key-rotation-helper-run-with-bash.patch")
-  ];
-
-  # Upstream ceph-volume fix of both tracks (ADR 0015, 0063; #74292 Tentacle backport merged, in no release, #74291
-  # Umbrella backport open): process.call() always uses communicate(), so a child that fills the stderr pipe cannot
-  # deadlock it (hit on encrypted OSD activation). The same file applies to 20.2.5 and 21.2.2; the tests (upstream's
-  # mock and our reproducer) are part of it and run in the cephadm-pytest job.
-  cephVolumeCallFixes = [
-    ./patches/common/0063-ceph-volume-process-call-communicate.patch
   ];
 
   # The PG-merge race fix of both tracks (ADR 0020), applied after the other lists: 0027 the upstream nopgchange skip in
@@ -236,8 +227,6 @@ let
         ++ dashboardChartFixes
         ++ smbPassdbFixes
         ++ msgrRebindFixes
-        ++ osdKeyRotationHelperFixes track
-        ++ cephVolumeCallFixes
         ++ mergeRaceFixes
         ++ splitRaceFixes
         ++ extraPatches;
