@@ -1,0 +1,133 @@
+# cephadm: `ceph cephadm osd activate` adopts OSDs created from a named OSD spec (osdspec_affinity no longer has to be empty).
+# Upstream: ceph/ceph#69247 (main, merged 2026-06-12, merge f2de87a95a; commit 6260b33f1d, tracker
+# https://tracker.ceph.com/issues/76979), Umbrella backport #73708 (open, commit 5621b3d147). The bug came with
+# ceph/ceph#67315 (commit fbe3a053c2, tracker 74885; in 21.2.x), which Tentacle never got (neither 20.2.5 nor the tentacle
+# branch has the filter, checked 2026-12-31), so this patch is Umbrella-only.
+# Differs from upstream: the fix commit is unchanged apart from its hunk's line number (207 on 21.2.2, 146 on main: the
+# context is the same); the test part is ours, upstream ships no test.
+# Why: deploy_osd_daemons_for_existing_osds() compared an OSD's LV tag ceph.osdspec_affinity with the service_id of the
+# synthetic spec that osd activate passes (empty), so every OSD created from a named spec was skipped: after moving a disk
+# to another host, or after reinstalling a host, `ceph cephadm osd activate <host>` answered "Created no osd(s) on host
+# <host>; already created?" and the OSD stayed down. Now the filter applies only to a spec with a service_id.
+# Test: test_osd_activate_named_spec_affinity in src/pybind/mgr/cephadm/tests/test_cephadm.py (the cephadm-pytest job; our
+# test: without the fix `_osd_activate` returns "Created no osd(s) on host test; already created?" instead of "Created
+# osd(s) 1 on host 'test'") and test_deploy_osd_daemons_named_spec_skips_other_affinity (a spec with another service_id
+# still adopts nothing), plus the VM test osd-move (a disk of a named-spec OSD moved to another host, then osd activate).
+# Drop when: a 21.2.x release has #73708.
+
+From 5621b3d1479cc528fc02f0a539d8d6ceb7df37c8 Mon Sep 17 00:00:00 2001
+From: Redouane Kachach <rkachach@ibm.com>
+Date: Tue, 2 Jun 2026 16:33:17 +0200
+Subject: [PATCH 1/2] mgr/cephadm: Don't skip OSDs with non-empty osdspec_affinity
+
+`ceph cephadm osd activate` calls `deploy_osd_daemons_for_existing_osds`
+with a synthetic DriveGroupSpec where service_id=''. Commit fbe3a053
+introduced an unconditional osdspec_affinity filter:
+
+    if osd['tags']['ceph.osdspec_affinity'] != spec.service_id:
+        continue
+
+The fix is to only enforce the affinity check when spec.service_id is
+non-empty. An empty service_id means the caller is osd activate, which
+should adopt any existing OSD regardless of its affinity tag.
+
+Fixes: https://tracker.ceph.com/issues/76979
+Signed-off-by: Redouane Kachach <rkachach@ibm.com>
+(cherry picked from commit 6260b33f1d226b6925f6242f5eeae5568619b411)
+---
+ src/pybind/mgr/cephadm/services/osd.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/pybind/mgr/cephadm/services/osd.py b/src/pybind/mgr/cephadm/services/osd.py
+index 70c214608158..2b3f24bff646 100644
+--- a/src/pybind/mgr/cephadm/services/osd.py
++++ b/src/pybind/mgr/cephadm/services/osd.py
+@@ -207,7 +207,7 @@ async def deploy_osd_daemons_for_existing_osds(self, host: str, spec: DriveGroup
+                 if osd['tags']['ceph.cluster_fsid'] != fsid:
+                     logger.debug('mismatched fsid, skipping %s' % osd)
+                     continue
+-                if osd['tags']['ceph.osdspec_affinity'] != spec.service_id:
++                if spec.service_id and osd['tags']['ceph.osdspec_affinity'] != spec.service_id:
+                     logger.debug('mismatched service id, skipping %s' % osd)
+                     continue
+                 if osd_id in before_osd_uuid_map and osd_id not in replace_osd_ids:
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ceph-nix <ceph-nix@localhost>
+Date: Thu, 31 Dec 2026 00:00:00 +0000
+Subject: [PATCH 2/2] mgr/cephadm: test osd activate of OSDs with an osdspec_affinity
+
+osd activate must adopt an OSD whose LV tag ceph.osdspec_affinity names an OSD
+spec, and a spec with a service_id must still skip the OSDs of other specs.
+---
+ src/pybind/mgr/cephadm/tests/test_cephadm.py | 58 ++++++++++++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+
+diff --git a/src/pybind/mgr/cephadm/tests/test_cephadm.py b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+index b429235..a526655 100644
+--- a/src/pybind/mgr/cephadm/tests/test_cephadm.py
++++ b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+@@ -2776,6 +2776,64 @@ Traceback (most recent call last):
+             with with_osd_daemon(cephadm_module, _run_cephadm, 'test', 1):
+                 pass
+ 
++    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
++    def test_osd_activate_named_spec_affinity(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
++        # an OSD created from a named OSD spec carries its service_id in the LV tag;
++        # osd activate (a synthetic spec with an empty service_id) must still adopt it
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++        with with_host(cephadm_module, 'test', refresh_hosts=False):
++
++            async def _ceph_volume_list(s, host, entity, cmd, **kwargs):
++                if 'lvm' in cmd:
++                    return json.dumps({
++                        '1': [{
++                            'tags': {
++                                'ceph.cluster_fsid': cephadm_module._cluster_fsid,
++                                'ceph.osd_fsid': 'uuid',
++                                'ceph.osdspec_affinity': 'named-spec',
++                            },
++                            'type': 'data'
++                        }]
++                    }), '', 0
++                return '{}', '', 0
++
++            with with_osd_daemon(cephadm_module, _run_cephadm, 'test', 1, ceph_volume_lvm_list=_ceph_volume_list):
++                pass
++
++    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
++    def test_deploy_osd_daemons_named_spec_skips_other_affinity(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
++        # a spec with a service_id only adopts the OSDs of that spec
++        async def _ceph_volume_list(s, host, entity, cmd, **kwargs):
++            if 'lvm' in cmd:
++                return json.dumps({
++                    '1': [{
++                        'tags': {
++                            'ceph.cluster_fsid': cephadm_module._cluster_fsid,
++                            'ceph.osd_fsid': 'uuid',
++                            'ceph.osdspec_affinity': 'named-spec',
++                        },
++                        'type': 'data'
++                    }]
++                }), '', 0
++            return '{}', '', 0
++
++        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
++        with with_host(cephadm_module, 'test', refresh_hosts=False):
++            cephadm_module.mock_store_set('_ceph_get', 'osd_map', {
++                'osds': [{'osd': 1, 'up': 0, 'up_from': 0, 'uuid': 'uuid'}]
++            })
++            _run_cephadm.reset_mock(return_value=True, side_effect=True)
++            _run_cephadm.side_effect = _ceph_volume_list
++            with mock.patch('cephadm.services.osd.to_thread', new_callable=mock.AsyncMock) as to_thread:
++                to_thread.return_value = 0
++                out = cephadm_module.wait_async(
++                    cephadm_module.osd_service.deploy_osd_daemons_for_existing_osds(
++                        'test',
++                        DriveGroupSpec(service_type='osd', service_id='other'),
++                        replace_osd_ids=[]))
++            assert out == 'Created no osd(s) on host test; already created?'
++            assert not [c for c in _run_cephadm.mock_calls if c.args[2] == ['_orch', 'deploy']]
++
+     @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
+     def test_osd_activate_datadevice_fail(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+         _run_cephadm.side_effect = async_side_effect(('{}', '', 0))

@@ -112,6 +112,8 @@
             opencas-nix
             ;
         };
+        # A disk moved between two cephadm hosts is activated by `osd activate` (named spec, dm-crypt), CRUSH held until the move.
+        test-osd-move = import ./nix/tests/osd-move.nix { inherit pkgs self nixos-cloudinit; };
         test-ceph-cpu = import ./nix/tests/ceph-cpu.nix { inherit pkgs self; };
         # Cross-client stat stall on the MDS tick (job of .github/workflows/vm-tests.yml).
         test-cephfs-stat-stall = import ./nix/tests/cephfs-stat-stall.nix { inherit pkgs self; };
@@ -201,6 +203,10 @@
             nixos-cloudinit
             opencas-nix
             ;
+          track = "umbrella";
+        };
+        test-osd-move-umbrella = import ./nix/tests/osd-move.nix {
+          inherit pkgs self nixos-cloudinit;
           track = "umbrella";
         };
         test-ceph-cpu-umbrella = import ./nix/tests/ceph-cpu.nix {

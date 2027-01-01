@@ -19,8 +19,8 @@ the build (the store path of a patch is its content and base name).
 
 - Tentacle: `tentacleBackports` (0001-0005, 0018-0023, 0026, 0034, 0037, 0044 and 0052, the upstream fixes; 0006-0012, 0024 and 0057 own), `deviceLightPatches` (0013,
   0014) and `cephadmUpgradeFixes` (0015-0017, 0039; 0017 and 0039 from `patches/tentacle/`).
-- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024, 0026, 0031, 0037, 0038, 0041 and 0043-0056, what 21.2.2 still lacks, with the
-  variants in `patches/umbrella/`; 0031, 0038, 0043 and 0045-0051, 0053-0056 are Umbrella-only open backports (0049 regenerated on 0031), 0041 an
+- Umbrella: `umbrellaBackports` (0001, 0005-0012, 0018-0022, 0024, 0026, 0031, 0037, 0038, 0041, 0043-0056 and 0064, what 21.2.2 still lacks, with the
+  variants in `patches/umbrella/`; 0031, 0038, 0043 and 0045-0051, 0053-0056 and 0064 are Umbrella-only open backports (0049 regenerated on 0031), 0041 an
   Umbrella-only fix from main, 0037 only our test of a fix that 21.2.1 brought, 0044 and 0052 open backports whose
   files Tentacle applies too), then the same `deviceLightPatches` as Tentacle and `cephadmUpgradeFixes` with the Umbrella
   variants of 0017 and 0039.
@@ -151,6 +151,7 @@ Umbrella (21.2.2), per patch:
 | 0061 | yes | `AsyncMessenger::rebind()` is the same in 21.2.2 and 20.2.5 (offset only); the same file applies with no fuzz |
 | 0062 | yes, upstream backport, variant | #74473 (open; main's #74051, tracker 83309); 21.2.2 has the same `rotate_osd_lv_keyring()` (with 0009 applied). The test hunk is regenerated per track (Umbrella's next test is `test_deploy_ceph_osd_container_crimson`), the fix hunk is upstream's with an offset |
 | 0063 | yes, upstream backport | #74291 (open; main's #73731, tracker 82995); `process.py` and `test_process.py` are identical in 21.2.2 and 20.2.5, so the same file applies with no fuzz |
+| 0064 | yes, upstream backport | Umbrella only: #73708 (open; main's #69247, tracker 76979). `ceph cephadm osd activate` skipped every OSD whose LV tag `ceph.osdspec_affinity` is set (an OSD created from a named spec): #67315 (tracker 74885, in 21.x) compares the tag with the synthetic spec's empty `service_id`. Tentacle lacks the filter (#67315 is in neither 20.2.5 nor the tentacle branch, checked 2026-12-31), so it has no file. The fix hunk is upstream's with the line number of 21.2.2; our tests in `test_cephadm.py` (an activate of a named-spec OSD; a named spec still skips other specs' OSDs). Drop when a 21.2.x release has #73708 |
 
 Umbrella moved from 21.2.0 to 21.2.2 on 2026-12-23. 21.2.1 (2026-12-14) is the first Umbrella backport release and
 21.2.2 adds one RGW security fix (#75404). They brought 0032-0035, 0040 and the #71980 half of 0031, which were
