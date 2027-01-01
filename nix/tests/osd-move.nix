@@ -436,6 +436,13 @@ pkgs.testers.runNixOSTest {
               for code in ["BLUESTORE_SLOW_OP_ALERT", "OSD_SLOW_PING_TIME_BACK", "OSD_SLOW_PING_TIME_FRONT"]:
                   ceph(f"health mute {code} --sticky")
               fsid = quiet("ceph fsid")
+              # mon and mgr on node1 only, before node2 joins, so that node2 can crash without a quorum loss
+              ceph("orch apply mon --placement=node1")
+              ceph("orch apply mgr --placement=node1")
+              # node1 alone must be able to report node2's OSDs down after a crash
+              ceph("config set mon mon_osd_min_down_reporters 1")
+              # the serve loop's cleanup must not wait 10 minutes for a daemon refresh
+              ceph("config set mgr mgr/cephadm/daemon_cache_timeout 60")
 
           with subtest("host add and the stay-put OSDs (unnamed)"):
               cpub = node1.succeed("cat /etc/ceph/ceph.pub").strip()
@@ -444,17 +451,9 @@ pkgs.testers.runNixOSTest {
               ceph(f"orch daemon add osd node1:{dev(node1, 'N1STAY')}")
               ceph(f"orch daemon add osd node2:{dev(node2, 'N2STAY')}")
               wait_healthy(2)
-
-          with subtest("mon and mgr on node1 only, so that node2 can crash"):
-              ceph("orch apply mon --placement=node1")
-              ceph("orch apply mgr --placement=node1")
-              wait_until("no mon or mgr on node2",
-                         lambda: not [d for d in jsonq("ceph orch ps node2 --refresh -f json") if d["daemon_type"] in ("mon", "mgr")],
-                         300, 15)
-              # node1 alone must be able to report node2's OSDs down after a crash
-              ceph("config set mon mon_osd_min_down_reporters 1")
-              # the serve loop's cleanup must not wait 10 minutes for a daemon refresh
-              ceph("config set mgr mgr/cephadm/daemon_cache_timeout 60")
+              on2 = [d["daemon_type"] for d in jsonq("ceph orch ps node2 --refresh -f json") if d["daemon_type"] in ("mon", "mgr")]
+              print(f"RESULT mon/mgr on node2: {on2}")
+              assert not on2, on2
 
           with subtest("the movable OSDs from named specs, on node1 only"):
               for n in (1, 2, 3, 4):
