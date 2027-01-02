@@ -65,7 +65,7 @@ jobs:
         # About 25 minutes: test-ec-markdown-dup, 100 markdowns under CLS load on an optimized EC and a replicated pool
         # must not make a peer resend messages into a new session or abort an OSD (patch 0061, msgr rebind).
         # About 45 minutes: test-osd-move, `ceph cephadm osd activate` must adopt moved named-spec and encrypted OSDs, refuse one
-        # with a missing DB LV and let the serve loop clean the old host (patches 0064 and 0065 on Umbrella).
+        # with a missing DB LV and let the serve loop clean the old host (0065 on both tracks, 0064 on Umbrella).
         run: |
           default="test-ceph-cpu:tentacle test-ceph-client:tentacle test-ceph-host:tentacle
             test-cephfs-stat-stall:tentacle test-pg-merge-race:tentacle test-ec-optimized:tentacle test-ec-write-truncate:tentacle
